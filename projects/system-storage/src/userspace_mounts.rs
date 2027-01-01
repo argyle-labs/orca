@@ -135,7 +135,7 @@ mod tests {
         last_id: Arc<std::sync::Mutex<Option<String>>>,
     }
 
-    #[derive::orca_async]
+    #[orca::seam]
     impl StorageBackend for FakeObject {
         fn name(&self) -> &str {
             &self.name
@@ -202,7 +202,7 @@ mod tests {
         mount_calls: Arc<AtomicUsize>,
     }
 
-    #[derive::orca_async]
+    #[orca::seam]
     impl StorageBackend for FakeNas {
         fn name(&self) -> &str {
             &self.name

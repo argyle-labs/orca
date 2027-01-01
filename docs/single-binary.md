@@ -17,7 +17,7 @@ the out-of-process **peacock** plugin (repo
 [argyle-labs/peacock](https://github.com/argyle-labs/peacock)),
 which registers `contract::web` and owns the root route `/`. orca
 core serves the UI by proxying unmatched `/` requests to peacock's
-`peacock.render` tool. A build with no web plugin registered is
+`WebProvider` `render` op. A build with no web plugin registered is
 simply headless — the daemon still serves the API, MCP, and mesh.
 
 `rust-embed` bakes the repo docs (`docs/`) and the agent/system config
@@ -32,7 +32,7 @@ The release build is driven by `scripts/build-host.sh` and
 `scripts/release-lib.sh`:
 `cargo build --release` produces the orca binary. The web UI is
 built and released independently in the peacock repo (`peacock/ui`
-produces the SvelteKit build served by `peacock.render`); the orca
+produces the SvelteKit build served by the `WebProvider` `render` op); the orca
 binary builds on its own.
 
 ## Dev mode
@@ -40,7 +40,7 @@ binary builds on its own.
 In dev mode the Rust server binds REST/HTTP on `:12000`. peacock
 runs its own Vite dev server, which it declares to orca as the web
 provider's `dev_upstream`; orca proxies unmatched `/` requests to
-that upstream so the browser gets Vite HMR while `/api/*` is served
+that upstream so the browser gets Vite HMR while `/v1/*` and `/api/*` are served
 by the Rust server directly.
 
 Per-host dev mode runs a peer on HEAD on its own host.

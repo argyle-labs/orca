@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 pub struct ApiToken {
     pub id: String,
     pub name: String,
@@ -77,7 +77,7 @@ pub fn find_by_hash(conn: &Connection, token_hash: &str) -> Result<Option<ApiTok
         .query_row(
             "SELECT id, name, role, expires_at, user_id, can_mutate FROM api_tokens
              WHERE token_hash = ?1
-               AND (user_id IS NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id = api_tokens.user_id))",
+               AND (user_id IS NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id = api_tokens.user_id AND u.disabled = 0))",
             params![token_hash],
             |r| {
                 Ok(ApiTokenLookup {

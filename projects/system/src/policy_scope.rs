@@ -194,7 +194,7 @@ pub fn load_most_specific<T: serde::de::DeserializeOwned + Default>(noun: &str) 
 mod most_specific_tests {
     use super::*;
 
-    #[derive::orca_struct(eq, default)]
+    #[orca::object(eq, default)]
     struct Knob {
         idle_days: Option<u64>,
     }

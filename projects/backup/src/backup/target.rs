@@ -10,9 +10,11 @@ use super::store::BackupStore;
 
 pub use contract::backup::TargetLocation;
 
-#[derive::orca_seam(
+#[orca::seam(
+    description = "Stores backup payloads in one place and prunes them by retention.",
     path = contract::seam,
     domain = DOMAIN_TARGET,
+    feeds = "backups",
     register = register_target,
     deregister = deregister_target,
     scope = Claimed,
@@ -20,79 +22,76 @@ pub use contract::backup::TargetLocation;
     map_err = super::proxy::seam_error,
 )]
 pub trait BackupTargetProvider: Send + Sync {
-    #[orca_seam(name)]
-    fn kind(&self) -> &str;
+    fn name(&self) -> &str;
 
-    #[orca_seam(field = title)]
     fn title(&self) -> &str {
-        self.kind()
+        self.name()
     }
 
-    #[orca_seam(named, after = super::proxy::open_store)]
+    #[orca(named, after = super::proxy::open_store, reply = contract::backup::wire::OpenReply)]
     fn open<'a>(
         &'a self,
         name: &'a str,
-        #[orca_seam(skip)] ctx: &'a ToolCtx,
+        #[orca(skip)] ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<BackupStore>>;
 
-    #[orca_seam(named)]
+    #[orca(named)]
     fn sync<'a>(
         &'a self,
         _name: &'a str,
-        #[orca_seam(skip)] _ctx: &'a ToolCtx,
+        #[orca(skip)] _ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async { Ok(()) })
     }
 
-    #[orca_seam(named)]
+    #[orca(named)]
     fn refresh<'a>(
         &'a self,
         _name: &'a str,
-        #[orca_seam(skip)] _ctx: &'a ToolCtx,
+        #[orca(skip)] _ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async { Ok(()) })
     }
 
-    #[orca_seam(named, or_else = super::proxy::fits_by_default)]
+    #[orca(named, or_else = super::proxy::fits_by_default)]
     fn fits(&self, _placement: &Placement) -> bool {
         true
     }
 
-    #[orca_seam(named, or_else = super::proxy::policy_default)]
+    #[orca(named, or_else = super::proxy::policy_default)]
     fn default_retention(&self, _name: &str) -> Option<Retention> {
         None
     }
 
-    #[orca_seam(named, or_else = super::proxy::policy_default)]
+    #[orca(named, or_else = super::proxy::policy_default)]
     fn default_schedule(&self, _name: &str) -> Option<BackupSchedule> {
         None
     }
 
-    #[orca_seam(proxy)]
+    #[orca(proxy)]
     fn available<'a>(
         &'a self,
-        #[orca_seam(skip)] _ctx: &'a ToolCtx,
+        #[orca(skip)] _ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<Vec<TargetLocation>>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    #[orca_seam(named)]
+    #[orca(named)]
     fn backing_key<'a>(
         &'a self,
         name: &'a str,
-        #[orca_seam(skip)] _ctx: &'a ToolCtx,
+        #[orca(skip)] _ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<String>> {
-        let key = format!("{}://{}", self.kind(), name);
+        let key = format!("{}://{}", self.name(), name);
         Box::pin(async move { Ok(key) })
     }
 }
 
 pub(crate) fn placement() -> Placement {
-    #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct PlacementRow {
-        #[serde(default)]
         host: Option<String>,
-        #[serde(default)]
+        #[orca(default)]
         labels: Vec<String>,
     }
     let read = db::pool::with_pooled_or_open(|conn| {
@@ -122,8 +121,8 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn BackupTargetProvider>>>> =
 
 pub fn register_target(target: Arc<dyn BackupTargetProvider>) {
     let mut g = GLOBAL.write_now();
-    let kind = target.kind().to_owned();
-    if let Some(slot) = g.iter_mut().find(|t| t.kind() == kind) {
+    let kind = target.name().to_owned();
+    if let Some(slot) = g.iter_mut().find(|t| t.name() == kind) {
         *slot = target;
     } else {
         g.push(target);
@@ -135,13 +134,13 @@ pub fn targets() -> Vec<Arc<dyn BackupTargetProvider>> {
 }
 
 pub fn target(kind: &str) -> Option<Arc<dyn BackupTargetProvider>> {
-    GLOBAL.read_now().iter().find(|t| t.kind() == kind).cloned()
+    GLOBAL.read_now().iter().find(|t| t.name() == kind).cloned()
 }
 
 pub fn deregister_target(kind: &str) -> bool {
     let mut g = GLOBAL.write_now();
     let before = g.len();
-    g.retain(|t| t.kind() != kind);
+    g.retain(|t| t.name() != kind);
     before != g.len()
 }
 
@@ -155,7 +154,7 @@ mod tests {
     }
 
     impl BackupTargetProvider for FakeTarget {
-        fn kind(&self) -> &str {
+        fn name(&self) -> &str {
             &self.kind
         }
         fn open<'a>(
@@ -183,14 +182,14 @@ mod tests {
             required_label: None,
         }));
         let t = target(kind).expect("registered");
-        assert_eq!(t.kind(), kind);
+        assert_eq!(t.name(), kind);
         assert_eq!(t.title(), kind, "title defaults to kind");
 
         register_target(Arc::new(FakeTarget {
             kind: kind.into(),
             required_label: None,
         }));
-        assert_eq!(targets().iter().filter(|t| t.kind() == kind).count(), 1);
+        assert_eq!(targets().iter().filter(|t| t.name() == kind).count(), 1);
 
         assert!(deregister_target(kind));
         assert!(target(kind).is_none());

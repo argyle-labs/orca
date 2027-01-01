@@ -1,27 +1,28 @@
 use anyhow::{Context, Result, bail};
+use utils::mime::ContentType;
 
 use system::release_source::ReleaseSource;
 use system::update;
 
 const GITHUB_API_VERSION: &str = "2022-11-28";
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginRelease {
     tag_name: String,
-    #[serde(default)]
+    #[orca(default)]
     prerelease: bool,
-    #[serde(default)]
+    #[orca(default)]
     draft: bool,
-    #[serde(default)]
+    #[orca(default)]
     assets: Vec<PluginAsset>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginAsset {
     name: String,
-    #[serde(default)]
+    #[orca(default)]
     url: String,
-    #[serde(default)]
+    #[orca(default)]
     browser_download_url: String,
 }
 
@@ -36,7 +37,7 @@ pub struct FetchedPlugin {
 
 pub const SIGNATURE_POLICY_KEY: &str = "plugin_signature_policy";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[orca::object(copy, eq, no_schema, ignore_case, rename_all = "lowercase")]
 pub enum SignaturePolicy {
     Enforce,
     Warn,
@@ -44,29 +45,12 @@ pub enum SignaturePolicy {
 
 impl SignaturePolicy {
     #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "enforce" => Some(Self::Enforce),
-            "warn" => Some(Self::Warn),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Enforce => "enforce",
-            Self::Warn => "warn",
-        }
-    }
-
-    #[must_use]
     pub fn current() -> Self {
         db::pool::Db::process()
             .read(|conn| db::settings::get(conn, SIGNATURE_POLICY_KEY))
             .ok()
             .flatten()
-            .and_then(|v| Self::parse(&v))
+            .and_then(|v| Self::parse(v.trim()).ok())
             .unwrap_or(Self::Warn)
     }
 }
@@ -160,7 +144,7 @@ async fn download_public(client: &net::http::Client, url: &str) -> Result<Vec<u8
     const MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
     let resp = client
         .get(url.to_owned())
-        .header("Accept", "application/octet-stream")
+        .header("Accept", ContentType::OctetStream.as_str())
         .header(
             "User-Agent",
             format!("orca/{}", utils::build_info::version()),
@@ -173,7 +157,7 @@ async fn download_public(client: &net::http::Client, url: &str) -> Result<Vec<u8
     Ok(resp.body)
 }
 
-#[derive::orca_struct(copy, eq, default, args, rename_all = "snake_case")]
+#[orca::object(copy, eq, default, args, rename_all = "snake_case")]
 pub enum Prereleases {
     #[default]
     Exclude,
@@ -187,7 +171,7 @@ impl Prereleases {
     }
 }
 
-#[derive::orca_struct(copy, eq, default, args, rename_all = "snake_case")]
+#[orca::object(copy, eq, default, args, rename_all = "snake_case")]
 pub enum Unsigned {
     #[default]
     Refuse,
@@ -467,12 +451,12 @@ pub struct FetchedFile {
     pub blob_sha: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ContentsFile {
     content: String,
-    #[serde(default)]
+    #[orca(default)]
     encoding: String,
-    #[serde(default)]
+    #[orca(default)]
     sha: String,
 }
 
@@ -942,13 +926,13 @@ mod tests {
     #[test]
     fn signature_policy_parses_and_defaults_to_warn() {
         assert_eq!(
-            SignaturePolicy::parse(" Enforce "),
-            Some(SignaturePolicy::Enforce)
+            SignaturePolicy::parse("Enforce"),
+            Ok(SignaturePolicy::Enforce)
         );
-        assert_eq!(SignaturePolicy::parse("warn"), Some(SignaturePolicy::Warn));
-        assert_eq!(SignaturePolicy::parse("off"), None);
+        assert_eq!(SignaturePolicy::parse("warn"), Ok(SignaturePolicy::Warn));
+        assert!(SignaturePolicy::parse("off").is_err());
         for p in [SignaturePolicy::Enforce, SignaturePolicy::Warn] {
-            assert_eq!(SignaturePolicy::parse(p.as_str()), Some(p));
+            assert_eq!(SignaturePolicy::parse(p.as_str()), Ok(p));
         }
     }
 
@@ -1004,7 +988,7 @@ mod tests {
             let payload = b"\x7fELF-plugin-binary-bytes".to_vec();
             Mock::given(method("GET"))
                 .and(path("/asset.bin"))
-                .and(header("Accept", "application/octet-stream"))
+                .and(header("Accept", ContentType::OctetStream.as_str()))
                 .respond_with(ResponseTemplate::new(200).set_body_bytes(payload.clone()))
                 .mount(&server)
                 .await;

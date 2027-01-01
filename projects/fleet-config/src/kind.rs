@@ -17,7 +17,7 @@ fn decode<T: DeserializeOwned>(
 
 macro_rules! file_kinds {
     ($($kind:ident => $file:ty),+ $(,)?) => {
-        #[derive::orca_struct(copy, eq, ord, hash, rename_all = "kebab-case")]
+        #[orca_macros::object(copy, eq, ord, hash, rename_all = "kebab-case")]
         pub enum TreeFileKind {
             $($kind,)+
         }
@@ -30,7 +30,7 @@ macro_rules! file_kinds {
         impl TreeFileKind {
             pub const ALL: &[Self] = &[$(Self::$kind,)+];
 
-            pub fn parse(self, source: &str) -> Result<Document, toml::de::Error> {
+            pub fn decode(self, source: &str) -> Result<Document, toml::de::Error> {
                 match self {
                     $(Self::$kind => decode(source, Document::$kind),)+
                 }

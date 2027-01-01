@@ -9,8 +9,12 @@ license.workspace = true
 name = "plugin_abi"
 path = "src/lib.rs"
 
+[features]
+sqlite = ["dep:rusqlite"]
+
 [dependencies]
-derive = { workspace = true }
+orca-macros = { workspace = true }
+rusqlite = { workspace = true, optional = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 

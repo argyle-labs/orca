@@ -10,7 +10,7 @@ use crate::provider_registry::{NamedProvider, ProviderRegistry};
 pub use utils::BoxFuture;
 pub use utils::route::{Route, Routes};
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     verbatim,
@@ -33,7 +33,7 @@ pub struct RealizeTarget {
     pub scheme: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "One realizer's result within a [`register`]/[`withdraw`] fan-out. A single provider's failure is reported here, not fatal to the pass (contrast [`RouteError::Unavailable`], which is a whole-call refusal)."
@@ -45,7 +45,7 @@ pub struct RealizeOutcome {
     pub detail: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     verbatim,
@@ -82,18 +82,18 @@ impl From<crate::seam::SeamCallError> for RouteError {
     }
 }
 
-#[derive::orca_seam(
+#[orca_macros::seam(
+    description = "Registers and withdraws a route's names with the service that serves its kind.",
+    feeds = "routes",
     domain = DOMAIN,
     register = register_realizer,
     deregister = deregister_realizer,
     software,
-    state(kinds: Vec<String> = binding_kinds)
+    state(kinds: Vec<String> = binding_kinds),
 )]
 pub trait RouteRealizer: Send + Sync {
-    #[orca_seam(name)]
-    fn provider(&self) -> &str;
+    fn name(&self) -> &str;
 
-    #[orca_seam(field = kinds)]
     fn kinds(&self) -> Vec<String>;
 
     fn handles(&self, route: &Route) -> bool {
@@ -113,7 +113,7 @@ pub static REALIZERS: ProviderRegistry<dyn RouteRealizer> = ProviderRegistry::em
 
 impl NamedProvider for dyn RouteRealizer {
     fn provider_name(&self) -> &str {
-        self.provider()
+        self.name()
     }
 }
 
@@ -122,7 +122,7 @@ pub fn capabilities() -> RouteCapabilities {
     let mut kinds: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for r in REALIZERS.providers() {
         for k in r.kinds() {
-            kinds.entry(k).or_default().push(r.provider().to_owned());
+            kinds.entry(k).or_default().push(r.name().to_owned());
         }
     }
     for providers in kinds.values_mut() {
@@ -168,7 +168,7 @@ fn outcome_of<E: std::fmt::Display>(
     result: Result<(), E>,
 ) -> RealizeOutcome {
     RealizeOutcome {
-        provider: realizer.provider().to_owned(),
+        provider: realizer.name().to_owned(),
         ok: result.is_ok(),
         detail: result.err().map(|e| e.to_string()).unwrap_or_default(),
     }
@@ -176,7 +176,7 @@ fn outcome_of<E: std::fmt::Display>(
 
 pub const DOMAIN: &str = "route";
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "The arguments of a realize call: the route and where it points."
 )]
@@ -191,12 +191,12 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        RouteRealizerOp::REALIZE => {
+        RouteRealizerSeam::REALIZE => {
             let RealizeArgs { route, target } = decode_args(op, args)?;
             realizer.realize(&route, &target).await.map_err(op_failed)?;
             encode_reply(&())
         }
-        RouteRealizerOp::WITHDRAW => {
+        RouteRealizerSeam::WITHDRAW => {
             let route: Route = decode_args(op, args)?;
             realizer.withdraw(&route).await.map_err(op_failed)?;
             encode_reply(&())
@@ -233,7 +233,7 @@ mod tests {
     async fn isolate() -> tokio::sync::MutexGuard<'static, ()> {
         let g = LOCK.lock().await;
         for r in REALIZERS.providers() {
-            REALIZERS.deregister(r.provider());
+            REALIZERS.deregister(r.name());
         }
         g
     }
@@ -255,7 +255,7 @@ mod tests {
     }
 
     impl RouteRealizer for MockRealizer {
-        fn provider(&self) -> &str {
+        fn name(&self) -> &str {
             self.name
         }
         fn kinds(&self) -> Vec<String> {

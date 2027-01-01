@@ -1,11 +1,11 @@
 use anyhow::Result;
-use derive_tool::orca_tool;
 use mesh::{MeshInstance, collect_mesh_instances, match_clusters_instances};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+pub mod device;
 pub mod workload;
 
-#[derive::orca_struct(verbatim)]
+#[orca::object(verbatim)]
 pub struct MeshTopologyOutput {
     pub clusters: Vec<InventoryCluster>,
     #[orca(
@@ -16,7 +16,7 @@ pub struct MeshTopologyOutput {
     pub causes: Vec<contract::Remedy>,
 }
 
-#[derive::orca_struct(verbatim)]
+#[orca::object(verbatim)]
 pub struct InventoryCluster {
     #[orca(description = "`None` = ungrouped bucket (rendered last).")]
     pub name: Option<String>,
@@ -25,13 +25,13 @@ pub struct InventoryCluster {
     pub roots: Vec<InventoryNode>,
 }
 
-#[derive::orca_struct(verbatim)]
+#[orca::object(verbatim)]
 pub struct InventoryNode {
     pub source: NodeSource,
     pub children: Vec<Self>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     rename_all = "snake_case",
     description = "A node's identity. Either an orca **peer** (runs the daemon, has a full `system` snapshot) or a **claim** — a non-peer entity (guest VM/LXC, container, compose stack) that a host reports running but which does not itself run orca. Claim nodes are synthesized from `system.claims[]`."
 )]
@@ -41,10 +41,10 @@ pub enum NodeSource {
     Claim(Box<ClaimNode>),
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     omit_empty,
-    description = "A non-peer entity synthesized from a host's [`contract::TopologyClaim`]."
+    description = "A non-peer entity synthesized from a host's [`contract::TopologyClaim`].",
 )]
 pub struct ClaimNode {
     #[orca(flatten)]
@@ -116,13 +116,13 @@ pub struct ClaimNode {
     pub children: Vec<Self>,
 }
 
-#[derive::orca_struct(verbatim, description = "A node whose UUIDv7 is not assigned yet.")]
+#[orca::object(verbatim, description = "A node whose UUIDv7 is not assigned yet.")]
 pub struct IdPending {
     pub cause: IdPendingCause,
     pub remedy: contract::Remedy,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -139,7 +139,7 @@ pub enum IdPendingCause {
     StackIdMalformed,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     description = "A synthesized node's identity: `id` once it has a UUIDv7, else `idPending` with the cause and the fix. Exactly one is present."
 )]
@@ -172,7 +172,7 @@ impl NodeIdentity {
 
     fn waiting_on(cause: IdPendingCause) -> Self {
         let reminted = || contract::Remediation::Automatic {
-            tool: "system.topology".to_owned(),
+            tool: "workloads.list".to_owned(),
             args: contract::JsonAny::default(),
         };
         let (title, why, action) = match cause {
@@ -191,7 +191,7 @@ impl NodeIdentity {
                 "this hub could not read its stored stack ids; its log names the error",
                 system::remediation::database_check(
                     "the stored stack ids could not be read",
-                    "`orca system topology` shows the stack with an id",
+                    "`orca workloads list` shows the stack with an id",
                 ),
             ),
             IdPendingCause::StackIdMalformed => (
@@ -199,7 +199,7 @@ impl NodeIdentity {
                 "this hub holds an id for the stack that is not a UUIDv7, so it is neither used nor replaced",
                 system::remediation::database_check(
                     "a stored stack id is not a UUIDv7",
-                    "`orca system topology` shows the stack with an id",
+                    "`orca workloads list` shows the stack with an id",
                 ),
             ),
         };
@@ -210,10 +210,10 @@ impl NodeIdentity {
     }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "A single control pathway to a synthesized entity: the provider (and which instance of it) through which the entity can be observed and acted on."
+    description = "A single control pathway to a synthesized entity: the provider (and which instance of it) through which the entity can be observed and acted on.",
 )]
 pub struct Controller {
     pub provider: String,
@@ -224,7 +224,7 @@ pub struct Controller {
     pub native_id: String,
 }
 
-#[derive::orca_struct(copy, eq, ord, rename_all = "snake_case")]
+#[orca::object(copy, eq, ord, rename_all = "snake_case")]
 pub enum WorkloadKind {
     Vm,
     Lxc,
@@ -234,16 +234,6 @@ pub enum WorkloadKind {
 
 impl WorkloadKind {
     const ALL: [Self; 4] = [Self::Vm, Self::Lxc, Self::Container, Self::Stack];
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Vm => "vm",
-            Self::Lxc => "lxc",
-            Self::Container => "container",
-            Self::Stack => "stack",
-        }
-    }
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -256,7 +246,7 @@ impl WorkloadKind {
     }
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum RunState {
     Running,
     Stopped,
@@ -313,7 +303,7 @@ impl InventoryNode {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     verbatim,
     description = "Cluster header summary. Online/total counts derived from `contract::ClusterRoster::list_clusters()`."
@@ -325,15 +315,7 @@ pub struct ClusterSummary {
     pub total: u32,
 }
 
-#[derive::orca_struct(
-    args,
-    copy,
-    description = "`system.topology` takes no args — it aggregates the whole fleet."
-)]
-#[orca(default)]
-pub struct SystemTopologyArgs {}
-
-async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutput> {
+pub async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutput> {
     let instances_out = collect_mesh_instances().await?;
     let instances = instances_out.members;
 
@@ -412,20 +394,6 @@ fn lagging_remedy(lagging: &contract::service_identity::LaggingProvider) -> cont
                 )
                 .command(format!("orca plugin detail {provider}")),
         )
-}
-
-#[orca_tool(
-    id = "e18d8c80-55c6-775b-a6c3-41db1440720e",
-    domain = "system",
-    verb = "topology",
-    tool_callable = true,
-    description = "READ-ONLY. The canonical fleet topology: the deduped cluster → systems → guests tree. Every system (orca peer) is a node; each non-peer entity it runs (VM/LXC/container/stack) is attributed ONCE to the system it runs on (`runs_on`), deduped across every system that reported it — so a Proxmox cluster's guests, which every cluster member reports, appear once under their owning node instead of duplicated under each reporter. This replaces the retired naive `mesh.topology`, which projected each reporter's claims verbatim (double-counting cluster guests). A system is reached locally or over its route; \"where\" is resolved internally, never selected by the caller. The tree includes every node's routes and endpoint host IPs; provider labels whose name or value looks secret are returned as `<redacted>`. Plugins may call it through `tool.call` on behalf of the invoking user."
-)]
-async fn system_topology(
-    _args: SystemTopologyArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<MeshTopologyOutput> {
-    mesh_topology_view(ctx).await
 }
 
 fn augment_clusters_from_system(
@@ -1129,22 +1097,28 @@ mod tests {
             pinned_to: None,
             update_available: false,
             update_latest: None,
-            update_checked_secs: None,
+            update_checked_at: None,
             health: "up".to_owned(),
             error: None,
-            last_checked: Some(1_760_000_000),
+            last_checked: Some(utils::time::Timestamp::at_unix_seconds(1_760_000_000)),
             status: None,
             addresses: vec![],
             system: Some(sys),
             reachable_addrs: vec![],
             available_versions: vec![],
             state: mesh::SystemState::default(),
+            cert: None,
             last_seen_at: None,
             route: String::new(),
             disk: None,
             alerts: None,
             running: None,
             uptime_secs: None,
+            asleep_since: None,
+            wake_macs: Vec::new(),
+            remediation: None,
+            last_roll: None,
+            transport: None,
         }
     }
 
@@ -1349,11 +1323,6 @@ mod tests {
             ..Default::default()
         });
         i
-    }
-
-    #[test]
-    fn topology_is_tool_callable() {
-        assert!(dispatch::tool_roles::is_tool_callable("system.topology"));
     }
 
     #[test]

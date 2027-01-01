@@ -5,7 +5,7 @@ use utils::sync::RwLockExt;
 use plugin_abi::ToolRole;
 use utils::json::{JsonRpcValue, JsonSchemaDoc};
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One tool a plugin loaded on a mesh member contributes."
 )]
@@ -24,7 +24,7 @@ pub struct PeerPluginTool {
 impl PeerPluginTool {
     fn from_def(def: &JsonRpcValue) -> Option<Self> {
         let name = def.get("name")?.as_str()?.to_owned();
-        let role = ToolRole::parse(def.get("role")?.as_str()?)?;
+        let role = ToolRole::parse(def.get("role")?.as_str()?).ok()?;
         let id = def
             .get("id")
             .and_then(JsonRpcValue::as_str)

@@ -1,3 +1,0 @@
-quick.update.apply
-quick.update.skip
-quick.view

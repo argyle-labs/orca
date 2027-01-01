@@ -18,7 +18,7 @@ const POLICY_SQL: &str = "CREATE TABLE IF NOT EXISTS rollout_policy (
 )";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: POLICY_TABLE, sql: POLICY_SQL }
+    orca::SchemaFragment { name: POLICY_TABLE, sql: POLICY_SQL }
 }
 
 const RELEASES_TABLE: &str = "rollout_releases";
@@ -33,7 +33,7 @@ const RELEASES_SQL: &str = "CREATE TABLE IF NOT EXISTS rollout_releases (
 )";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: RELEASES_TABLE, sql: RELEASES_SQL }
+    orca::SchemaFragment { name: RELEASES_TABLE, sql: RELEASES_SQL }
 }
 
 const PLANS_TABLE: &str = "rollout_plans";
@@ -65,7 +65,7 @@ const CHECKS_SQL: &str = "CREATE TABLE IF NOT EXISTS rollout_release_checks (
 )";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: CHECKS_TABLE, sql: CHECKS_SQL }
+    orca::SchemaFragment { name: CHECKS_TABLE, sql: CHECKS_SQL }
 }
 
 const NOTICES_TABLE: &str = "rollout_notices";
@@ -77,7 +77,7 @@ const NOTICES_SQL: &str = "CREATE TABLE IF NOT EXISTS rollout_notices (
 )";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: NOTICES_TABLE, sql: NOTICES_SQL }
+    orca::SchemaFragment { name: NOTICES_TABLE, sql: NOTICES_SQL }
 }
 
 const NOTICE_REPEAT_SECS: i64 = 24 * 3600;
@@ -85,7 +85,7 @@ const CHECK_RETRY_BASE_SECS: i64 = 600;
 const CHECK_RETRY_MAX_SECS: i64 = 24 * 3600;
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: PLANS_TABLE, sql: PLANS_SQL }
+    orca::SchemaFragment { name: PLANS_TABLE, sql: PLANS_SQL }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,7 +175,7 @@ const AUDIT_SQL: &str = "CREATE TABLE IF NOT EXISTS rollout_audit (
 CREATE INDEX IF NOT EXISTS rollout_audit_plan ON rollout_audit(plan_id, id)";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: AUDIT_TABLE, sql: AUDIT_SQL }
+    orca::SchemaFragment { name: AUDIT_TABLE, sql: AUDIT_SQL }
 }
 
 pub fn record_audit(conn: &Connection, entry: &crate::roll::AuditEntry) -> Result<()> {
@@ -216,7 +216,7 @@ pub fn record_release(conn: &Connection, row: &ReleaseWatchRow) -> Result<()> {
              checked_at = excluded.checked_at",
         params![
             row.artifact.key(),
-            row.channel.as_marker(),
+            row.channel.as_str(),
             row.latest,
             row.error,
             row.checked_at
@@ -244,7 +244,7 @@ pub fn list_releases(conn: &Connection) -> Result<Vec<ReleaseWatchRow>> {
         let (artifact, channel, latest, error, checked_at) = row?;
         let (Some(artifact), Some(channel)) = (
             Artifact::parse_key(&artifact),
-            system::update_state::Channel::parse(&channel),
+            system::update_state::Channel::from_marker(&channel).ok(),
         ) else {
             continue;
         };
@@ -273,7 +273,7 @@ pub fn insert_plan(conn: &Connection, plan: &RolloutPlan) -> Result<bool> {
         params![
             plan.id.as_str(),
             plan.artifact.key(),
-            plan.channel.as_marker(),
+            plan.channel.as_str(),
             plan.version,
             plan.state.as_str(),
             plan.created_at,
@@ -295,12 +295,7 @@ pub fn plan_exists(
         .query_row(
             "SELECT 1 FROM rollout_plans
              WHERE artifact = ?1 AND channel = ?2 AND version = ?3 AND policy_revision = ?4",
-            params![
-                artifact.key(),
-                channel.as_marker(),
-                version,
-                policy_revision
-            ],
+            params![artifact.key(), channel.as_str(), version, policy_revision],
             |_| Ok(()),
         )
         .optional()?
@@ -527,7 +522,7 @@ pub fn retire_policy(
 #[cfg(test)]
 pub(crate) fn test_conn() -> Connection {
     let conn = Connection::open_in_memory().expect("in-memory db");
-    for fragment in inventory::iter::<macro_runtime::SchemaFragment> {
+    for fragment in inventory::iter::<orca::SchemaFragment> {
         if fragment.name.starts_with("rollout_") {
             conn.execute_batch(fragment.sql).expect("rollout schema");
         }

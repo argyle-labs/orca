@@ -1,0 +1,9 @@
+{
+  "UserToken.canMutate": "0.2.27",
+  "UserToken.createdAt": "0.2.27",
+  "UserToken.expiresAt": "0.2.27",
+  "UserToken.id": "0.2.27",
+  "UserToken.lastUsedAt": "0.2.27",
+  "UserToken.name": "0.2.27",
+  "UserToken.role": "0.2.27"
+}

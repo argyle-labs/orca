@@ -205,14 +205,13 @@ mod tests {
         AdapterError, Container, ContainerState, ListFilter, LogTail, RestartPolicy,
         RuntimeAdapter, RuntimeKind,
     };
-    use derive::orca_async;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct MockAdapter {
         starts: Arc<AtomicUsize>,
     }
 
-    #[orca_async]
+    #[orca::seam]
     impl RuntimeAdapter for MockAdapter {
         fn kind(&self) -> RuntimeKind {
             RuntimeKind::Docker

@@ -1,17 +1,15 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use derive_tool::orca_tool;
-use plugin_toolkit::endpoint_resource;
 use rusqlite::Connection;
 
 use crate::service_endpoint::Endpoint;
 
-#[endpoint_resource(
+#[orca::object(table(
     plugin = "service.instance",
     lww = "updated_at",
     skip = "list, detail, delete"
-)]
+))]
 pub struct ServiceInstanceRow {
     pub name: String,
     pub host: String,
@@ -31,7 +29,7 @@ pub fn split_key(key: &str) -> Option<(&str, &str)> {
     (!provider.is_empty() && !instance.is_empty()).then_some((provider, instance))
 }
 
-pub fn instances_of(provider: &str) -> Result<Vec<EndpointRow>> {
+pub fn instances_of(provider: &str) -> Result<Vec<ServiceInstanceRow>> {
     Ok(endpoint_db::list()?
         .into_iter()
         .filter(|r| r.enabled)
@@ -39,7 +37,7 @@ pub fn instances_of(provider: &str) -> Result<Vec<EndpointRow>> {
         .collect())
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ServiceInstanceView {
     pub id: String,
     pub name: String,
@@ -76,84 +74,6 @@ fn views(conn: &Connection) -> Result<Vec<ServiceInstanceView>> {
     Ok(out)
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct ServiceInstanceListArgs {
-    #[arg(long)]
-    #[orca(description = "Max instances to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-}
-
-#[derive::orca_struct(default, no_clone)]
-#[orca(default)]
-pub struct ServiceInstanceListOutput {
-    pub endpoints: Vec<ServiceInstanceView>,
-    #[orca(skip_if_none)]
-    pub next_cursor: Option<String>,
-    #[orca(skip_if_none)]
-    pub total: Option<u64>,
-}
-
-#[orca_tool(
-    id = "77bf7c5c-0ebd-7421-8bba-590dbcb4b4fc",
-    domain = "service.instance",
-    verb = "list",
-    description = "List registered service instances with their typed endpoints."
-)]
-fn service_instance_list(
-    args: ServiceInstanceListArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<ServiceInstanceListOutput> {
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(db::pool::Db::process().read(views)?, &params);
-    Ok(ServiceInstanceListOutput {
-        endpoints: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-    })
-}
-
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct ServiceInstanceDetailArgs {
-    #[arg(long)]
-    #[orca(description = "Instance id or `<provider>/<instance>` name.")]
-    #[arg(help = "Instance id or `<provider>/<instance>` name")]
-    pub name: String,
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct ServiceInstanceDetailOutput {
-    pub endpoint: ServiceInstanceView,
-}
-
-#[orca_tool(
-    id = "834dc98f-e71c-75d4-9bde-a9935ea5a325",
-    domain = "service.instance",
-    verb = "detail",
-    description = "Show one service instance with its typed endpoints."
-)]
-fn service_instance_detail(
-    args: ServiceInstanceDetailArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<ServiceInstanceDetailOutput> {
-    let ServiceInstanceDetailArgs { name } = args;
-    let key = name.trim();
-    let endpoint = db::pool::Db::process()
-        .read(views)?
-        .into_iter()
-        .find(|v| v.id == key || v.name == key)
-        .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("service.instance", &name))?;
-    Ok(ServiceInstanceDetailOutput { endpoint })
-}
-
 pub async fn remove(ctx: &contract::ToolCtx, key: &str) -> Result<bool> {
     let Some((id, name)) = endpoint_db::find_key(key.trim())? else {
         return Ok(false);
@@ -162,42 +82,7 @@ pub async fn remove(ctx: &contract::ToolCtx, key: &str) -> Result<bool> {
     endpoint_db::remove(&name)
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct ServiceInstanceDeleteArgs {
-    #[arg(long)]
-    #[orca(description = "Instance id or `<provider>/<instance>` name.")]
-    #[arg(help = "Instance id or `<provider>/<instance>` name")]
-    pub name: String,
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct ServiceInstanceDeleteOutput {
-    pub name: String,
-    pub changed: bool,
-}
-
-#[orca_tool(
-    id = "d20aea4e-8460-75ea-9369-efca22303b9f",
-    domain = "service.instance",
-    verb = "delete",
-    description = "Remove a service instance and its typed endpoints."
-)]
-async fn service_instance_delete(
-    args: ServiceInstanceDeleteArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<ServiceInstanceDeleteOutput> {
-    let changed = remove(ctx, &args.name).await?;
-    Ok(ServiceInstanceDeleteOutput {
-        name: args.name,
-        changed,
-    })
-}
-
-#[derive::orca_struct(args, copy)]
-#[orca(default)]
-pub struct ServiceInstanceAuditArgs {}
-
-#[derive::orca_struct(
+#[orca::object(
     eq,
     no_clone,
     description = "A route of an orca-deployed instance that reaches it over loopback. Core binds publishes to the LAN, so its workload must be redeployed with `fix`."
@@ -223,11 +108,6 @@ fn loopback_fix(instance: &str, host: &str) -> Option<String> {
         q(name),
         q(host)
     ))
-}
-
-#[derive::orca_struct(default, no_clone)]
-pub struct ServiceInstanceAuditOutput {
-    pub loopback_upstreams: Vec<LoopbackUpstream>,
 }
 
 fn is_loopback_host(value: &str) -> bool {
@@ -258,21 +138,40 @@ fn loopback_upstreams(views: &[ServiceInstanceView]) -> Vec<LoopbackUpstream> {
         .collect()
 }
 
-#[orca_tool(
-    id = "58c58f4f-cc6c-7868-ad90-b62f1b55fc13",
-    domain = "service.instance",
-    verb = "audit",
-    role = "any",
-    description = "Report the routes of orca-deployed service instances that point at loopback. Read-only: it changes no route and no workload."
-)]
-fn service_instance_audit(
-    _args: ServiceInstanceAuditArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<ServiceInstanceAuditOutput> {
-    let conn = db::open_default()?;
-    Ok(ServiceInstanceAuditOutput {
-        loopback_upstreams: loopback_upstreams(&views(&conn)?),
+const AUDIT: &str = "service-instance-loopback";
+
+fn audit_findings() -> utils::BoxFuture<'static, Result<Vec<contract::diagnostics::Finding>>> {
+    Box::pin(async {
+        let conn = db::open_default()?;
+        Ok(loopback_upstreams(&views(&conn)?)
+            .into_iter()
+            .map(|u| contract::diagnostics::Finding {
+                id: format!("{}:{}", u.instance, u.route_value),
+                provider: AUDIT.to_owned(),
+                severity: contract::diagnostics::Severity::Warn,
+                title: format!("{} routes to loopback on {}", u.instance, u.host),
+                detail: u.fix.map_or_else(
+                    || {
+                        format!(
+                            "route {} {} points at loopback",
+                            u.route_kind, u.route_value
+                        )
+                    },
+                    |fix| {
+                        format!(
+                            "route {} {} points at loopback; run `{fix}`",
+                            u.route_kind, u.route_value
+                        )
+                    },
+                ),
+                repair: None,
+            })
+            .collect())
     })
+}
+
+pub fn register_audit() {
+    contract::diagnostics::register_audit(AUDIT, audit_findings);
 }
 
 #[cfg(test)]

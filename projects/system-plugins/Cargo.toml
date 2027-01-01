@@ -15,10 +15,9 @@ test-util = []
 [dependencies]
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
-dispatch = { workspace = true, default-features = true, features = ["core"] }
 plugin-loader = { workspace = true }
-contract = { workspace = true }
-derive = { workspace = true }
+contract = { workspace = true, features = ["in-process"] }
+orca = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 
 utils = { workspace = true, features = ["reactor"] }
@@ -27,9 +26,9 @@ scrub = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
 secrets = { workspace = true }
+plugins = { workspace = true }
 futures = { workspace = true }
 url = { workspace = true }
-rusqlite = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time", "io-util", "process", "sync"] }

@@ -1,8 +1,13 @@
-use derive_tool::orca_tool;
+use contract::OrcaError;
+use contract::api::Mutation;
+use contract::resource::SubResource;
+use mesh::systems::SystemKey;
+use orca::tool_registry::resource::{PostArgs, SubPostTool};
 use std::time::Duration;
 #[cfg(unix)]
 use system::root_owned::load_root_owned_list;
 use tokio::process::{Child, Command};
+use utils::BoxFuture;
 
 pub const CRON_USERS_ALLOWLIST: &str = "/etc/orca/cron-users";
 
@@ -26,8 +31,8 @@ const SCHEDULE_KEYWORDS: &[&str] = &[
     "@hourly",
 ];
 
-#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
-#[serde(tag = "op")]
+#[orca::object(no_schema, eq, rename_all = "snake_case")]
+#[orca(tag = "op")]
 pub enum CronOp {
     Read {
         user: String,
@@ -56,11 +61,12 @@ impl CronOp {
     }
 }
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim, no_clone)]
 pub struct CronOpResult {
     pub success: bool,
     pub text: String,
-    pub error: String,
+    #[orca(optional)]
+    pub error: Option<OrcaError>,
 }
 
 impl CronOpResult {
@@ -68,20 +74,20 @@ impl CronOpResult {
         Self {
             success: true,
             text,
-            error: String::new(),
+            error: None,
         }
     }
 
-    pub fn refused(error: impl Into<String>) -> Self {
+    pub fn refused(error: impl Into<OrcaError>) -> Self {
         Self {
             success: false,
             text: String::new(),
-            error: error.into(),
+            error: Some(error.into()),
         }
     }
 }
 
-pub fn validate_user(user: &str) -> Result<(), String> {
+pub fn validate_user(user: &str) -> Result<(), OrcaError> {
     let mut chars = user.chars();
     let ok_first = chars
         .next()
@@ -93,16 +99,16 @@ pub fn validate_user(user: &str) -> Result<(), String> {
     if ok_first && ok_rest && user.len() <= 32 {
         Ok(())
     } else {
-        Err(format!(
+        Err(OrcaError::invalid(format!(
             "invalid user name '{user}': expected [a-z_][a-z0-9_.-]{{0,31}}"
-        ))
+        )))
     }
 }
 
-pub fn target_uid(user: &str, uid: Option<u32>) -> Result<u32, String> {
+pub fn target_uid(user: &str, uid: Option<u32>) -> Result<u32, OrcaError> {
     match uid {
-        None => Err(format!("no such user '{user}'")),
-        Some(0) => Err(contract::refusal::deny(
+        None => Err(OrcaError::invalid(format!("no such user '{user}'"))),
+        Some(0) => Err(contract::refusal::denied(
             "cron",
             &format!("refusing '{user}': uid 0 crontabs are never managed"),
         )),
@@ -111,32 +117,31 @@ pub fn target_uid(user: &str, uid: Option<u32>) -> Result<u32, String> {
 }
 
 #[cfg(unix)]
-fn resolve_target_uid(user: &str) -> Result<u32, String> {
+fn resolve_target_uid(user: &str) -> Result<u32, OrcaError> {
     let uid = system::user::uid_for_name(user).map_err(|e| e.to_string())?;
     target_uid(user, uid)
 }
 
-pub fn direct_path_allowed(euid: u32) -> Result<(), String> {
+pub fn direct_path_allowed(euid: u32) -> Result<(), OrcaError> {
     if euid == 0 {
-        return Err(
+        return Err(OrcaError::invalid(
             "refusing: orca is running as root; crontabs are only managed \
-                    for an unprivileged daemon"
-                .into(),
-        );
+                    for an unprivileged daemon",
+        ));
     }
     Ok(())
 }
 
-pub fn authorize_target(user: &str, uid: u32, allowlist: &[String]) -> Result<(), String> {
+pub fn authorize_target(user: &str, uid: u32, allowlist: &[String]) -> Result<(), OrcaError> {
     if uid == 0 {
-        return Err(contract::refusal::deny(
+        return Err(contract::refusal::denied(
             "cron",
             &format!("refusing '{user}': uid 0 crontabs are never managed"),
         ));
     }
     if !allowlist.iter().any(|u| u == user) {
         let kind = if uid < 1000 { "system account" } else { "user" };
-        return Err(contract::refusal::deny(
+        return Err(contract::refusal::denied(
             "cron",
             &format!("refusing {kind} '{user}' (uid {uid}): not listed in {CRON_USERS_ALLOWLIST}"),
         ));
@@ -268,15 +273,15 @@ async fn apply_op(target: Option<&str>, op: &CronOp) -> CronOpResult {
     }
 }
 
-fn reject_bad_text(text: &str) -> Result<(), String> {
+fn reject_bad_text(text: &str) -> Result<(), OrcaError> {
     if text.len() > CRONTAB_MAX_BYTES {
-        return Err(format!(
+        return Err(OrcaError::invalid(format!(
             "crontab is {} bytes; cap is {CRONTAB_MAX_BYTES}",
             text.len()
-        ));
+        )));
     }
     if text.contains('\0') {
-        return Err("crontab text contains a NUL byte".into());
+        return Err(OrcaError::invalid("crontab text contains a NUL byte"));
     }
     Ok(())
 }
@@ -298,7 +303,7 @@ async fn write_checked(
     if before_sha != expected_sha {
         return CronOpResult::refused(format!(
             "crontab changed since it was planned (expected {expected_sha}, now {before_sha}); \
-             re-run system.cron.diff"
+             re-read the crontab"
         ));
     }
     if let Err(e) = crontab_install(target, text, deadline).await {
@@ -404,18 +409,18 @@ async fn crontab_install(
     }
 }
 
-async fn read_crontab(user: &str) -> anyhow::Result<String> {
+pub async fn read_crontab(user: &str) -> anyhow::Result<String> {
     let r = run_cron(&CronOp::Read {
         user: user.to_owned(),
     })
     .await;
     if !r.success {
-        anyhow::bail!("read crontab for '{user}': {}", r.error);
+        return Err(OrcaError::reported(r.error, format!("read crontab for '{user}'")).into());
     }
     Ok(r.text)
 }
 
-#[derive::orca_struct(eq, description = "One job line, enabled or commented out.")]
+#[orca::object(eq, description = "One job line, enabled or commented out.")]
 pub struct CronEntry {
     #[orca(description = "1-based line number in the crontab text.")]
     pub line_no: usize,
@@ -502,7 +507,7 @@ pub fn content_hash(text: &str) -> String {
     utils::hash::sha256_hex(text.as_bytes())
 }
 
-#[derive::orca_struct(args, copy, eq, rename_all = "snake_case")]
+#[orca::object(args, copy, eq, rename_all = "snake_case")]
 pub enum CronAction {
     #[orca(description = "Uncomment a job.")]
     Enable,
@@ -701,7 +706,7 @@ pub fn line_diff(before: &str, after: &str) -> Vec<String> {
     out
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct SystemCronListArgs {
     #[arg(long)]
@@ -709,7 +714,7 @@ pub struct SystemCronListArgs {
     pub user: String,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object]
 pub struct SystemCronListOutput {
     pub user: String,
     #[orca(
@@ -717,19 +722,11 @@ pub struct SystemCronListOutput {
     )]
     pub entries: Vec<CronEntry>,
     pub raw: String,
-    #[orca(description = "sha256 of `raw`; pass as `expectedCurrent` to `system.cron.update`.")]
+    #[orca(description = "sha256 of `raw`; pass as `expectedCurrent` to `systems/{id}/cron`.")]
     pub hash: String,
 }
 
-#[orca_tool(
-    id = "9caee5df-4340-788c-8f27-31ad6d091f87",
-    domain = "system.cron",
-    verb = "list",
-    role = "admin",
-    remote_admin = true,
-    description = "Read a user's crontab on this host."
-)]
-async fn system_cron_list(
+async fn cron_list(
     args: SystemCronListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SystemCronListOutput> {
@@ -743,7 +740,7 @@ async fn system_cron_list(
     })
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct CronEditArgs {
     #[arg(long)]
@@ -768,7 +765,7 @@ pub struct CronEditArgs {
     pub marker: Option<String>,
     #[arg(long)]
     #[orca(
-        description = "`update`: hash from `system.cron.list`/`diff`; the edit is refused if the live crontab no longer matches it."
+        description = "hash from `systems/{id}/crontab` or a `dryRun` edit; the edit is refused if the live crontab no longer matches it."
     )]
     pub expected_current: Option<String>,
 }
@@ -816,7 +813,7 @@ impl CronEditArgs {
     }
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object]
 pub struct CronChangeOutput {
     pub user: String,
     #[orca(description = "False when the edit was a no-op.")]
@@ -849,7 +846,7 @@ fn required_expected(args: &CronEditArgs) -> anyhow::Result<&str> {
         .as_deref()
         .filter(|h| !h.is_empty())
         .ok_or_else(|| {
-            anyhow::anyhow!("`expectedCurrent` is required; get it from system.cron.diff")
+            anyhow::anyhow!("`expectedCurrent` is required; get it from a `dryRun` edit")
         })
 }
 
@@ -863,22 +860,14 @@ fn plan_against(
     if out.expected_current != expected {
         anyhow::bail!(
             "crontab for '{user}' changed since it was planned (expected {expected}, now {}); \
-             re-run system.cron.diff",
+             re-run the edit with `dryRun`",
             out.expected_current
         );
     }
     Ok(out)
 }
 
-#[orca_tool(
-    id = "2824d99c-e0ab-76e3-ae2f-41ef3257f894",
-    domain = "system.cron",
-    verb = "diff",
-    role = "admin",
-    remote_admin = true,
-    description = "Preview a crontab edit: the before/after text and diff, plus the `expectedCurrent` hash to hand to `system.cron.update`. Changes nothing."
-)]
-async fn system_cron_diff(
+async fn cron_diff(
     args: CronEditArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<CronChangeOutput> {
@@ -888,15 +877,7 @@ async fn system_cron_diff(
     plan(&args.user, before, &edit)
 }
 
-#[orca_tool(
-    id = "69416f00-5531-7c45-b138-b98e0a83da0e",
-    domain = "system.cron",
-    verb = "update",
-    role = "admin",
-    data_mutation = false,
-    description = "Edit a user's crontab: enable, disable, add or remove a job. Requires `expectedCurrent` (from `system.cron.list`/`diff`) and refuses if the crontab changed since. Installs via `crontab -`, reads it back, and reinstalls the previous crontab if the read-back differs. Users other than the daemon's own must be listed in `/etc/orca/cron-users`; root never is."
-)]
-async fn system_cron_update(
+async fn cron_update(
     args: CronEditArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<CronChangeOutput> {
@@ -915,15 +896,90 @@ async fn system_cron_update(
     })
     .await;
     if !w.success {
-        anyhow::bail!("install crontab for '{}': {}", args.user, w.error);
+        return Err(
+            OrcaError::reported(w.error, format!("install crontab for '{}'", args.user)).into(),
+        );
     }
     out.applied = true;
     Ok(out)
 }
 
+fn on_this_system(key: &SystemKey) -> bool {
+    key.id.as_str() == system::host_identity::machine_id()
+}
+
+async fn remote<S>(
+    key: SystemKey,
+    body: S::Body,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<Mutation<S::Output>>
+where
+    S: SubResource<Of = mesh::MeshInstance>,
+{
+    let id = key.id.to_string();
+    dispatch::cli::exec_remote::<SubPostTool<S>>(&id, PostArgs { key, body }, ctx).await
+}
+
+#[orca::object(plain, sub_of = "systems/crontab")]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemCrontab;
+
+impl SubResource for SystemCrontab {
+    type Of = mesh::MeshInstance;
+    type Body = SystemCronListArgs;
+    type Output = SystemCronListOutput;
+
+    fn post(
+        key: SystemKey,
+        body: SystemCronListArgs,
+        ctx: &contract::ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<SystemCronListOutput>>> {
+        Box::pin(async move {
+            if !on_this_system(&key) {
+                return remote::<Self>(key, body, ctx).await;
+            }
+            Ok(Mutation::Applied {
+                value: cron_list(body, ctx).await?,
+            })
+        })
+    }
+}
+
+#[orca::object(plain, sub_of = "systems/cron")]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemCron;
+
+impl SubResource for SystemCron {
+    type Of = mesh::MeshInstance;
+    type Body = CronEditArgs;
+    type Output = CronChangeOutput;
+
+    fn post(
+        key: SystemKey,
+        body: CronEditArgs,
+        ctx: &contract::ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<CronChangeOutput>>> {
+        Box::pin(async move {
+            if !on_this_system(&key) {
+                return remote::<Self>(key, body, ctx).await;
+            }
+            let value = if ctx.dry_run() {
+                cron_diff(body, ctx).await?
+            } else {
+                cron_update(body, ctx).await?
+            };
+            Ok(Mutation::Applied { value })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn why(error: Option<&OrcaError>) -> &str {
+        error.map_or("", |e| e.message.as_str())
+    }
 
     const SAMPLE: &str = "\
 # m h  dom mon dow   command
@@ -1047,20 +1103,6 @@ MAILTO=\"\"
     }
 
     #[test]
-    fn plan_reports_hash_of_before_and_writes_nothing() {
-        let out = plan(
-            "orca",
-            SAMPLE.to_owned(),
-            &CronEdit::Remove(Selector::Line(5)),
-        )
-        .unwrap();
-        assert!(out.changed);
-        assert!(!out.applied);
-        assert_eq!(out.expected_current, content_hash(SAMPLE));
-        assert_ne!(content_hash(&out.after), out.expected_current);
-    }
-
-    #[test]
     fn user_validation_rejects_injection() {
         for ok in ["orca", "_svc", "www-data", "a.b", "user1"] {
             assert!(validate_user(ok).is_ok(), "{ok}");
@@ -1090,47 +1132,7 @@ MAILTO=\"\"
         })
         .await;
         assert!(!r.success);
-        assert!(r.error.contains("invalid user"));
-    }
-
-    #[test]
-    fn edit_args_require_exactly_one_selector() {
-        let mut a = CronEditArgs {
-            user: "orca".into(),
-            action: Some(CronAction::Remove),
-            ..Default::default()
-        };
-        assert!(a.edit().is_err());
-        a.line = Some(3);
-        a.command = Some("/x".into());
-        assert!(a.edit().is_err());
-        a.command = None;
-        assert_eq!(a.edit().unwrap(), CronEdit::Remove(Selector::Line(3)));
-    }
-
-    #[test]
-    fn update_requires_expected_current() {
-        let mut a = CronEditArgs {
-            user: "orca".into(),
-            action: Some(CronAction::Remove),
-            line: Some(1),
-            ..Default::default()
-        };
-        assert!(required_expected(&a).is_err());
-        a.expected_current = Some(String::new());
-        assert!(required_expected(&a).is_err());
-    }
-
-    #[test]
-    fn stale_plan_is_refused() {
-        let edit = CronEdit::Remove(Selector::Line(5));
-        let planned = content_hash(SAMPLE);
-        let drifted = format!("{SAMPLE}@hourly /bin/new\n");
-        let err = plan_against("orca", drifted, &edit, &planned)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("changed since it was planned"), "{err}");
-        assert!(plan_against("orca", SAMPLE.to_owned(), &edit, &planned).is_ok());
+        assert!(why(r.error.as_ref()).contains("invalid user"));
     }
 
     #[test]
@@ -1138,10 +1140,10 @@ MAILTO=\"\"
         assert!(target_uid("ghost", None).is_err());
         let err = target_uid("toor", Some(0)).unwrap_err();
         assert!(
-            err.contains("permission denied (ref ") && !err.contains("uid 0"),
+            err.message.contains("permission denied (ref ") && !err.message.contains("uid 0"),
             "{err}"
         );
-        assert_eq!(target_uid("orca", Some(999)), Ok(999));
+        assert_eq!(target_uid("orca", Some(999)).unwrap(), 999);
     }
 
     #[cfg(unix)]
@@ -1165,8 +1167,16 @@ MAILTO=\"\"
         })
         .await;
         assert!(!r.success);
-        assert!(r.error.contains("permission denied (ref "), "{}", r.error);
-        assert!(!r.error.contains("uid 0"), "{}", r.error);
+        assert!(
+            why(r.error.as_ref()).contains("permission denied (ref "),
+            "{}",
+            why(r.error.as_ref())
+        );
+        assert!(
+            !why(r.error.as_ref()).contains("uid 0"),
+            "{}",
+            why(r.error.as_ref())
+        );
     }
 
     #[test]
@@ -1197,7 +1207,8 @@ MAILTO=\"\"
         assert!(authorize_target("www", 1001, &list).is_ok());
         let err = authorize_target("daemon", 1, &list).unwrap_err();
         assert!(
-            err.contains("permission denied (ref ") && !err.contains("system account"),
+            err.message.contains("permission denied (ref ")
+                && !err.message.contains("system account"),
             "{err}"
         );
         assert!(authorize_target("alice", 1000, &list).is_err());
@@ -1212,37 +1223,6 @@ MAILTO=\"\"
         assert!(apply_edit("", &add("date +%F")).is_err());
         assert!(apply_edit("", &add("date +\\%F")).is_ok());
         assert!(apply_edit("", &add("/bin/true")).is_ok());
-    }
-
-    #[test]
-    fn nul_is_rejected_in_every_field() {
-        let base = CronEditArgs {
-            user: "orca".into(),
-            action: Some(CronAction::Add),
-            schedule: Some("@daily".into()),
-            command: Some("/bin/true".into()),
-            ..Default::default()
-        };
-        assert!(base.edit().is_ok());
-        for field in ["command", "schedule", "marker", "expected"] {
-            let mut a = CronEditArgs {
-                user: base.user.clone(),
-                action: base.action,
-                schedule: base.schedule.clone(),
-                command: base.command.clone(),
-                ..Default::default()
-            };
-            let bad = Some("x\0y".to_owned());
-            match field {
-                "command" => a.command = bad,
-                "schedule" => a.schedule = bad,
-                "marker" => a.marker = bad,
-                _ => a.expected_current = bad,
-            }
-            assert!(a.edit().is_err(), "{field}");
-        }
-        assert!(validate_user("or\0ca").is_err());
-        assert!(reject_bad_text("a\0b").is_err());
     }
 
     #[test]

@@ -28,8 +28,8 @@ fn parse_size(v: &str) -> Option<u64> {
     let without_unit = || v.strip_suffix(last).unwrap_or(v);
     let (digits, mult) = match last.to_ascii_uppercase() {
         'K' => (without_unit(), 1024u64),
-        'M' => (without_unit(), 1024 * 1024),
-        'G' => (without_unit(), 1024 * 1024 * 1024),
+        'M' => (without_unit(), utils::bytes::MIB),
+        'G' => (without_unit(), 1024 * utils::bytes::MIB),
         'T' => (without_unit(), 1024u64.pow(4)),
         c if c.is_ascii_digit() => (v, 1),
         _ => return None,
@@ -271,7 +271,7 @@ swap: 512
         let got = parse_pct_config("113", CT113);
         let mp1 = got.iter().find(|m| m.key == "113:mp1").expect("mp1");
         assert_eq!(mp1.kind, MountKind::Volume);
-        assert_eq!(mp1.size_limit_bytes, Some(32 * 1024 * 1024 * 1024));
+        assert_eq!(mp1.size_limit_bytes, Some(32 * 1024 * utils::bytes::MIB));
     }
 
     #[test]
@@ -291,9 +291,9 @@ swap: 512
 
     #[test]
     fn pve_size_units_parse_and_an_unknown_unit_does_not_invent_a_cap() {
-        assert_eq!(parse_size("8G"), Some(8 * 1024 * 1024 * 1024));
-        assert_eq!(parse_size("512M"), Some(512 * 1024 * 1024));
-        assert_eq!(parse_size("1024K"), Some(1024 * 1024));
+        assert_eq!(parse_size("8G"), Some(8 * 1024 * utils::bytes::MIB));
+        assert_eq!(parse_size("512M"), Some(512 * utils::bytes::MIB));
+        assert_eq!(parse_size("1024K"), Some(utils::bytes::MIB));
         assert_eq!(parse_size("2T"), Some(2 * 1024u64.pow(4)));
         assert_eq!(parse_size("4096"), Some(4096));
         assert_eq!(parse_size("8Z"), None);

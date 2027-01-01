@@ -1,4 +1,0 @@
-notify.create
-notify.list
-notify.overview
-notify.update

@@ -1,0 +1,6 @@
+{
+  "LogAction_rotate-logs.action": "0.2.28",
+  "LogAction_rotate-logs.maxFiles": "0.2.28",
+  "LogAction_rotate-logs.maxSizeMb": "0.2.28",
+  "LogAction_rotate-logs.paths": "0.2.28"
+}

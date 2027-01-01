@@ -1,4 +1,4 @@
-#[derive::orca_struct(verbatim)]
+#[orca::object(verbatim)]
 pub struct ProviderDto {
     pub name: String,
     pub url: String,

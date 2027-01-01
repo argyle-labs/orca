@@ -1,5 +1,6 @@
 {
   "Error.code": "v1",
+  "Error.detail": "0.2.28",
   "Error.message": "v1",
   "Error.remediation": "v1"
 }

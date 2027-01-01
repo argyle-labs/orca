@@ -22,7 +22,7 @@ impl Session {
     pub(super) fn print_help(&self) {
         self.out(&"Navigation:".green().to_string());
         self.out("  /model            list models + interactive picker");
-        self.out("  /model <spec>     switch directly  (lmstudio:qwen3, claude-sonnet-4-6)");
+        self.out("  /model <spec>     switch directly  (lmstudio:qwen3, backend:<name>:<model>)");
         self.out("  clear             clear conversation history");
         self.out("");
         self.out(&"Context:".green().to_string());
@@ -45,7 +45,9 @@ impl Session {
         self.out("  /cancel <id>      cancel a running job");
         self.out("");
         self.out(&"Escalation:".green().to_string());
-        self.out("  /escalate <q>     send question to Claude, inject answer into context");
+        self.out(
+            "  /escalate <q>     send question to a backend model, inject answer into context",
+        );
         self.out("");
         self.out(&"Preferences:".green().to_string());
         self.out("  /narration        toggle Orca/Otter narration on/off");

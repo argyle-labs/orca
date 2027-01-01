@@ -16,7 +16,6 @@ pub const MAX_PER_REQUEST: usize = 64;
 pub const PER_USER_CONCURRENCY: usize = 2;
 pub const PER_PLUGIN_CONCURRENCY: usize = 8;
 const ACQUIRE_WAIT: Duration = Duration::from_secs(2);
-const ACTION_LIMITS: &[(&str, &[&str])] = &[("service.create", &["deploy"])];
 
 pub type CtxFactory = dyn Fn() -> Result<ToolCtx> + Send + Sync;
 
@@ -139,10 +138,10 @@ fn declared(tool: &str, tool_calls: &[String]) -> bool {
 }
 
 fn forbidden(principal: &str, tool: &str, why: &str) -> anyhow::Error {
-    contract::OrcaError::forbidden(contract::refusal::deny(
+    contract::refusal::denied(
         &format!("tool.call {tool}"),
         &format!("plugin '{principal}': {why}"),
-    ))
+    )
     .into()
 }
 
@@ -164,14 +163,13 @@ pub(crate) fn prepare(
     chain.push(principal.to_owned());
     refuse_loop(&call.tool, &chain, owner(&call.tool).as_deref())?;
     let caller = authorize_call(&call.tool, principal, inv)?;
-    refuse_action(&call.tool, &call.args)?;
-    let (mut args, peer, correlation_id) = dispatch::take_ambient(call.args)?;
-    if peer.is_some() || args.get(dispatch::SYSTEM_ID_KEY).is_some() {
+    let (mut args, correlation_id) = dispatch::take_ambient(call.args);
+    if args.get(dispatch::SYSTEM_ID_KEY).is_some() {
         return Err(forbidden(
             principal,
             &call.tool,
             &format!(
-                "remote routing (peer/{}) is not available through tool.call",
+                "remote routing ({}) is not available through tool.call",
                 dispatch::SYSTEM_ID_KEY
             ),
         ));
@@ -232,22 +230,22 @@ fn authorize_call(
         ));
     }
     let caller = inv.caller().clone();
-    if !dispatch::tool_roles::authorize(
-        dispatch::tool_roles::CallerGrant::new(&caller.role, caller.can_mutate),
-        dispatch::tool_roles::ToolRequirement::new(
-            required,
+    let needs = dispatch::tool_roles::CallNeeds {
+        factors: dispatch::tool_roles::Needs {
+            step_up: dispatch::tool_roles::requires_fresh_step_up(tool),
+            second_factor: dispatch::tool_roles::requires_fresh_second_factor(tool),
+        },
+        ..dispatch::tool_roles::CallNeeds::role(
+            dispatch::tool_roles::RoleName::parse(required)?,
             dispatch::tool_roles::is_data_mutation(tool),
-        ),
-    ) {
-        return Err(forbidden(
-            principal,
-            tool,
-            &format!(
-                "requires role {required}; caller '{}' has role '{}'",
-                caller.username, caller.role
-            ),
-        ));
-    }
+        )
+    };
+    let view = dispatch::tool_roles::CallerView {
+        identity: Some(caller.clone()),
+        ..dispatch::tool_roles::CallerView::default()
+    };
+    dispatch::tool_roles::authorize_call(tool, needs, &view)
+        .map_err(|e| forbidden(principal, tool, &e.to_string()))?;
     Ok(caller)
 }
 
@@ -265,6 +263,7 @@ fn child_ctx(mut ctx: ToolCtx, inv: &spec::surfaces::Invocation, call: ChildCall
     ctx.set_verified_caller(Some(call.caller.clone()));
     ctx.set_caller(Some(call.caller));
     ctx.set_unbound(false);
+    ctx.set_step_up(false);
     ctx.set_second_factor(false);
     ctx.set_owner_cli(false);
     ctx.set_local_transport(false);
@@ -276,23 +275,6 @@ fn child_ctx(mut ctx: ToolCtx, inv: &spec::surfaces::Invocation, call: ChildCall
         relay.apply(&mut ctx);
     }
     ctx
-}
-
-fn refuse_action(tool: &str, args: &JsonRpcValue) -> Result<()> {
-    let Some((_, allowed)) = ACTION_LIMITS.iter().find(|(t, _)| *t == tool) else {
-        return Ok(());
-    };
-    let action = args
-        .get("action")
-        .and_then(JsonRpcValue::as_str)
-        .unwrap_or_default();
-    if !allowed.contains(&action) {
-        bail!(
-            "tool.call {tool} refused: action '{action}' is not available through tool.call (allowed: {})",
-            allowed.join(", ")
-        );
-    }
-    Ok(())
 }
 
 fn refuse_loop(tool: &str, chain: &[String], owner: Option<&str>) -> Result<()> {
@@ -452,14 +434,14 @@ mod tests {
         spec::surfaces::Invocation::from_ctx(&c)
             .unwrap()
             .for_plugin_invoke(true, "admin", &[], &args)
-            .with_tool_calls(&["service.create".to_owned(), "tcall.safe".to_owned()])
+            .with_tool_calls(&["tcall.custody".to_owned(), "tcall.safe".to_owned()])
     }
 
     #[test]
     fn a_mesh_relayed_tool_call_into_a_custody_tool_without_a_proof_is_refused() {
         dispatch::tool_roles::install_plugin_tools([
             (
-                "service.create".to_owned(),
+                "tcall.custody".to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Admin,
                 )
@@ -475,7 +457,7 @@ mod tests {
             ),
         ]);
         let err = refusal!(prepare(
-            call("service.create", &json!({ "action": "deploy" })),
+            call("tcall.custody", &json!({ "action": "deploy" })),
             "p",
             Some(&relayed_inv(false)),
             ctx(),
@@ -498,14 +480,14 @@ mod tests {
         );
 
         if let Err(e) = prepare(
-            call("service.create", &json!({ "action": "deploy" })),
+            call("tcall.custody", &json!({ "action": "deploy" })),
             "p",
             Some(&relayed_inv(true)),
             ctx(),
         ) {
             panic!("a proven relay must reach the custody tool: {e:#}");
         }
-        dispatch::tool_roles::remove_plugin_tools(["service.create", "tcall.safe"]);
+        dispatch::tool_roles::remove_plugin_tools(["tcall.custody", "tcall.safe"]);
     }
 
     #[test]
@@ -527,10 +509,11 @@ mod tests {
     }
 
     #[test]
-    fn a_supplied_ctx_cannot_carry_owner_cli_or_second_factor() {
+    fn a_supplied_ctx_cannot_carry_owner_cli_step_up_or_second_factor() {
         install_roles();
         let mut supplied = ctx();
         supplied.set_owner_cli(true);
+        supplied.set_step_up(true);
         supplied.set_second_factor(true);
         let (_, _, ctx) = prepare(
             call("tcall.detail", &json!({})),
@@ -540,6 +523,7 @@ mod tests {
         )
         .unwrap();
         assert!(!ctx.owner_cli());
+        assert!(!ctx.step_up());
         assert!(!ctx.second_factor());
     }
 
@@ -553,7 +537,10 @@ mod tests {
             Some(&parent),
             ctx(),
         ));
-        assert!(err.contains("requires role admin"), "{err}");
+        assert!(
+            err.contains("requires role 'admin'; caller 'alice' has 'read-only'"),
+            "{err}"
+        );
         let reader = inv("read", &[], false, &json!({}));
         assert!(
             prepare(
@@ -706,16 +693,14 @@ mod tests {
     #[test]
     fn remote_routing_is_refused() {
         install_roles();
-        let id = "00000000-0000-7000-8000-000000000001";
-        for args in [json!({ "systemId": id }), json!({ "peer": id })] {
-            let err = refusal!(prepare(
-                call("tcall.detail", &args),
-                "mylar3",
-                Some(&executing()),
-                ctx(),
-            ));
-            assert!(err.contains("remote routing"), "{err}");
-        }
+        let args = json!({ "systemId": "00000000-0000-7000-8000-000000000001" });
+        let err = refusal!(prepare(
+            call("tcall.detail", &args),
+            "mylar3",
+            Some(&executing()),
+            ctx(),
+        ));
+        assert!(err.contains("remote routing"), "{err}");
     }
 
     #[test]
@@ -813,23 +798,6 @@ mod tests {
         assert!(!map.contains_key(&("idle".to_owned(), Some("u-z".to_owned()))));
         assert!(!map.contains_key(&("deadline".to_owned(), Some("u-a".to_owned()))));
         drop(map);
-    }
-
-    #[test]
-    fn service_create_is_limited_to_deploy() {
-        assert!(refuse_action("service.create", &json!({ "action": "deploy" })).is_ok());
-        for args in [
-            json!({ "action": "backup" }),
-            json!({ "action": "restore" }),
-            json!({ "action": "configure" }),
-            json!({}),
-        ] {
-            let err = refuse_action("service.create", &args)
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("not available through tool.call"), "{err}");
-        }
-        assert!(refuse_action("deploy.list", &json!({ "action": "anything" })).is_ok());
     }
 
     #[test]

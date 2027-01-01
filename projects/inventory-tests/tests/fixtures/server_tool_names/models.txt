@@ -1,0 +1,6 @@
+models.bulk_patch
+models.create
+models.delete
+models.get
+models.list
+models.patch

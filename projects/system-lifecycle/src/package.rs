@@ -1,12 +1,10 @@
 use anyhow::Result;
 use colored::Colorize;
-use contract::ToolCtx;
-use derive_tool::orca_tool;
 use sha2::Digest;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-#[derive::orca_struct(args, copy, eq, rename_all = "lowercase")]
+#[orca::object(args, copy, eq, rename_all = "lowercase")]
 pub enum PackageFormat {
     #[orca(description = "Debian/Ubuntu — requires dpkg-deb")]
     Deb,
@@ -26,8 +24,7 @@ pub enum PackageFormat {
     Plg,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(aliases = snake, args, no_clone, no_default)]
 pub struct PackageBuildArgs {
     #[arg(long, value_enum)]
     #[orca(
@@ -87,8 +84,7 @@ pub struct PackageBuildArgs {
     pub plg_binary_url: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct PackageBuildOutput {
     pub format: PackageFormat,
     pub version: String,
@@ -96,14 +92,7 @@ pub struct PackageBuildOutput {
     pub out_dir: PathBuf,
 }
 
-#[orca_tool(
-    id = "d8a658fd-a2d9-7f6e-b76b-16018ca2ad95",
-    domain = "system",
-    verb = "build",
-    local_only = true,
-    description = "Build a distributable package (deb/rpm/apk/PKGBUILD/pkg/homebrew) from the current orca binary. Format auto-detected from host OS when not provided. Postinst scripts delegate to `system install --service-user orca` (which absorbed the old `system.bootstrap` + supervisor-install responsibilities)."
-)]
-fn system_build(args: PackageBuildArgs, _ctx: &ToolCtx) -> Result<PackageBuildOutput> {
+pub fn build_package(args: PackageBuildArgs) -> Result<PackageBuildOutput> {
     let binary = args.binary.map_or_else(std::env::current_exe, Ok)?;
     if !binary.exists() {
         anyhow::bail!("binary not found: {}", binary.display());
@@ -1183,6 +1172,18 @@ fn find_file_ext(dir: &Path, ext: &str) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
+const BUILD_ABOUT: &str = "Build a distributable package (deb, rpm, apk, PKGBUILD, pkg, homebrew, plg) from an orca binary; the format follows this host when omitted.";
+
+inventory::submit! {
+    orca::tool_registry::cli::CliOp {
+        domain: "system",
+        verb: "build",
+        summary: BUILD_ABOUT,
+        build: || crate::commands::bootstrap_command::<PackageBuildArgs>("build", BUILD_ABOUT),
+        run: |m, ctx, _| crate::commands::bootstrap_run(m, ctx, |a, _| build_package(a)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -1629,26 +1630,6 @@ mod tests {
         assert_eq!(detect_format().unwrap(), PackageFormat::Pkg);
     }
 
-    fn build_ctx() -> ToolCtx {
-        use contract::config::{Config, Model};
-        use std::sync::Arc;
-        ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: PathBuf::from("/tmp"),
-            memory_root: PathBuf::from("/tmp"),
-            db_path: PathBuf::from("/tmp/orca-tools-system-package-test.db"),
-            ports: contract::config::Ports::default(),
-            env: contract::config::OrcaEnv::default(),
-            dev_mode: contract::config::DevMode::Off,
-        }))
-    }
-
     fn build_args(dir: &Path, bin: &Path, format: PackageFormat) -> PackageBuildArgs {
         PackageBuildArgs {
             format: Some(format),
@@ -1667,9 +1648,7 @@ mod tests {
     async fn system_build_homebrew_writes_formula_and_reports_output() {
         let dir = tempfile::tempdir().unwrap();
         let bin = fake_binary(dir.path());
-        let ctx = build_ctx();
-        let out =
-            system_build(build_args(dir.path(), &bin, PackageFormat::Homebrew), &ctx).unwrap();
+        let out = build_package(build_args(dir.path(), &bin, PackageFormat::Homebrew)).unwrap();
         assert_eq!(out.format, PackageFormat::Homebrew);
         assert_eq!(out.version, utils::build_info::version());
         assert_eq!(out.arch, "x86_64");
@@ -1680,10 +1659,9 @@ mod tests {
     async fn system_build_pkgbuild_defaults_arch_to_host() {
         let dir = tempfile::tempdir().unwrap();
         let bin = fake_binary(dir.path());
-        let ctx = build_ctx();
         let mut args = build_args(dir.path(), &bin, PackageFormat::Pkgbuild);
         args.arch = None;
-        let out = system_build(args, &ctx).unwrap();
+        let out = build_package(args).unwrap();
         assert_eq!(out.arch, std::env::consts::ARCH);
         assert!(dir.path().join("PKGBUILD").exists());
     }
@@ -1691,10 +1669,9 @@ mod tests {
     #[tokio::test]
     async fn system_build_missing_binary_errors() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = build_ctx();
         let missing = dir.path().join("does-not-exist");
         let args = build_args(dir.path(), &missing, PackageFormat::Homebrew);
-        let err = system_build(args, &ctx).unwrap_err();
+        let err = build_package(args).unwrap_err();
         assert!(err.to_string().contains("binary not found"), "{err}");
     }
 
@@ -2195,10 +2172,6 @@ mod tests {
         assert_eq!(format!("{:?}", PackageFormat::Homebrew), "Homebrew");
     }
 
-    fn build_pkg_ctx() -> ToolCtx {
-        ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))
-    }
-
     #[tokio::test]
     async fn system_build_homebrew_emits_formula_and_output() {
         let dir = tempfile::tempdir().unwrap();
@@ -2215,7 +2188,7 @@ mod tests {
             plg_url: None,
             plg_binary_url: None,
         };
-        let res = system_build(args, &build_pkg_ctx()).unwrap();
+        let res = build_package(args).unwrap();
         assert_eq!(res.format, PackageFormat::Homebrew);
         assert_eq!(res.arch, "x86_64");
         assert_eq!(res.version, utils::build_info::version());
@@ -2239,7 +2212,7 @@ mod tests {
             plg_url: None,
             plg_binary_url: None,
         };
-        let res = system_build(args, &build_pkg_ctx()).unwrap();
+        let res = build_package(args).unwrap();
         assert_eq!(res.arch, std::env::consts::ARCH);
         assert!(out.join("PKGBUILD").exists());
     }
@@ -2258,7 +2231,7 @@ mod tests {
             plg_url: None,
             plg_binary_url: None,
         };
-        let err = system_build(args, &build_pkg_ctx()).unwrap_err();
+        let err = build_package(args).unwrap_err();
         assert!(err.to_string().contains("binary not found"));
     }
 
@@ -2278,7 +2251,7 @@ mod tests {
             plg_url: None,
             plg_binary_url: None,
         };
-        let res = system_build(args, &build_pkg_ctx()).unwrap();
+        let res = build_package(args).unwrap();
         assert_eq!(res.format, PackageFormat::Plg);
         let manifest = std::fs::read_to_string(out.join("orca.plg")).unwrap();
         assert!(manifest.contains("orca-aarch64-unknown-linux-gnu"));
@@ -2300,7 +2273,7 @@ mod tests {
             plg_url: None,
             plg_binary_url: None,
         };
-        let res = system_build(args, &build_pkg_ctx()).unwrap();
+        let res = build_package(args).unwrap();
         assert_eq!(res.format, PackageFormat::Deb);
         assert_eq!(res.arch, "x86_64");
         let built = out
@@ -2332,7 +2305,7 @@ mod tests {
             plg_url: None,
             plg_binary_url: None,
         };
-        let res = system_build(args, &build_pkg_ctx()).unwrap();
+        let res = build_package(args).unwrap();
         assert_eq!(res.format, PackageFormat::Rpm);
         let staged_spec = out.join("orca-rpm-staging/SPECS/orca.spec").exists();
         let real_rpm = find_file_ext(&out, "rpm").unwrap().is_some();
@@ -2355,7 +2328,7 @@ mod tests {
             plg_url: None,
             plg_binary_url: None,
         };
-        let res = system_build(args, &build_pkg_ctx()).unwrap();
+        let res = build_package(args).unwrap();
         assert_eq!(res.format, PackageFormat::Apk);
         assert!(out.join("orca-apk-staging/APKBUILD").exists());
     }
@@ -2377,7 +2350,7 @@ mod tests {
             plg_url: None,
             plg_binary_url: None,
         };
-        let res = system_build(args, &build_pkg_ctx()).unwrap();
+        let res = build_package(args).unwrap();
         assert_eq!(res.format, PackageFormat::Pkg);
         assert_eq!(res.arch, "x86_64");
         let built = out
@@ -2554,7 +2527,7 @@ mod tests {
             plg_url: None,
             plg_binary_url: None,
         };
-        let res = system_build(args, &build_pkg_ctx()).unwrap();
+        let res = build_package(args).unwrap();
         assert_eq!(res.format, PackageFormat::Homebrew);
         assert_eq!(res.arch, "x86_64");
         assert!(out.join("orca.rb").exists());
@@ -2576,7 +2549,7 @@ mod tests {
             plg_url: None,
             plg_binary_url: None,
         };
-        let res = system_build(args, &build_pkg_ctx());
+        let res = build_package(args);
         match res {
             Ok(o) => {
                 #[cfg(target_os = "macos")]

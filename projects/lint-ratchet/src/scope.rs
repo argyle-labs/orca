@@ -21,13 +21,13 @@ const WORKSPACE_WIDE_DIRS: &[&str] = &[".cargo/", ".config/"];
 
 const INCLUDE_MACROS: &[&str] = &["include_str", "include_bytes", "include"];
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca_macros::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct CargoMetadata {
     packages: Vec<Package>,
     workspace_root: PathBuf,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca_macros::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct Package {
     id: String,
     name: String,
@@ -35,7 +35,7 @@ struct Package {
     dependencies: Vec<PackageDependency>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca_macros::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct PackageDependency {
     name: String,
     path: Option<PathBuf>,

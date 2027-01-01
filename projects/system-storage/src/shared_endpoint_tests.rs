@@ -1,7 +1,6 @@
 mod testprov {
-    use plugin_toolkit::endpoint_resource;
 
-    #[endpoint_resource(plugin = "testprov")]
+    #[orca::object(table(plugin = "testprov"))]
     pub struct TestEndpoint {
         pub name: String,
         pub base_url: String,
@@ -12,9 +11,8 @@ mod testprov {
 }
 
 mod otherprov {
-    use plugin_toolkit::endpoint_resource;
 
-    #[endpoint_resource(plugin = "otherprov")]
+    #[orca::object(table(plugin = "otherprov"))]
     pub struct OtherEndpoint {
         pub name: String,
         pub base_url: String,
@@ -22,10 +20,10 @@ mod otherprov {
     }
 }
 
-use testprov::EndpointRow;
+use testprov::TestEndpointRow;
 
-fn mk(name: &str, url: &str, token: &str, insecure: bool) -> EndpointRow {
-    EndpointRow {
+fn mk(name: &str, url: &str, token: &str, insecure: bool) -> TestEndpointRow {
+    TestEndpointRow {
         name: name.to_owned(),
         base_url: url.to_owned(),
         token_id: token.to_owned(),
@@ -46,7 +44,7 @@ fn shared_mode_crud_is_provider_scoped_and_id_keyed() {
         testprov::endpoint_db::insert(&mk("dunmo", "https://10.0.0.7:8006", "root@pam!orca", true))
             .expect("insert");
 
-        otherprov::endpoint_db::insert(&otherprov::EndpointRow {
+        otherprov::endpoint_db::insert(&otherprov::OtherEndpointRow {
             name: "dunmo".to_owned(),
             base_url: "https://elsewhere".to_owned(),
             routes: utils::route::Routes::default(),
@@ -97,9 +95,8 @@ fn shared_mode_crud_is_provider_scoped_and_id_keyed() {
 }
 
 mod secretprov {
-    use plugin_toolkit::endpoint_resource;
 
-    #[endpoint_resource(plugin = "secretprov")]
+    #[orca::object(table(plugin = "secretprov"))]
     pub struct SecretEndpoint {
         pub name: String,
         pub url: String,
@@ -239,7 +236,7 @@ mod secretprov {
             }
             assert!(endpoint_db::list().expect("list").is_empty());
 
-            let legacy = EndpointRow {
+            let legacy = SecretEndpointRow {
                 name: "a.b".to_owned(),
                 url: String::new(),
                 username: String::new(),

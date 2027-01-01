@@ -1,7 +1,7 @@
 # Manifest plugins (`orca-plugin.toml`)
 
 For non-Rust or third-party integrations. A manifest registers an external MCP
-server (stdio or HTTP/SSE) plus optional nav links and command aliases. No Rust,
+server, whose tools orca federates into its MCP `tools/list` (never `/v1`), (stdio or HTTP/SSE) plus optional nav links and command aliases. No Rust,
 no `plugin-toolkit`.
 
 ## The manifest
@@ -40,20 +40,24 @@ label = "My Page"
 The fields orca's manifest parser reads are `id` / `version` / `tier` /
 `context_injection`, the `[plugin.mcp]` transport block, `[plugin.commands]`,
 `[[plugin.nav_links]]`, `search_tools`, `[plugin.specs]`, and `[[uses]]`
-(`projects/db/src/plugin_manifest.rs`, `PluginSection`). Manifest plugins
-contribute agents through the REST/data surface, not a manifest key — the orca
-runtime does not read an agents directory from `orca-plugin.toml`.
+(`projects/db/src/plugin_manifest.rs`, `PluginSection`). There is no agents
+key.
 
-Transport (`command`/`args`/`url`) lives in the manifest on disk, not in DB
-columns — the host re-reads it at dial time.
+Transport (`command`/`args`/`url`) lives in the manifest on disk; the host
+re-reads it at dial time.
 
 ## Register
 
 ```bash
-orca plugin install ~/code/my-plugin/orca-plugin.toml
-orca plugin list
-orca plugin uninstall my-plugin
+orca plugins create --source manifest --from ~/code/my-plugin/orca-plugin.toml
+orca plugins list
+orca plugins delete --id <id>
 ```
+
+This is `POST /v1/plugins` with `source: manifest`
+([reference](../api/plugins.md#plugins_create)); `--from` also takes the
+manifest's TOML text. Credentials the MCP server needs
+are secrets named `<plugin>.<key>`; each is set in the server's environment.
 
 ## Writing the MCP server (TypeScript)
 

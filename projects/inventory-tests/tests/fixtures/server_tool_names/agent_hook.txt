@@ -1,2 +1,0 @@
-agent_hook.approve
-agent_hook.list

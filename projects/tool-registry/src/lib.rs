@@ -3,6 +3,7 @@ pub mod ownership;
 pub mod secret_args;
 
 pub mod cli;
+pub mod federation;
 pub mod resource;
 
 pub use ::contract;
@@ -18,16 +19,14 @@ pub use erased::{
 #[cfg(any(test, feature = "testing"))]
 pub use erased::{invalid_message, test_ctx};
 
-use contract::config::DevMode;
 use contract::roles::satisfies;
 
-#[derive::orca_struct(args, copy, eq, default, verbatim)]
+#[orca_macros::object(args, copy, eq, default, verbatim)]
 pub struct NoArgs {}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ToolRegistration {
     pub name: &'static str,
-    pub dev_only: bool,
     pub make_erased: fn() -> Box<dyn ErasedTool>,
 }
 
@@ -36,14 +35,8 @@ impl ToolRegistration {
     pub const fn of<T: contract::OrcaTool>() -> Self {
         Self {
             name: T::NAME,
-            dev_only: T::DEV_ONLY,
             make_erased: make_erased::<T>,
         }
-    }
-
-    #[must_use]
-    pub const fn admitted_in(&self, mode: DevMode) -> bool {
-        !self.dev_only || mode.is_on()
     }
 }
 
@@ -53,9 +46,159 @@ fn make_erased<T: contract::OrcaTool>() -> Box<dyn ErasedTool> {
 
 inventory::collect!(ToolRegistration);
 
+#[orca_macros::object(serialize_only, no_schema, copy, eq, default)]
+pub struct Needs {
+    #[orca(rename = "x-orca-step-up", default, skip_if = "std::ops::Not::not")]
+    pub step_up: bool,
+    #[orca(
+        rename = "x-orca-second-factor",
+        default,
+        skip_if = "std::ops::Not::not"
+    )]
+    pub second_factor: bool,
+}
+
+impl Needs {
+    #[must_use]
+    pub const fn of<T: contract::OrcaToolDef>() -> Self {
+        Self {
+            step_up: T::REQUIRES_STEP_UP,
+            second_factor: T::REQUIRES_SECOND_FACTOR,
+        }
+    }
+}
+
 #[must_use]
-pub const fn second_factor_missing(requires_second_factor: bool, ctx: &contract::ToolCtx) -> bool {
-    requires_second_factor && !ctx.owner_cli() && !ctx.second_factor()
+pub fn missing_factor(needs: Needs, ctx: &contract::ToolCtx) -> Option<&'static str> {
+    CallerView::of(ctx).missing_factor(needs)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CallerView {
+    pub identity: Option<contract::CallerIdentity>,
+    pub owner_cli: bool,
+    pub fresh: Needs,
+}
+
+impl CallerView {
+    #[must_use]
+    pub fn of(ctx: &contract::ToolCtx) -> Self {
+        let bound = !ctx.has_no_role();
+        Self {
+            identity: ctx.relay_caller().filter(|_| bound),
+            owner_cli: bound && ctx.owner_cli(),
+            fresh: Needs {
+                step_up: ctx.step_up(),
+                second_factor: ctx.second_factor(),
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn with_role(role: Option<&str>, can_mutate: bool) -> Self {
+        Self {
+            identity: role.map(|role| contract::CallerIdentity {
+                user_id: String::new(),
+                username: String::new(),
+                role: role.to_owned(),
+                can_mutate,
+            }),
+            ..Self::default()
+        }
+    }
+
+    const fn missing_factor(&self, needs: Needs) -> Option<&'static str> {
+        if self.owner_cli {
+            None
+        } else if needs.step_up && !self.fresh.step_up {
+            Some("a fresh step-up: `POST /v1/sessions/current/step_up`")
+        } else if needs.second_factor && !self.fresh.second_factor {
+            Some("a fresh second factor: `POST /v1/sessions/current/second_factor`")
+        } else {
+            None
+        }
+    }
+}
+
+pub type OwnerCheck<'a> = &'a dyn Fn(&contract::CallerIdentity) -> anyhow::Result<()>;
+
+#[derive(Clone, Copy)]
+pub struct CallNeeds<'a> {
+    pub role: contract::roles::RoleName,
+    pub data_mutation: bool,
+    pub factors: Needs,
+    pub owner: Option<OwnerCheck<'a>>,
+}
+
+impl std::fmt::Debug for CallNeeds<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallNeeds")
+            .field("role", &self.role)
+            .field("data_mutation", &self.data_mutation)
+            .field("factors", &self.factors)
+            .field("owner", &self.owner.is_some())
+            .finish()
+    }
+}
+
+impl CallNeeds<'_> {
+    #[must_use]
+    pub const fn role(role: contract::roles::RoleName, data_mutation: bool) -> Self {
+        Self {
+            role,
+            data_mutation,
+            factors: Needs {
+                step_up: false,
+                second_factor: false,
+            },
+            owner: None,
+        }
+    }
+}
+
+pub fn authorize_call(name: &str, needs: CallNeeds<'_>, caller: &CallerView) -> anyhow::Result<()> {
+    if needs.role != contract::roles::RoleName::Any {
+        match &caller.identity {
+            None if !caller.owner_cli => {
+                return Err(contract::refusal::denied(
+                    name,
+                    &format!(
+                        "requires role '{}'; a token with no resolvable user has no role",
+                        needs.role
+                    ),
+                )
+                .with_code(contract::ErrorCode::AuthForbidden)
+                .into());
+            }
+            Some(identity)
+                if !authorize(
+                    CallerGrant::new(&identity.role, identity.can_mutate),
+                    ToolRequirement::new(needs.role.as_str(), needs.data_mutation),
+                ) =>
+            {
+                let Some(owner) = needs.owner else {
+                    return Err(contract::refusal::denied(
+                        name,
+                        &format!(
+                            "requires role '{}'; caller '{}' has '{}'",
+                            needs.role, identity.username, identity.role
+                        ),
+                    )
+                    .into());
+                };
+                owner(identity)?;
+            }
+            _ => {}
+        }
+    }
+    if let Some(needed) = caller.missing_factor(needs.factors) {
+        return Err(
+            contract::refusal::denied(name, &format!("this needs {needed}"))
+                .with_code(contract::ErrorCode::AuthForbidden)
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -106,55 +249,20 @@ pub static INVENTORY_DISPATCHER: ToolDispatcher = ToolDispatcher {
     tool_manifest_json: registered_manifest_json,
 };
 
-static SURFACE_DEV_MODE: std::sync::OnceLock<DevMode> = std::sync::OnceLock::new();
 static TOOLS: std::sync::OnceLock<Vec<Box<dyn ErasedTool>>> = std::sync::OnceLock::new();
 
-pub fn install_dev_mode(mode: DevMode) {
-    if TOOLS.get().is_some() && surface_dev_mode() != mode {
-        tracing::warn!(?mode, "tool set already built; dev mode install ignored");
-    }
-    if SURFACE_DEV_MODE.set(mode).is_err() && surface_dev_mode() != mode {
-        tracing::warn!(
-            ?mode,
-            "dev mode already installed; ignoring a different value"
-        );
-    }
-}
-
 #[must_use]
-pub fn surface_dev_mode() -> DevMode {
-    SURFACE_DEV_MODE.get().copied().unwrap_or_default()
-}
-
-#[must_use]
-pub fn tool_set(mode: DevMode) -> Vec<&'static ToolRegistration> {
+pub fn tool_set() -> Vec<&'static ToolRegistration> {
     let mut seen = std::collections::HashSet::new();
     inventory::iter::<ToolRegistration>
         .into_iter()
-        .filter(|entry| entry.admitted_in(mode) && seen.insert(entry.name))
+        .filter(|entry| seen.insert(entry.name))
         .collect()
-}
-
-fn dev_only_names() -> &'static std::collections::HashSet<&'static str> {
-    static NAMES: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
-        std::sync::OnceLock::new();
-    NAMES.get_or_init(|| {
-        inventory::iter::<ToolRegistration>
-            .into_iter()
-            .filter(|entry| entry.dev_only)
-            .map(|entry| entry.name)
-            .collect()
-    })
-}
-
-#[must_use]
-pub fn withheld(name: &str) -> bool {
-    !surface_dev_mode().is_on() && dev_only_names().contains(name)
 }
 
 pub fn registered_tools() -> &'static [Box<dyn ErasedTool>] {
     TOOLS.get_or_init(|| {
-        tool_set(surface_dev_mode())
+        tool_set()
             .into_iter()
             .map(|entry| (entry.make_erased)())
             .collect()

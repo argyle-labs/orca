@@ -4,19 +4,19 @@ use std::path::Path;
 
 use utoipa::ToSchema;
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
+#[orca::object(omit_empty, no_schema, verbatim)]
 #[derive(ToSchema)]
 pub struct TreeNode {
     pub name: String,
     pub path: String,
-    #[serde(rename = "type")]
+    #[orca(rename = "type")]
     pub node_type: NodeType,
     pub order: Option<u32>,
     #[schema(no_recursion)]
     pub children: Option<Vec<Self>>,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
+#[orca::object(no_schema, copy, eq, rename_all = "lowercase")]
 #[derive(ToSchema)]
 pub enum NodeType {
     File,

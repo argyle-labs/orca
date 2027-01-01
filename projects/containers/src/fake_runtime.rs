@@ -5,7 +5,6 @@ use container_runtime::{
     AdapterError, Container, ContainerExecOutput, ContainerState, HostObservation, ListFilter,
     Liveness, LogTail, RuntimeAdapter, RuntimeKind, WedgeRecoverer,
 };
-use derive::orca_async;
 
 pub(crate) struct ScriptedRecoverer {
     refusal: Option<String>,
@@ -28,7 +27,7 @@ impl ScriptedRecoverer {
     }
 }
 
-#[orca_async]
+#[orca::seam]
 impl WedgeRecoverer for ScriptedRecoverer {
     async fn attempt_unwedge(&self, _c: &Container) -> Result<(), AdapterError> {
         *self.calls.lock().expect("mutex poisoned") += 1;
@@ -69,12 +68,6 @@ impl FakeRuntime {
 
     pub(crate) fn empty(kind: RuntimeKind) -> Self {
         Self::new(kind, Vec::new())
-    }
-
-    pub(crate) fn failing_list(kind: RuntimeKind, err: AdapterError) -> Self {
-        let runtime = Self::empty(kind);
-        runtime.set_list_error(err);
-        runtime
     }
 
     pub(crate) fn with_liveness(self, sequence: Vec<Liveness>) -> Self {
@@ -120,7 +113,7 @@ impl FakeRuntime {
     }
 }
 
-#[orca_async]
+#[orca::seam]
 impl RuntimeAdapter for FakeRuntime {
     fn kind(&self) -> RuntimeKind {
         self.kind

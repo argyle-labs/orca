@@ -14,8 +14,8 @@ default = ["db"]
 db = ["dep:db", "dep:rusqlite"]
 
 [dependencies]
-contract = { workspace = true }
-derive = { workspace = true }
+contract = { workspace = true, features = ["in-process"] }
+orca = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

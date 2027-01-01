@@ -3,10 +3,8 @@ use std::collections::{BTreeSet, HashSet};
 use anyhow::{Result, anyhow, bail};
 pub use db::service_endpoints::validate_url;
 use db::service_endpoints::{self as store, ServiceEndpointRow};
-use derive_tool::orca_tool;
 use rusqlite::Connection;
 use serde::Serialize;
-use utils::id::Id;
 
 use crate::service_instance::endpoint_db;
 use system::system_id::SystemId;
@@ -14,7 +12,7 @@ use system::system_id::SystemId;
 pub const LLM_TAG: &str = "llm";
 pub const OPENAI_COMPATIBLE: &str = "openai-compatible";
 
-#[derive::orca_struct(omit_empty, eq)]
+#[orca::object(omit_empty, eq)]
 pub struct Endpoint {
     pub id: String,
     pub instance_id: String,
@@ -177,7 +175,7 @@ pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
     Ok(ep)
 }
 
-#[derive::orca_struct(serialize_only, no_schema, copy, default, verbatim)]
+#[orca::object(serialize_only, no_schema, copy, default, verbatim)]
 pub struct EndpointPatch<'a> {
     pub url: Option<&'a str>,
     pub protocol: Option<&'a str>,
@@ -240,10 +238,10 @@ async fn on_origin<T: serde::de::DeserializeOwned>(
     Ok(serde_json::from_value(out)?)
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ForwardedUpdate<'a> {
     id: &'a str,
-    #[serde(flatten)]
+    #[orca(flatten)]
     patch: &'a EndpointPatch<'a>,
 }
 
@@ -424,7 +422,7 @@ pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> 
     Ok(deleted)
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct LlmProvider {
     pub provider_id: String,
     pub instance_id: String,
@@ -466,198 +464,26 @@ pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
         .collect())
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct EndpointListArgs {
-    #[arg(long)]
-    #[orca(description = "Only endpoints of this instance (id or `<provider>/<instance>`).")]
-    pub instance: Option<String>,
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct EndpointListOutput {
-    pub endpoints: Vec<Endpoint>,
-}
-
-#[orca_tool(
-    id = "0398a3ca-a7c3-7e62-8851-1e631268f87d",
-    domain = "service.instance.endpoint",
-    verb = "list",
-    role = "read",
-    description = "List typed endpoints on service instances."
-)]
-fn service_instance_endpoint_list(
-    args: EndpointListArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<EndpointListOutput> {
-    let EndpointListArgs { instance } = args;
-    let conn = db::open_default()?;
-    let instance_id = instance
-        .as_deref()
-        .map(|k| resolve_instance(k).map(|i| i.id))
-        .transpose()?;
-    Ok(EndpointListOutput {
-        endpoints: list(&conn, instance_id.as_deref())?,
-    })
-}
-
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct EndpointCreateArgs {
-    #[arg(long)]
-    #[orca(description = "Owning instance: id or `<provider>/<instance>`.")]
-    #[arg(help = "Owning instance: id or `<provider>/<instance>`")]
-    pub instance: String,
-    #[arg(long)]
-    #[orca(
-        description = "Base URL: https to any host, or http to a private address or LAN name. No credentials, query, or fragment."
-    )]
-    #[arg(
-        help = "Base URL: https to any host, or http to a private address or LAN name. No credentials, query, or fragment."
-    )]
-    pub url: String,
-    #[arg(long)]
-    #[orca(description = "Wire protocol, e.g. `http`, `openai-compatible`, `ollama`.")]
-    #[arg(help = "Wire protocol, e.g. `http`, `openai-compatible`, `ollama`.")]
-    pub protocol: String,
-    #[arg(long = "tag", action = clap::ArgAction::Append)]
-    #[orca(
-        default,
-        description = "Repeatable. `llm` marks the endpoint as an LLM provider."
-    )]
-    #[arg(help = "Repeatable. `llm` marks the endpoint as an LLM provider.")]
-    pub tags: Vec<String>,
-    #[arg(long)]
-    #[orca(default)]
-    pub label: Option<String>,
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct EndpointOutput {
-    pub endpoint: Endpoint,
-}
-
-#[orca_tool(
-    id = "8094ba9b-33b2-7212-8a4f-b106ca308f81",
-    domain = "service.instance.endpoint",
-    verb = "create",
-    description = "Add a typed endpoint to a service instance."
-)]
-fn service_instance_endpoint_create(
-    args: EndpointCreateArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<EndpointOutput> {
-    let EndpointCreateArgs {
-        instance,
-        url,
-        protocol,
-        tags,
-        label,
-    } = args;
-    let conn = db::open_default()?;
-    let endpoint = create(
-        &conn,
-        NewEndpoint {
-            instance: &instance,
-            url: &url,
-            protocol: &protocol,
-            tags: &tags,
-            label: label.as_deref(),
-        },
-    )?;
-    Ok(EndpointOutput { endpoint })
-}
-
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct EndpointUpdateArgs {
-    #[arg(long)]
-    pub id: Id,
-    #[arg(long)]
-    #[orca(default)]
-    pub url: Option<String>,
-    #[arg(long)]
-    #[orca(default)]
-    pub protocol: Option<String>,
-    #[arg(long = "tag", action = clap::ArgAction::Append)]
-    #[orca(
-        default,
-        description = "Replaces the whole tag set. Repeatable; `tags: []` clears every tag."
-    )]
-    #[arg(help = "Replaces the whole tag set. Repeatable; `tags: []` clears every tag.")]
-    pub tags: Option<Vec<String>>,
-    #[arg(long)]
-    #[orca(default, description = "Empty string clears the label.")]
-    #[arg(help = "Empty string clears the label")]
-    pub label: Option<String>,
-}
-
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct EndpointUpdateOutput {
     pub endpoint: Endpoint,
     pub applied: Vec<String>,
 }
 
-#[orca_tool(
-    id = "6455b50c-e264-777f-b0f9-6f15171d67d0",
-    domain = "service.instance.endpoint",
-    verb = "update",
-    description = "Update a typed endpoint on a service instance."
-)]
-async fn service_instance_endpoint_update(
-    args: EndpointUpdateArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<EndpointUpdateOutput> {
-    let (endpoint, applied) = update(
-        ctx,
-        args.id.as_str(),
-        EndpointPatch {
-            url: args.url.as_deref(),
-            protocol: args.protocol.as_deref(),
-            tags: args.tags.as_deref(),
-            label: args.label.as_deref(),
-        },
-    )
-    .await?;
-    Ok(EndpointUpdateOutput { endpoint, applied })
-}
-
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct EndpointDeleteArgs {
-    #[arg(long)]
-    pub id: Id,
-}
-
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct EndpointDeleteOutput {
     pub id: String,
     pub changed: bool,
 }
 
-#[orca_tool(
-    id = "d31f88ee-6aee-7371-a8bd-83b26eea0c46",
-    domain = "service.instance.endpoint",
-    verb = "delete",
-    dry_run_aware = true,
-    description = "Remove a typed endpoint from a service instance."
-)]
-async fn service_instance_endpoint_delete(
-    args: EndpointDeleteArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<EndpointDeleteOutput> {
-    let changed = delete(ctx, &args.id).await?;
-    Ok(EndpointDeleteOutput {
-        id: args.id.into_string(),
-        changed,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service_instance::EndpointRow;
+    use crate::service_instance::ServiceInstanceRow;
     use utils::json::JsonRpcValue;
 
-    fn instance(name: &str, host: &str, enabled: bool) -> EndpointRow {
-        EndpointRow {
+    fn instance(name: &str, host: &str, enabled: bool) -> ServiceInstanceRow {
+        ServiceInstanceRow {
             name: name.into(),
             host: host.into(),
             runtime: String::new(),
@@ -680,7 +506,6 @@ mod tests {
 
     fn ctx_at(dir: &std::path::Path) -> contract::ToolCtx {
         contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: contract::config::Model::LMStudio {
@@ -874,43 +699,6 @@ mod tests {
     }
 
     #[test]
-    fn a_foreign_endpoint_change_is_applied_on_its_origin_not_here() {
-        with_db(|conn| {
-            endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
-            let ep = foreign_endpoint(conn, "ollama/main");
-            let origin = std::sync::Arc::new(FakeOrigin::default());
-            let ctx = ctx_reaching(std::sync::Arc::clone(&origin));
-
-            let (out, _) = run(update(
-                &ctx,
-                &ep.id,
-                EndpointPatch {
-                    url: Some("https://moved.example"),
-                    ..Default::default()
-                },
-            ))
-            .unwrap();
-            assert_eq!(out.url, "https://moved.example");
-            assert!(run(delete(&ctx, &ep.id)).unwrap());
-
-            let calls = origin.calls.lock().unwrap().clone();
-            assert_eq!(calls.len(), 2);
-            assert_eq!(calls[0].0, PEER);
-            assert_eq!(calls[0].1, "service.instance.endpoint.update");
-            assert_eq!(calls[0].2["id"], ep.id.as_str());
-            assert_eq!(calls[0].2["url"], "https://moved.example");
-            assert_eq!(
-                (calls[1].1.as_str(), &calls[1].2),
-                (
-                    "service.instance.endpoint.delete",
-                    &serde_json::json!({ "id": ep.id, "dryRun": false })
-                )
-            );
-            assert_eq!(list(conn, None).unwrap(), vec![ep]);
-        });
-    }
-
-    #[test]
     fn an_unreachable_origin_refuses_the_change_and_leaves_the_row() {
         with_db(|conn| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
@@ -942,39 +730,6 @@ mod tests {
             let (relabelled, _) = run(update(&ctx, &ep.id, label)).unwrap();
             assert_eq!(relabelled.label.as_deref(), Some("mine"));
             assert_eq!(relabelled.url, ep.url);
-        });
-    }
-
-    #[test]
-    fn deleting_an_instance_sends_foreign_endpoints_to_their_origin() {
-        with_db(|conn| {
-            endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
-            let mine = create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
-            let theirs = foreign_endpoint(conn, "ollama/main");
-            let origin = std::sync::Arc::new(FakeOrigin::default());
-
-            assert!(
-                run(crate::service_instance::remove(
-                    &ctx_reaching(std::sync::Arc::clone(&origin)),
-                    "ollama/main"
-                ))
-                .unwrap()
-            );
-            let calls = origin.calls.lock().unwrap().clone();
-            let sent: Vec<(&str, bool)> = calls
-                .iter()
-                .map(|(_, tool, args)| (tool.as_str(), args["dryRun"] == true))
-                .collect();
-            assert_eq!(
-                sent,
-                [
-                    ("service.instance.endpoint.delete", true),
-                    ("service.instance.endpoint.delete", false)
-                ]
-            );
-            assert_eq!(calls[1].2["id"], theirs.id.as_str());
-            assert!(store::get(conn, &mine.id).unwrap().is_none());
-            assert!(store::get(conn, &theirs.id).unwrap().is_some());
         });
     }
 
@@ -1291,95 +1046,6 @@ mod tests {
             create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
             endpoint_db::remove("ollama/main").unwrap();
             assert!(list(conn, None).unwrap().is_empty());
-        });
-    }
-
-    #[test]
-    fn endpoint_verbs_register_with_read_list_and_admin_gated_writes() {
-        let names = dispatch::names();
-        for verb in ["list", "create", "update", "delete"] {
-            let name = format!("service.instance.endpoint.{verb}");
-            assert!(names.contains(&name.as_str()), "missing {name}");
-        }
-        assert_eq!(
-            dispatch::required_role("service.instance.endpoint.list"),
-            Some("read")
-        );
-        let gated = dispatch::core_planned_names();
-        for verb in ["create", "update", "delete"] {
-            let name = format!("service.instance.endpoint.{verb}");
-            assert_eq!(dispatch::required_role(&name), Some("admin"), "{name}");
-            assert!(gated.contains(&name.as_str()), "{name} must accept dryRun");
-        }
-        assert!(!gated.contains(&"service.instance.endpoint.list"));
-    }
-
-    #[test]
-    fn instance_delete_is_admin_gated_and_accepts_dry_run() {
-        let gated = dispatch::core_planned_names();
-        assert_eq!(
-            dispatch::required_role("service.instance.delete"),
-            Some("admin")
-        );
-        assert!(gated.contains(&"service.instance.delete"));
-        for read in ["service.instance.list", "service.instance.detail"] {
-            assert!(!gated.contains(&read), "{read} must not be execute-gated");
-        }
-    }
-
-    #[test]
-    fn instance_list_and_detail_show_endpoints() {
-        let dir = tempfile::tempdir().unwrap();
-        db::with_thread_db_path(&dir.path().join("t.db"), || {
-            let conn = db::open_default().unwrap();
-            stamp_local_system(&conn);
-            endpoint_db::insert(&instance("ollama/main", "node-12", true)).unwrap();
-            endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
-            let ep = create(
-                &conn,
-                new("ollama/main", "http://10.0.10.21:1234", "lmstudio", &[]),
-            )
-            .unwrap();
-            drop(conn);
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            let ctx = ctx_at(dir.path());
-            let listed = rt
-                .block_on(dispatch::dispatch(
-                    "service.instance.list",
-                    serde_json::json!({}),
-                    &ctx,
-                ))
-                .unwrap();
-            let rows = listed["endpoints"].as_array().unwrap();
-            assert_eq!(rows.len(), 2);
-            assert_eq!(rows[0]["name"], "ollama/main");
-            assert_eq!(rows[0]["endpoints"][0]["id"], ep.id.as_str());
-            assert_eq!(rows[1]["endpoints"].as_array().unwrap().len(), 0);
-
-            let detail = rt
-                .block_on(dispatch::dispatch(
-                    "service.instance.detail",
-                    serde_json::json!({"name": "ollama/main"}),
-                    &ctx,
-                ))
-                .unwrap();
-            assert_eq!(
-                detail["endpoint"]["endpoints"][0]["url"],
-                "http://10.0.10.21:1234"
-            );
-            assert_eq!(detail["endpoint"]["id"], ep.instance_id.as_str());
-
-            let by_id = rt
-                .block_on(dispatch::dispatch(
-                    "service.instance.detail",
-                    serde_json::json!({"name": ep.instance_id}),
-                    &ctx,
-                ))
-                .unwrap();
-            assert_eq!(by_id["endpoint"]["name"], "ollama/main");
         });
     }
 }

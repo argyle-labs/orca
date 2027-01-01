@@ -1,0 +1,9 @@
+{
+  "BulkFilter_for_DeviceFilter.all": "0.2.27",
+  "BulkFilter_for_DeviceFilter.area": "0.2.27",
+  "BulkFilter_for_DeviceFilter.claimedBy": "0.2.27",
+  "BulkFilter_for_DeviceFilter.ip": "0.2.27",
+  "BulkFilter_for_DeviceFilter.kind": "0.2.27",
+  "BulkFilter_for_DeviceFilter.mac": "0.2.27",
+  "BulkFilter_for_DeviceFilter.name": "0.2.27"
+}

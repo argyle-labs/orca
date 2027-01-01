@@ -1,0 +1,6 @@
+{
+  "BulkPatchArgs_for_NetworkFilter_and_NetworkChanges_changes.changes": "0.2.25",
+  "BulkPatchArgs_for_NetworkFilter_and_NetworkChanges_changes.filter": "0.2.25",
+  "BulkPatchArgs_for_NetworkFilter_and_NetworkChanges_changes.maxConcurrent": "0.2.25",
+  "BulkPatchArgs_for_NetworkFilter_and_NetworkChanges_changes.planId": "0.2.25"
+}

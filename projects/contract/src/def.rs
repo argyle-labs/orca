@@ -8,6 +8,7 @@ pub trait OrcaToolDef: Send + Sync + 'static {
     const DESCRIPTION: &'static str;
     const REMOTE_OK: bool = false;
     const REQUIRED_ROLE: &'static str = "any";
+    const REQUIRES_STEP_UP: bool = false;
     const REQUIRES_SECOND_FACTOR: bool = false;
     const SENSITIVE: bool = false;
     const DATA_MUTATION: bool = false;
@@ -16,9 +17,9 @@ pub trait OrcaToolDef: Send + Sync + 'static {
     const DRY_RUN_AWARE: bool = false;
     const REACHES: &'static [&'static str] = &[];
     const TOOL_CALLS: &'static [&'static str] = &[];
+    const WAS: &'static [&'static str] = &[];
     const TOOL_CALLABLE: bool = false;
     const REMOTE_ADMIN: bool = false;
-    const DEV_ONLY: bool = false;
     const LOCAL_ONLY: bool = false;
 
     type Args: DeserializeOwned + Serialize + JsonSchema + Send;

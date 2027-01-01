@@ -10,13 +10,13 @@ const SIGNERS_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_signers (
 )";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_signers", sql: SIGNERS_SQL }
+    orca::SchemaFragment { name: "config_source_signers", sql: SIGNERS_SQL }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "Binds a signing principal from the allowed-signers file to the orca user whose authority its signed commits carry. Kept on this system only; it never replicates."
+    description = "Binds a signing principal from the allowed-signers file to the orca user whose authority its signed commits carry. Kept on this system only; it never replicates.",
 )]
 pub struct SignerBinding {
     #[orca(description = "UUIDv7.")]

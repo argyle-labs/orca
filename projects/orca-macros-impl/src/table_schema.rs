@@ -1,0 +1,379 @@
+use proc_macro2::TokenStream as TokenStream2;
+use quote::{ToTokens, quote};
+use syn::punctuated::Punctuated;
+use syn::{DeriveInput, Expr, ExprLit, Lit, LitStr, Meta, MetaList, Token};
+
+use crate::plugin_struct::{named_fields_mut, split_orca_metas};
+use crate::sql_row::{TableRowParts, table_row};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColumnRole {
+    Key,
+    Unique,
+    Index,
+}
+
+#[derive(Default)]
+struct ColumnKeys {
+    constraint: Option<ColumnRole>,
+    optional: bool,
+    drop: bool,
+    references: Option<syn::Path>,
+    default: Option<ColumnDefault>,
+    was: Option<LitStr>,
+}
+
+enum ColumnDefault {
+    Now,
+    Sql(String),
+}
+
+const KEYS: &str = "one of key, unique or index, optional, drop, references = Type, default = <literal or now>, was = \"old\"";
+
+impl ColumnKeys {
+    fn constrain(&mut self, meta: &Meta, constraint: ColumnRole) -> syn::Result<()> {
+        if self.constraint.replace(constraint).is_some() {
+            return Err(syn::Error::new_spanned(
+                meta,
+                "a column takes one of `key`, `unique` or `index`",
+            ));
+        }
+        Ok(())
+    }
+
+    fn claim(&mut self, meta: &Meta) -> syn::Result<Option<Meta>> {
+        match meta {
+            Meta::Path(p) if p.is_ident("key") => self.constrain(meta, ColumnRole::Key)?,
+            Meta::Path(p) if p.is_ident("unique") => self.constrain(meta, ColumnRole::Unique)?,
+            Meta::Path(p) if p.is_ident("index") => self.constrain(meta, ColumnRole::Index)?,
+            Meta::Path(p) if p.is_ident("optional") => self.optional = true,
+            Meta::Path(p) if p.is_ident("drop") => self.drop = true,
+            Meta::NameValue(nv) if nv.path.is_ident("references") => {
+                self.references = Some(crate::parse_path(&nv.value)?);
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("was") => {
+                self.was = Some(crate::lit_str(&nv.value)?);
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("default") => {
+                self.default = Some(column_default(&nv.value)?);
+            }
+            Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
+                return Err(syn::Error::new_spanned(
+                    meta,
+                    format!("a table column takes only: {KEYS}"),
+                ));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn column_default(value: &Expr) -> syn::Result<ColumnDefault> {
+    if let Expr::Path(p) = value
+        && p.path.is_ident("now")
+    {
+        return Ok(ColumnDefault::Now);
+    }
+    let Expr::Lit(ExprLit { lit, .. }) = value else {
+        return Err(syn::Error::new_spanned(
+            value,
+            "expected a literal or `now`",
+        ));
+    };
+    let sql = if let Lit::Bool(b) = lit {
+        u8::from(b.value).to_string()
+    } else if let Lit::Int(i) = lit {
+        i.base10_digits().to_owned()
+    } else if let Lit::Float(f) = lit {
+        f.base10_digits().to_owned()
+    } else if let Lit::Str(s) = lit {
+        format!("'{}'", s.value().replace('\'', "''"))
+    } else {
+        return Err(syn::Error::new_spanned(
+            value,
+            "expected a bool, number or string",
+        ));
+    };
+    Ok(ColumnDefault::Sql(sql))
+}
+
+fn string_list(value: &Expr) -> syn::Result<Vec<LitStr>> {
+    let Expr::Array(array) = value else {
+        return Err(syn::Error::new_spanned(
+            value,
+            "expected a list of column names, such as `[\"a\", \"b\"]`",
+        ));
+    };
+    array.elems.iter().map(crate::lit_str).collect()
+}
+
+fn index_schema(db: &TokenStream2, list: &MetaList) -> syn::Result<TokenStream2> {
+    let mut name = None;
+    let mut columns = Vec::new();
+    let mut unique = false;
+    let mut filter = quote!(::core::option::Option::None);
+    for meta in list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
+        match &meta {
+            Meta::NameValue(nv) if nv.path.is_ident("name") => {
+                name = Some(crate::lit_str(&nv.value)?);
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("columns") => {
+                columns = string_list(&nv.value)?;
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("filter") => {
+                let sql = crate::lit_str(&nv.value)?;
+                filter = quote!(::core::option::Option::Some(#sql));
+            }
+            Meta::Path(p) if p.is_ident("unique") => unique = true,
+            Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
+                return Err(syn::Error::new_spanned(
+                    &meta,
+                    "an index takes only: name = \"...\", columns = [\"...\"], unique, filter = \"...\"",
+                ));
+            }
+        }
+    }
+    let name = name.ok_or_else(|| syn::Error::new_spanned(list, "an index needs a `name`"))?;
+    if columns.is_empty() {
+        return Err(syn::Error::new_spanned(list, "an index needs `columns`"));
+    }
+    Ok(quote! {
+        #db::schema::IndexSchema {
+            name: #name,
+            columns: &[#(#columns),*],
+            unique: #unique,
+            filter: #filter,
+        }
+    })
+}
+
+fn trigger_schema(db: &TokenStream2, list: &MetaList) -> syn::Result<TokenStream2> {
+    let mut name = None;
+    let mut sql = None;
+    for meta in list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
+        match &meta {
+            Meta::NameValue(nv) if nv.path.is_ident("name") => {
+                name = Some(crate::lit_str(&nv.value)?);
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("sql") => {
+                sql = Some(crate::lit_str(&nv.value)?);
+            }
+            Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
+                return Err(syn::Error::new_spanned(
+                    &meta,
+                    "a trigger takes only: name = \"...\", sql = \"CREATE TRIGGER ...\"",
+                ));
+            }
+        }
+    }
+    let name = name.ok_or_else(|| syn::Error::new_spanned(list, "a trigger needs a `name`"))?;
+    let sql = sql.ok_or_else(|| syn::Error::new_spanned(list, "a trigger needs its `sql`"))?;
+    Ok(quote! {
+        #db::schema::TriggerSchema { name: #name, sql: #sql }
+    })
+}
+
+#[derive(Default)]
+struct TableParts {
+    changes: Vec<(syn::Ident, syn::Type, String)>,
+    schema: Vec<TokenStream2>,
+    dropped: Vec<String>,
+    columns: Vec<String>,
+    reads: Vec<TokenStream2>,
+    written: Vec<syn::Ident>,
+    key_field: Option<syn::Ident>,
+}
+
+fn optional_tokens<T: ToTokens>(value: Option<T>) -> TokenStream2 {
+    value.map_or_else(
+        || quote!(::core::option::Option::None),
+        |value| quote!(::core::option::Option::Some(#value)),
+    )
+}
+
+impl TableParts {
+    fn add(&mut self, db: &TokenStream2, field: &mut syn::Field) -> syn::Result<()> {
+        let mut keys = ColumnKeys::default();
+        split_orca_metas(&mut field.attrs, |meta| keys.claim(&meta))?;
+        let ident = field
+            .ident
+            .clone()
+            .ok_or_else(|| syn::Error::new_spanned(&*field, "a table needs named fields"))?;
+        let name = ident.to_string();
+        if keys.drop {
+            self.reads
+                .push(quote!(#ident: ::core::default::Default::default()));
+            self.dropped.push(name);
+            return Ok(());
+        }
+        let key = keys.constraint == Some(ColumnRole::Key);
+        if key && self.key_field.replace(ident.clone()).is_some() {
+            return Err(syn::Error::new_spanned(
+                &ident,
+                "a table has one `key` field",
+            ));
+        }
+        let ty = &field.ty;
+        let constraint = optional_tokens(keys.constraint.map(|constraint| {
+            let variant = match constraint {
+                ColumnRole::Key => quote!(Key),
+                ColumnRole::Unique => quote!(Unique),
+                ColumnRole::Index => quote!(Index),
+            };
+            quote!(#db::schema::Constraint::#variant)
+        }));
+        let optional = keys.optional;
+        let references = optional_tokens(
+            keys.references
+                .map(|target| quote!(&<#target as #db::schema::DeclaredTable>::SCHEMA)),
+        );
+        let now = matches!(keys.default, Some(ColumnDefault::Now));
+        let default = optional_tokens(keys.default.map(|default| match default {
+            ColumnDefault::Now => quote!(#db::schema::NOW),
+            ColumnDefault::Sql(sql) => quote!(#sql),
+        }));
+        let was = optional_tokens(keys.was);
+        self.schema.push(quote! {
+            #db::schema::ColumnSchema {
+                name: #name,
+                kind: <#ty as #db::schema::Column>::KIND,
+                nullable: #optional || <#ty as #db::schema::Column>::NULLABLE,
+                constraint: #constraint,
+                references: #references,
+                default: #default,
+                was: #was,
+            }
+        });
+        if !key {
+            self.changes.push((ident.clone(), ty.clone(), name.clone()));
+        }
+        self.reads.push(quote!(#ident: row.get(#name)?));
+        if !now {
+            self.written.push(ident);
+        }
+        self.columns.push(name);
+        Ok(())
+    }
+}
+
+fn extras_schema(
+    db: &TokenStream2,
+    extras: &[MetaList],
+) -> syn::Result<(Vec<TokenStream2>, Vec<TokenStream2>)> {
+    let mut indexes = Vec::new();
+    let mut triggers = Vec::new();
+    for extra in extras {
+        if extra.path.is_ident("index") {
+            indexes.push(index_schema(db, extra)?);
+        } else {
+            triggers.push(trigger_schema(db, extra)?);
+        }
+    }
+    Ok((indexes, triggers))
+}
+
+fn changeable(
+    db: &TokenStream2,
+    ident: &syn::Ident,
+    vis: &syn::Visibility,
+    changes: &[(syn::Ident, syn::Type, String)],
+) -> TokenStream2 {
+    let changes_ident = quote::format_ident!("{ident}Changes");
+    let change_fields = changes
+        .iter()
+        .map(|(field, ty, _)| quote!(pub #field: ::core::option::Option<#ty>));
+    let change_values = changes.iter().map(|(field, _, name)| {
+        quote! {
+            if let ::core::option::Option::Some(value) = &changes.#field {
+                out.push((#name, #db::table::value(value)?));
+            }
+        }
+    });
+    quote! {
+        #[derive(Debug, Clone, Default)]
+        #vis struct #changes_ident {
+            #(#change_fields),*
+        }
+
+        impl #db::table::Changeable for #ident {
+            type Changes = #changes_ident;
+
+            fn changed(
+                changes: &#changes_ident,
+            ) -> #db::table::sqlite::Result<::std::vec::Vec<(&'static str, #db::table::SqlValue)>> {
+                let mut out = ::std::vec::Vec::new();
+                #(#change_values)*
+                ::std::result::Result::Ok(out)
+            }
+        }
+    }
+}
+
+pub(crate) fn expand(
+    table: &LitStr,
+    extras: &[MetaList],
+    mut input: DeriveInput,
+) -> syn::Result<TokenStream2> {
+    let db = crate::crate_path("db");
+    let (indexes, triggers) = extras_schema(&db, extras)?;
+    let mut parts = TableParts::default();
+    let mut fields = 0;
+    for field in named_fields_mut(&mut input) {
+        fields += 1;
+        parts.add(&db, field)?;
+    }
+    if fields == 0 {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "a table needs a struct with named fields",
+        ));
+    }
+    let TableParts {
+        changes,
+        schema,
+        dropped,
+        columns,
+        reads,
+        written,
+        key_field,
+    } = parts;
+    let key_field = key_field
+        .ok_or_else(|| syn::Error::new_spanned(&input.ident, "a table needs one `key` field"))?;
+    let ident = &input.ident;
+    let vis = &input.vis;
+    let changeable = changeable(&db, ident, vis, &changes);
+    let row = table_row(
+        &db,
+        ident,
+        &TableRowParts {
+            table: table.value(),
+            key: key_field.to_string(),
+            key_field,
+            columns,
+            reads,
+            written,
+        },
+    );
+    let input = input.to_token_stream();
+    Ok(quote! {
+        #input
+
+        impl #db::schema::DeclaredTable for #ident {
+            const SCHEMA: #db::schema::TableSchema = #db::schema::TableSchema {
+                name: #table,
+                columns: &[#(#schema),*],
+                dropped: &[#(#dropped),*],
+                indexes: &[#(#indexes),*],
+                triggers: &[#(#triggers),*],
+            };
+        }
+
+        #changeable
+
+        #db::schema::inventory::submit! {
+            #db::schema::RegisteredTable(&<#ident as #db::schema::DeclaredTable>::SCHEMA)
+        }
+
+        #row
+    })
+}

@@ -17,7 +17,7 @@ pub const BUDGET: LatencyBudget = LatencyBudget {
     plugin_restarts: 5,
 };
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     description = "How fast this daemon answers, measured over its most recent requests. A breach of the latency budget also raises a `daemon.slow` remedy."
@@ -95,13 +95,13 @@ pub fn remedies(s: &LatencySnapshot, budget: &LatencyBudget) -> Vec<contract::Re
                         "Find the busy loop",
                         "Repeated warnings in this system's log name the sync, plugin, or audit work that is holding the database lock.",
                     )
-                    .command("orca system logs")
+                    .command("orca workloads logs list --id <this system>")
                     .step(
                         "Check plugin restarts",
                         "A plugin that keeps restarting shows its load error here; update or remove it.",
                     )
-                    .command("orca plugin list")
-                    .verify("`orca system health` stops reporting `daemon.slow`"),
+                    .command("orca plugins list")
+                    .verify("`orca systems status list --id <this-id>` stops reporting `daemon.slow`"),
             ),
     ]
 }

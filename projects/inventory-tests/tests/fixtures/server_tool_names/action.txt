@@ -1,4 +1,0 @@
-action.complete
-action.dismiss
-action.list
-action.plan

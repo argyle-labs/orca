@@ -19,7 +19,7 @@ const EPOCH_WEEKDAY_OFFSET: i64 = 3;
 const MAX_NAME_LEN: usize = 63;
 const RESERVED_RINGS: [&str; 3] = [CANARY_RING, FLEET_RING, CONTROLLER_RING];
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     default,
@@ -33,7 +33,7 @@ pub enum UpdateMode {
     Protected,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     hash,
@@ -141,7 +141,7 @@ impl JsonSchema for ClockTime {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     verbatim,
     description = "A recurring window, in UTC, in which updates may apply. `end` earlier than `start` wraps past midnight into the next day."
@@ -168,7 +168,7 @@ impl MaintenanceWindow {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "Fleet-wide defaults every named system inherits unless it overrides them."
 )]
@@ -201,7 +201,7 @@ impl Default for FleetDefaults {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "The canary ring: rolled first, before any named ring."
 )]
@@ -214,7 +214,7 @@ pub struct CanaryPolicy {
     pub soak_minutes: Option<u32>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One rollout ring. Rings roll in the order written, after the canary; each must finish healthy and soak before the next starts."
 )]
@@ -228,7 +228,7 @@ pub struct RingPolicy {
     pub soak_minutes: Option<u32>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     verbatim,
     description = "Per-system overrides of the fleet defaults and its ring's window."
@@ -244,7 +244,7 @@ pub struct SystemPolicy {
     pub window: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     verbatim,
     description = "A plugin from the registry, the systems it is installed on, and how it follows releases. It rolls with the same rings and windows as the systems it runs on."
@@ -259,7 +259,7 @@ pub struct PluginPolicy {
     pub update: Option<UpdateMode>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     eq,
     verbatim,

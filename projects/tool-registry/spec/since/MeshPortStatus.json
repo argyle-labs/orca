@@ -1,0 +1,10 @@
+{
+  "MeshPortStatus.admittedPeers": "0.2.28",
+  "MeshPortStatus.boundRoutes": "0.2.28",
+  "MeshPortStatus.dialableRoutes": "0.2.28",
+  "MeshPortStatus.firewall": "0.2.28",
+  "MeshPortStatus.joinOpen": "0.2.28",
+  "MeshPortStatus.listener": "0.2.28",
+  "MeshPortStatus.mdns": "0.2.28",
+  "MeshPortStatus.meshRoutes": "0.2.28"
+}

@@ -1,13 +1,13 @@
 use crate::common::{CredentialDecl, HostLabel, Slug};
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Nut {
     pub mode: String,
     pub credential: CredentialDecl,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct LowBattery {
     #[orca(optional)]
@@ -16,7 +16,7 @@ pub struct LowBattery {
     pub runtime: Option<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct UpsPolicy {
     pub on_battery_after: String,
@@ -25,7 +25,7 @@ pub struct UpsPolicy {
     pub power_off_ups: Option<bool>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Ups {
     pub name: Slug,
@@ -38,7 +38,7 @@ pub struct Ups {
     pub policy: Option<UpsPolicy>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "`power/ups/<name>.toml`: one UPS. What it powers is derived from each system's `power.ups`."
@@ -48,27 +48,27 @@ pub struct UpsFile {
     pub ups: Ups,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct ShutdownWave {
     pub name: Slug,
     pub timeout: String,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct ShutdownWaves {
     pub wave: Vec<ShutdownWave>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Startup {
     pub strategy: String,
     pub wait_for: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "`power/shutdown.toml`: shutdown waves in order, and the startup order. Wave membership is derived."

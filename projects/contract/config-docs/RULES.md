@@ -27,7 +27,7 @@ Default mode is **advisory** — analysis, recommendations, code snippets. The u
 
 All config paths use `~/` for the home directory.
 
-- Claude Code file tools (Read, Write, Edit, Glob) expand `~/` natively — pass paths as-is.
+- Agent host file tools (Read, Write, Edit, Glob) expand `~/` natively — pass paths as-is.
 - Bash commands: use `$HOME` for reliable shell expansion.
 - Never hardcode `/home/username/` or `/Users/username/` — config is shared across Linux and macOS.
 - If a path does not resolve, run `echo $HOME` to confirm, then construct explicitly.

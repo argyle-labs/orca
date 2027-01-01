@@ -2,8 +2,8 @@ use std::sync::{Arc, LazyLock, RwLock};
 use utils::sync::RwLockExt;
 
 use container_runtime::{
-    AdapterError, Container, ContainerExecOutput, ContainerState, HostObservation, ListFilter,
-    Liveness, LogTail, RestartPolicy, RuntimeAdapter, RuntimeKind,
+    AdapterError, Container, ContainerState, HostObservation, ListFilter, Liveness, RestartPolicy,
+    RuntimeAdapter, RuntimeKind,
 };
 
 pub mod ffi;
@@ -12,7 +12,6 @@ pub use ffi::{InvokeThunk, link};
 pub mod breaker;
 #[cfg(test)]
 mod fake_runtime;
-pub mod owner;
 pub mod reconciler;
 pub mod wedge;
 
@@ -107,127 +106,7 @@ fn builtin_adapters_for(_detected: &[RuntimeKind]) -> Vec<Arc<dyn RuntimeAdapter
     Vec::new()
 }
 
-#[derive::orca_struct(args, no_clone, description = "Arguments for `containers.list`.", crate = ::macro_runtime)]
-#[orca(default)]
-pub struct ContainersListArgs {
-    #[arg(long)]
-    #[orca(
-        description = "Restrict to one runtime. When unset, every detected runtime on this host contributes rows."
-    )]
-    pub runtime: Option<String>,
-    #[arg(long)]
-    #[orca(
-        description = "Include stopped / exited / dead containers in addition to running. Defaults to true — the reconciler's whole point is acting on non-running rows."
-    )]
-    pub all: Option<bool>,
-    #[arg(long)]
-    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-    #[arg(long)]
-    #[orca(
-        description = "Report the containers belonging to ONE system, by its id (the stable machine id) or its display name. Omit for this system.\n\nThe system is the RESOURCE this names — \"a system's containers\" — never a host selector. orca resolves the id to a route internally; the caller never says where to run (#647)."
-    )]
-    pub system: Option<String>,
-    #[arg(long)]
-    #[orca(
-        description = "Report containers across EVERY system in the mesh. Each row already carries the system it lives on.\n\nOpt-in, not the default: this fans out live to every system, which is exactly what the hot read paths are barred from doing. A caller that wants the fleet picture asks for it."
-    )]
-    pub all_systems: Option<bool>,
-    #[orca(default)]
-    #[serde(deserialize_with = "refuse_list_id", skip_serializing)]
-    #[schemars(skip)]
-    #[arg(skip)]
-    #[orca(
-        description = "Refused unless null. These args carry no `deny_unknown_fields`, so an ignored `id`, `peerId`, `peer` or `systemId` would answer with THIS system's containers when the caller meant another system's."
-    )]
-    pub id: Option<()>,
-    #[orca(default, alias = "peer_id")]
-    #[serde(deserialize_with = "refuse_peer_id", skip_serializing)]
-    #[schemars(skip)]
-    #[arg(skip)]
-    pub peer_id: Option<()>,
-    #[orca(default)]
-    #[serde(deserialize_with = "refuse_peer", skip_serializing)]
-    #[schemars(skip)]
-    #[arg(skip)]
-    pub peer: Option<()>,
-    #[orca(default, alias = "system_id")]
-    #[serde(deserialize_with = "refuse_system_id", skip_serializing)]
-    #[schemars(skip)]
-    #[arg(skip)]
-    pub system_id: Option<()>,
-}
-
-fn refuse_addressing<'de, D: serde::Deserializer<'de>>(
-    d: D,
-    key: &str,
-) -> Result<Option<()>, D::Error> {
-    match <Option<serde::de::IgnoredAny> as serde::Deserialize>::deserialize(d)? {
-        None => Ok(None),
-        Some(_) => Err(serde::de::Error::custom(format!(
-            "`{key}` is not an argument of this verb: name the system with `system` \
-             (its id or display name)"
-        ))),
-    }
-}
-
-fn refuse_list_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<()>, D::Error> {
-    refuse_addressing(d, "id")
-}
-
-fn refuse_peer_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<()>, D::Error> {
-    refuse_addressing(d, "peerId")
-}
-
-fn refuse_peer<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<()>, D::Error> {
-    refuse_addressing(d, "peer")
-}
-
-fn refuse_system_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<()>, D::Error> {
-    refuse_addressing(d, "systemId")
-}
-
-#[derive::orca_struct(default, no_clone)]
-pub struct ContainersListOutput {
-    #[orca(description = "Runtimes the local host successfully detected via the probe.")]
-    pub runtimes: Vec<String>,
-    #[orca(
-        description = "Container rows aggregated across every registered adapter on this host, sorted by `(host, name)`."
-    )]
-    pub containers: Vec<Container>,
-    #[orca(
-        default,
-        skip_if = "Vec::is_empty",
-        description = "Per-adapter failure rows. An adapter that errors during `list()` does not fail the whole tool — its kind + error message land here so the caller sees the partial picture explicitly."
-    )]
-    pub adapter_errors: Vec<AdapterListError>,
-    #[orca(
-        skip_if_none,
-        description = "Opaque cursor for the next page, or absent on the last page."
-    )]
-    pub next_cursor: Option<String>,
-    #[orca(skip_if_none, description = "Total containers across all pages.")]
-    pub total: Option<u64>,
-    #[orca(
-        default,
-        skip_if = "Vec::is_empty",
-        description = "Systems that could not be asked during an `--all-systems` fan-out, one entry each. Recorded, never fatal: a fleet view missing one host is still worth having, but only if it says which host is missing. An empty list on a fan-out means every system answered."
-    )]
-    pub system_errors: Vec<String>,
-    #[orca(
-        default,
-        skip_if = "std::ops::Not::not",
-        description = "True when some system's answer was capped, so the fleet view is incomplete."
-    )]
-    pub truncated: bool,
-}
-
-#[derive::orca_struct(
+#[orca::object(
     description = "One adapter's `list()` failure, recorded alongside the successful rows from the other adapters so callers can render \"docker is down, lxc has 12 containers\" without losing either side."
 )]
 pub struct AdapterListError {
@@ -237,90 +116,12 @@ pub struct AdapterListError {
     pub message: String,
 }
 
-#[derive_tool::orca_tool(id = "8a6e4d95-04e7-7ffe-b58c-81a9f6ba41b9", domain = "container", verb = "list", crate = ::macro_runtime, description = "List containers across every registered adapter on this host. When the adapter registry is empty (no host bootstrap ran, no adapters wired in tests), [`adapters::builtin_adapters`] is consulted as a fallback so the tool is useful straight out of the box.\n\nSorted by `(host, name)`. Per-adapter failures land in [`ContainersListOutput::adapter_errors`]; a single bad adapter never aborts the call.")]
-async fn containers_list(
-    args: ContainersListArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<ContainersListOutput> {
-    if args.system.is_some() && args.all_systems.unwrap_or(false) {
-        anyhow::bail!("pass `--system <id>` or `--all-systems`, not both");
-    }
-    if args.all_systems.unwrap_or(false) {
-        return list_every_system(args, ctx).await;
-    }
-    if let Some(sel) = args
-        .system
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        && let owner::Answers::Owner(peer) = owner::resolve_system(sel, ctx).await?
-    {
-        let remote = ContainersListArgs {
-            system: None,
-            ..args
-        };
-        return exec_list_at(&peer, remote, ctx).await;
-    }
-    list_locally(args).await
-}
-
-async fn exec_list_at(
-    peer: &str,
-    args: ContainersListArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<ContainersListOutput> {
-    contract::fanout::exec_at::<ContainersList>(peer, &args, ctx).await
-}
-
-async fn list_every_system(
-    args: ContainersListArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<ContainersListOutput> {
-    let fleet = gather_every_system(&args, ctx).await?;
-    let page = contract::paging::Page::from_slice(
-        fleet.rows,
-        &contract::paging::PageParams {
-            limit: args.limit,
-            cursor: args.cursor,
-        },
-    );
-    Ok(ContainersListOutput {
-        runtimes: fleet.runtimes,
-        containers: page.items,
-        adapter_errors: fleet.adapter_errors,
-        next_cursor: page.next_cursor,
-        total: page.total,
-        system_errors: fleet.system_errors,
-        truncated: fleet.truncated,
-    })
-}
-
-const FAN_OUT_CONCURRENCY: usize = 8;
-
-struct Fleet {
-    runtimes: Vec<String>,
-    rows: Vec<Container>,
-    adapter_errors: Vec<AdapterListError>,
-    system_errors: Vec<String>,
-    truncated: bool,
-    row_systems: Vec<String>,
-    host_addresses: std::collections::HashMap<String, Vec<std::net::IpAddr>>,
-}
-
-async fn cached_addresses(ctx: &contract::ToolCtx, peer: Option<&str>) -> Vec<std::net::IpAddr> {
+async fn cached_addresses(ctx: &contract::ToolCtx) -> Vec<std::net::IpAddr> {
     match ctx.service::<Arc<dyn contract::RemoteExec>>() {
-        Ok(svc) => svc.host_addresses(peer).await.unwrap_or_default(),
+        Ok(svc) => svc.host_addresses(None).await.unwrap_or_default(),
         Err(_) => Vec::new(),
     }
 }
-
-const SYSTEM_DEADLINE: std::time::Duration = std::time::Duration::from_mins(1);
-
-type SystemAnswer = (owner::SystemContainers, Vec<std::net::IpAddr>);
-
-static FLEET: LazyLock<contract::swr::Swr<SystemAnswer>> = LazyLock::new(|| {
-    contract::swr::Swr::per_system(std::time::Duration::from_secs(30)).listing_containers()
-});
 
 type LocalListing = (Vec<String>, Vec<Container>, Vec<AdapterListError>);
 
@@ -328,128 +129,7 @@ static LOCAL_LISTING: LazyLock<contract::swr::Swr<LocalListing>> = LazyLock::new
     contract::swr::Swr::new(std::time::Duration::from_secs(5)).listing_containers()
 });
 
-async fn gather_every_system(
-    args: &ContainersListArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<Fleet> {
-    gather_within(args, ctx, SYSTEM_DEADLINE, &FLEET).await
-}
-
-fn fetch_system(
-    id: String,
-    name: String,
-    ctx: contract::ToolCtx,
-    permits: Arc<tokio::sync::Semaphore>,
-    deadline: std::time::Duration,
-) -> impl Fn() -> contract::BoxFuture<'static, anyhow::Result<SystemAnswer>> + Send + Sync + 'static
-{
-    move || {
-        let (id, name, ctx, permits) =
-            (id.clone(), name.clone(), ctx.clone(), Arc::clone(&permits));
-        Box::pin(async move {
-            let _permit = permits.acquire_owned().await?;
-            let answer = async {
-                let got = owner::list_on(&id, &ctx).await?;
-                let addresses = cached_addresses(&ctx, Some(&id)).await;
-                Ok::<_, anyhow::Error>((got, addresses))
-            };
-            tokio::time::timeout(deadline, answer)
-                .await
-                .unwrap_or_else(|_| {
-                    Err(contract::OrcaError::new(
-                        contract::ErrorKind::Timeout,
-                        format!("did not finish within {}s", deadline.as_secs()),
-                    )
-                    .into())
-                })
-                .map_err(|e| anyhow::anyhow!(owner::system_error(&name, &e)))
-        })
-    }
-}
-
-async fn gather_within(
-    args: &ContainersListArgs,
-    ctx: &contract::ToolCtx,
-    deadline: std::time::Duration,
-    cache: &'static contract::swr::Swr<SystemAnswer>,
-) -> anyhow::Result<Fleet> {
-    let (runtimes, local_rows, adapter_errors) = collect_locally(args).await?;
-    let mut host_addresses = std::collections::HashMap::new();
-    host_addresses.insert(String::new(), cached_addresses(ctx, None).await);
-    let mut tagged: Vec<(String, Container)> = local_rows
-        .into_iter()
-        .map(|row| (String::new(), row))
-        .collect();
-    let permits = Arc::new(tokio::sync::Semaphore::new(FAN_OUT_CONCURRENCY));
-    let mut set = tokio::task::JoinSet::new();
-    let mut system_errors = Vec::new();
-    let remotes = contract::fanout::remote_systems(ctx, &mut system_errors).await;
-    for (id, name) in remotes {
-        let key = contract::swr::caller_scoped_key(&id, ctx, "");
-        let system = id.clone();
-        let display_name = name.clone();
-        let fetch = fetch_system(
-            id,
-            name,
-            ctx.for_shared_fetch(),
-            Arc::clone(&permits),
-            deadline,
-        );
-        set.spawn(async move {
-            let cached = cache.read(&key, fetch).await;
-            cached
-                .value
-                .clone()
-                .map(|answer| (system, answer))
-                .ok_or_else(|| {
-                    cached
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| format!("{display_name}: {}", contract::swr::WARMING))
-                })
-        });
-    }
-    let mut truncated = false;
-    while let Some(joined) = set.join_next().await {
-        match joined {
-            Ok(Ok((id, answer))) => {
-                let (got, addresses) = answer.as_ref();
-                truncated |= got.truncated;
-                tagged.extend(got.rows.iter().cloned().map(|row| (id.clone(), row)));
-                host_addresses.insert(id, addresses.clone());
-            }
-            Ok(Err(why)) => system_errors.push(why),
-            Err(e) => system_errors.push(format!("fan-out task failed: {e}")),
-        }
-    }
-    system_errors.sort();
-    tagged.sort_by(|(_, a), (_, b)| a.host.cmp(&b.host).then_with(|| a.name.cmp(&b.name)));
-    let (row_systems, rows) = tagged.into_iter().unzip();
-    Ok(Fleet {
-        runtimes,
-        rows,
-        adapter_errors,
-        system_errors,
-        truncated,
-        row_systems,
-        host_addresses,
-    })
-}
-
-#[derive::orca_struct(args, no_clone, crate = ::macro_runtime)]
-#[orca(default)]
-pub struct ContainerPublishAuditArgs {
-    #[arg(long)]
-    #[orca(description = "Max findings to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-}
-
-#[derive::orca_struct(copy, eq, description = "How a flagged port is exposed.")]
+#[orca::object(copy, eq, description = "How a flagged port is exposed.")]
 pub enum PublishExposure {
     #[orca(description = "Bound to `0.0.0.0` or `::`: every host interface.")]
     Wildcard,
@@ -461,7 +141,7 @@ pub enum PublishExposure {
     AddressUnknown,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One container port that is, or may be, published on every host interface."
 )]
@@ -476,39 +156,6 @@ pub struct PublishFinding {
     pub host_port: u16,
     pub container_port: u16,
     pub protocol: String,
-}
-
-#[derive::orca_struct(default, no_clone)]
-pub struct ContainerPublishAuditOutput {
-    #[orca(description = "One page of findings, wildcard and unknown binds together.")]
-    pub findings: Vec<PublishFinding>,
-    #[orca(
-        skip_if_none,
-        description = "Opaque cursor for the next page of findings, or absent on the last page."
-    )]
-    pub next_cursor: Option<String>,
-    #[orca(description = "Ports confirmed bound to every interface.")]
-    pub wildcard_count: usize,
-    #[orca(description = "Ports whose bind address the runtime did not report.")]
-    pub bind_unknown_count: usize,
-    #[orca(description = "Ports bound to an address outside the host's autodetected set.")]
-    pub address_unknown_count: usize,
-    #[orca(description = "Containers inspected across every system that answered.")]
-    pub containers_checked: usize,
-    #[orca(default, skip_if = "Vec::is_empty")]
-    pub adapter_errors: Vec<AdapterListError>,
-    #[orca(
-        default,
-        skip_if = "Vec::is_empty",
-        description = "Systems that could not be asked; their ports are unaudited."
-    )]
-    pub system_errors: Vec<String>,
-    #[orca(
-        default,
-        skip_if = "std::ops::Not::not",
-        description = "True when some system's answer was capped, so ports went unaudited."
-    )]
-    pub truncated: bool,
 }
 
 fn exposure(host_ip: Option<&str>, current: &[std::net::IpAddr]) -> Option<PublishExposure> {
@@ -532,17 +179,11 @@ fn exposure(host_ip: Option<&str>, current: &[std::net::IpAddr]) -> Option<Publi
 
 fn exposed_publishes(
     containers: &[Container],
-    row_systems: &[String],
-    host_addresses: &std::collections::HashMap<String, Vec<std::net::IpAddr>>,
+    current: &[std::net::IpAddr],
 ) -> Vec<PublishFinding> {
     containers
         .iter()
-        .zip(row_systems)
-        .flat_map(|(c, system)| {
-            let current = host_addresses
-                .get(system)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
+        .flat_map(|c| {
             c.ports.iter().filter_map(move |p| {
                 Some(PublishFinding {
                     exposure: exposure(p.host_ip.as_deref(), current)?,
@@ -560,78 +201,89 @@ fn exposed_publishes(
         .collect()
 }
 
-#[derive_tool::orca_tool(
-    id = "65760cf7-97ec-7838-afc1-95c5f2bfbf75",
-    domain = "container.publish",
-    verb = "audit",
-    role = "read",
-    crate = ::macro_runtime,
-    description = "Report every container port, on every system, published on all host interfaces (`0.0.0.0`, `::`), and separately every port whose bind address the runtime did not report. Read-only: it never rebinds anything.",
-)]
-async fn container_publish_audit(
-    args: ContainerPublishAuditArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<ContainerPublishAuditOutput> {
-    let fleet = gather_every_system(&ContainersListArgs::default(), ctx).await?;
-    let findings = exposed_publishes(&fleet.rows, &fleet.row_systems, &fleet.host_addresses);
-    let count = |kind| findings.iter().filter(|f| f.exposure == kind).count();
-    let (wildcard_count, bind_unknown_count, address_unknown_count) = (
-        count(PublishExposure::Wildcard),
-        count(PublishExposure::BindUnknown),
-        count(PublishExposure::AddressUnknown),
-    );
-    let page = contract::paging::Page::from_slice(
-        findings,
-        &contract::paging::PageParams {
-            limit: args.limit,
-            cursor: args.cursor,
-        },
-    );
-    Ok(ContainerPublishAuditOutput {
-        wildcard_count,
-        bind_unknown_count,
-        address_unknown_count,
-        findings: page.items,
-        next_cursor: page.next_cursor,
-        containers_checked: fleet.rows.len(),
-        adapter_errors: fleet.adapter_errors,
-        truncated: fleet.truncated,
-        system_errors: fleet.system_errors,
+pub const PUBLISH_AUDIT: &str = contract::diagnostics::audits::CONTAINER_PUBLISH;
+
+pub async fn publish_findings(ctx: &contract::ToolCtx) -> anyhow::Result<Vec<PublishFinding>> {
+    let (_, rows, _) = collect_locally().await?;
+    Ok(exposed_publishes(&rows, &cached_addresses(ctx).await))
+}
+
+fn publish_audit()
+-> contract::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>> {
+    Box::pin(async {
+        let ctx = contract::diagnostics::system_ctx()?;
+        Ok(publish_findings(&ctx)
+            .await?
+            .into_iter()
+            .map(|f| {
+                let bind = f.host_ip.as_deref().unwrap_or("an unreported address");
+                contract::diagnostics::finding(
+                    PUBLISH_AUDIT,
+                    format!(
+                        "{}:{}:{}/{}",
+                        f.host, f.container_name, f.host_port, f.protocol
+                    ),
+                    contract::diagnostics::Severity::Warn,
+                    format!(
+                        "{} on {} publishes port {}",
+                        f.container_name, f.host, f.host_port
+                    ),
+                    format!(
+                        "{:?}: {}:{} is bound to {bind}",
+                        f.exposure, f.runtime, f.container_port
+                    ),
+                )
+            })
+            .collect())
     })
 }
 
-async fn list_locally(args: ContainersListArgs) -> anyhow::Result<ContainersListOutput> {
-    let (runtimes, rows, errors) = collect_locally(&args).await?;
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(rows, &params);
-    Ok(ContainersListOutput {
-        runtimes,
-        containers: page.items,
-        adapter_errors: errors,
-        next_cursor: page.next_cursor,
-        total: page.total,
-        system_errors: Vec::new(),
-        truncated: false,
-    })
+pub fn register_audit() {
+    contract::diagnostics::register_audit(PUBLISH_AUDIT, publish_audit);
+    contract::topology::register_collector(Arc::new(LocalContainerClaims));
 }
 
-async fn collect_locally(args: &ContainersListArgs) -> anyhow::Result<LocalListing> {
-    let runtime = args.runtime.as_deref().map(str::to_ascii_lowercase);
-    let all = args.all;
-    let key = format!("{runtime:?}|{all:?}");
-    let cached = LOCAL_LISTING
-        .read(&key, move || {
-            let args = ContainersListArgs {
-                runtime: runtime.clone(),
-                all,
-                ..Default::default()
-            };
-            async move { collect_locally_live(&args).await }
-        })
-        .await;
+struct LocalContainerClaims;
+
+const fn claim_state(state: ContainerState) -> Option<&'static str> {
+    match state {
+        ContainerState::Running | ContainerState::Starting | ContainerState::Stopping => {
+            Some("running")
+        }
+        ContainerState::Paused => Some("paused"),
+        ContainerState::Created | ContainerState::Exited | ContainerState::Dead => Some("stopped"),
+        ContainerState::Unknown => None,
+    }
+}
+
+fn claim_of(c: &Container) -> contract::TopologyClaim {
+    contract::TopologyClaim {
+        kind: "container".to_owned(),
+        id: c.id.clone(),
+        name: c.name.clone(),
+        provider: c.runtime.as_str().to_owned(),
+        provider_instance: "local".to_owned(),
+        image: c.image.clone(),
+        labels: c.labels.iter().cloned().collect(),
+        state: claim_state(c.state).map(str::to_owned),
+        ..contract::TopologyClaim::default()
+    }
+}
+
+#[orca::async_trait::async_trait]
+impl contract::topology::TopologyCollector for LocalContainerClaims {
+    fn name(&self) -> &'static str {
+        "containers"
+    }
+
+    async fn collect_claims(&self) -> anyhow::Result<Vec<contract::TopologyClaim>> {
+        let (_, rows, _) = collect_locally().await?;
+        Ok(rows.iter().map(claim_of).collect())
+    }
+}
+
+async fn collect_locally() -> anyhow::Result<LocalListing> {
+    let cached = LOCAL_LISTING.read("", collect_locally_live).await;
     cached
         .value
         .as_deref()
@@ -639,7 +291,7 @@ async fn collect_locally(args: &ContainersListArgs) -> anyhow::Result<LocalListi
         .ok_or_else(|| cached.missing("containers"))
 }
 
-async fn collect_locally_live(args: &ContainersListArgs) -> anyhow::Result<LocalListing> {
+async fn collect_locally_live() -> anyhow::Result<LocalListing> {
     let detected = detect_available_runtimes();
 
     let mut adapters = registered_adapters();
@@ -648,20 +300,14 @@ async fn collect_locally_live(args: &ContainersListArgs) -> anyhow::Result<Local
     }
 
     let filter = ListFilter {
-        all: args.all.unwrap_or(true),
+        all: true,
         labels: Vec::new(),
     };
-    let runtime_filter = args.runtime.as_deref().map(str::to_ascii_lowercase);
 
     let mut rows: Vec<Container> = Vec::new();
     let mut errors: Vec<AdapterListError> = Vec::new();
     for adapter in adapters {
         let kind = adapter.kind();
-        if let Some(want) = &runtime_filter
-            && kind.as_str() != want
-        {
-            continue;
-        }
         match adapter.list(&filter).await {
             Ok(mut got) => rows.append(&mut got),
             Err(e) => errors.push(AdapterListError {
@@ -679,232 +325,10 @@ async fn collect_locally_live(args: &ContainersListArgs) -> anyhow::Result<Local
     Ok((runtimes, rows, errors))
 }
 
-fn adapter_for(runtime: Option<&str>) -> anyhow::Result<Arc<dyn RuntimeAdapter>> {
-    let detected = detect_available_runtimes();
-    let mut adapters = registered_adapters();
-    if adapters.is_empty() {
-        adapters = builtin_adapters_for(&detected);
-    }
-    if let Some(want) = runtime {
-        let want = want.to_ascii_lowercase();
-        return adapters
-            .into_iter()
-            .find(|a| a.kind().as_str() == want)
-            .ok_or_else(|| anyhow::anyhow!("no adapter for runtime `{want}` on this host"));
-    }
-    let mut candidates = adapters.into_iter();
-    match (candidates.next(), candidates.next()) {
-        (Some(only), None) => Ok(only),
-        (None, _) => Err(anyhow::anyhow!("no container runtime adapters available")),
-        (Some(_), Some(_)) => Err(anyhow::anyhow!(
-            "multiple runtimes present; pass --runtime to disambiguate"
-        )),
-    }
-}
-
-#[derive::orca_struct(args, copy, eq, default, description = "Which facet `container.detail` reports. `logs` (tail) is the first; more views fold in here as the enum grows.", crate = ::macro_runtime)]
-pub enum ContainerDetailView {
-    #[default]
-    Logs,
-}
-
-#[derive::orca_struct(args, no_clone, description = "Arguments for `container.detail{view=logs}`.", crate = ::macro_runtime)]
-#[orca(default)]
-pub struct ContainerDetailArgs {
-    #[arg(long, value_enum, default_value = "logs")]
-    #[orca(default)]
-    #[orca(description = "Which facet to report. Defaults to `logs`.")]
-    pub view: ContainerDetailView,
-    #[arg(long)]
-    #[orca(description = "Container / CT id (docker id-or-name, lxc vmid).")]
-    pub id: String,
-    #[arg(long)]
-    #[orca(
-        description = "Which runtime owns the container. Optional when only one runtime is present on the host."
-    )]
-    pub runtime: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Maximum number of recent log lines to return (default 200).")]
-    pub tail: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "The system this container lives on, by id or display name. Optional: orca finds the owner itself when this is omitted. Pass it to skip the search, or to disambiguate an id that exists on more than one system.\n\nNaming the system is addressing the container precisely, not choosing where to run (#647)."
-    )]
-    pub system: Option<String>,
-    #[orca(default, alias = "peer_id")]
-    #[serde(deserialize_with = "refuse_peer_id", skip_serializing)]
-    #[schemars(skip)]
-    #[arg(skip)]
-    #[orca(description = "Refused unless null, for the same reason as on `container.list`.")]
-    pub peer_id: Option<()>,
-    #[orca(default)]
-    #[serde(deserialize_with = "refuse_peer", skip_serializing)]
-    #[schemars(skip)]
-    #[arg(skip)]
-    pub peer: Option<()>,
-    #[orca(default, alias = "system_id")]
-    #[serde(deserialize_with = "refuse_system_id", skip_serializing)]
-    #[schemars(skip)]
-    #[arg(skip)]
-    pub system_id: Option<()>,
-}
-
-#[derive::orca_struct(default, no_clone)]
-pub struct ContainersLogsOutput {
-    pub id: String,
-    pub runtime: String,
-    #[orca(description = "Combined stdout+stderr log body, newest-`tail` lines.")]
-    pub logs: String,
-}
-
-#[derive_tool::orca_tool(id = "fe720dfb-8f6f-73b3-9d8d-4b894d1c12cc", domain = "container", verb = "detail", crate = ::macro_runtime, description = "Detail for a container. `view=logs` tails the container's logs, routing to the owning runtime adapter (docker via the engine API, lxc via the CT's own journal over `pct exec`). `remote_ok` is the default, so this works across the mesh through `mesh/exec`.")]
-async fn container_detail(
-    args: ContainerDetailArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<ContainersLogsOutput> {
-    let mut out = tail_container_logs(args, ctx).await?;
-    let may_read_audit = ctx.owner_cli()
-        || ctx
-            .relay_caller()
-            .is_some_and(|c| c.satisfies(contract::roles::RoleName::Admin.as_str()));
-    if !may_read_audit {
-        out.logs = contract::refusal::without_audit_records(&out.logs);
-    }
-    Ok(out)
-}
-
-async fn tail_container_logs(
-    args: ContainerDetailArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<ContainersLogsOutput> {
-    let ContainerDetailView::Logs = args.view;
-    if let Some(sel) = args
-        .system
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if let owner::Answers::Owner(peer) = owner::resolve_system(sel, ctx).await? {
-            let remote = ContainerDetailArgs {
-                system: None,
-                ..args
-            };
-            return exec_detail_at(&peer, remote, ctx).await;
-        }
-        return detail_locally(args).await;
-    }
-    let id = args.id.clone();
-    let probe = ContainerDetailArgs {
-        id: id.clone(),
-        runtime: args.runtime.clone(),
-        system: None,
-        ..args
-    };
-    let local_err = match detail_locally(probe).await {
-        Ok(out) => return Ok(out),
-        Err(e) => e,
-    };
-    let args = ContainerDetailArgs {
-        view: ContainerDetailView::Logs,
-        id: id.clone(),
-        runtime: args.runtime,
-        tail: args.tail,
-        system: None,
-        ..Default::default()
-    };
-    match owner::find(&id, &[], ctx).await {
-        owner::Found::On(peer) => exec_detail_at(&peer, args, ctx).await,
-        owner::Found::Locally | owner::Found::Missing { .. } => Err(local_err),
-        other @ owner::Found::Ambiguous { .. } => Err(owner::unresolved(&id, &other)),
-    }
-}
-
-async fn detail_locally(args: ContainerDetailArgs) -> anyhow::Result<ContainersLogsOutput> {
-    let adapter = adapter_for(args.runtime.as_deref())?;
-    let tail = args.tail.map(LogTail).unwrap_or_default();
-    let logs = adapter.logs(&args.id, tail).await?;
-    Ok(ContainersLogsOutput {
-        id: args.id,
-        runtime: adapter.kind().as_str().to_owned(),
-        logs,
-    })
-}
-
-async fn exec_detail_at(
-    peer: &str,
-    args: ContainerDetailArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<ContainersLogsOutput> {
-    let svc = ctx.service::<Arc<dyn contract::RemoteExec>>()?;
-    let payload = serde_json::to_value(&args)?;
-    let value = svc
-        .exec(
-            peer,
-            <ContainerDetail as contract::OrcaToolDef>::NAME,
-            payload,
-            contract::RemoteCallOrigin {
-                caller: ctx.relay_caller(),
-                correlation_id: ctx.correlation_id().map(str::to_owned),
-            },
-        )
-        .await?;
-    Ok(serde_json::from_value(value)?)
-}
-
-#[derive::orca_struct(args, copy, eq, rename_all = "snake_case", description = "The `container.create` action. `exec` is the only one — it keeps the six-verb `create{action=…}` shape and the exec-specific deny-by-default gating unchanged (this tool is admin-gated and mesh-exec dispatchable exactly as `containers.exec` was; renaming the verb does not weaken either axis).", crate = ::macro_runtime)]
-pub enum ContainerCreateAction {
-    #[orca(description = "Run a one-shot command inside a container/CT.")]
-    Exec,
-}
-
-#[derive::orca_struct(args, no_clone, description = "Arguments for `container.create{action=exec}`.", crate = ::macro_runtime)]
-#[orca(default)]
-pub struct ContainerCreateArgs {
-    #[arg(long, value_enum)]
-    #[orca(description = "Which create action to run. `exec` is currently the only one.")]
-    pub action: Option<ContainerCreateAction>,
-    #[arg(long)]
-    #[orca(description = "Container / CT id (docker id-or-name, lxc vmid).")]
-    pub id: String,
-    #[arg(long = "cmd")]
-    #[orca(
-        description = "Command + args to run inside the container, e.g. `--cmd sh --cmd -c --cmd \"echo hi\"`. The first element is the program."
-    )]
-    pub cmd: Vec<String>,
-    #[arg(long)]
-    #[orca(
-        description = "Which runtime owns the container. Optional when only one runtime is present on the host."
-    )]
-    pub runtime: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Optional data fed to the command's standard input.")]
-    pub stdin: Option<String>,
-}
-
-#[derive_tool::orca_tool(id = "7f6f81d2-3546-7cd6-80ff-51d8c870eb15", domain = "container", verb = "create", crate = ::macro_runtime, description = "Run a one-shot command inside a container/CT and return its captured output (`action=exec`). Routes to the owning runtime adapter (`docker exec` / `pct exec`). The building block for operator shells and the migration engine's in-guest steps.")]
-async fn container_create(
-    args: ContainerCreateArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ContainerExecOutput> {
-    let Some(ContainerCreateAction::Exec) = args.action else {
-        anyhow::bail!("container.create requires action=exec");
-    };
-    if args.cmd.is_empty() {
-        anyhow::bail!(
-            "container.create action=exec requires at least one --cmd element (the program)"
-        );
-    }
-    let adapter = adapter_for(args.runtime.as_deref())?;
-    let ran = adapter.exec(&args.id, &args.cmd, args.stdin).await;
-    contract::swr::forget_container_listings();
-    Ok(ran?)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::fake_runtime::FakeRuntime;
-    use contract::config::{DevMode, Ports};
-    use utils::json::JsonRpcValue;
+    use container_runtime::LogTail;
 
     fn published(ports: &[(&str, u16)]) -> Container {
         Container {
@@ -944,14 +368,10 @@ pub(crate) mod tests {
             ("10.0.0.15", 4),
             ("127.0.0.1", 5),
         ])];
-        let flagged: Vec<(u16, PublishExposure)> = exposed_publishes(
-            &rows,
-            &[String::new()],
-            &std::collections::HashMap::default(),
-        )
-        .iter()
-        .map(|f| (f.host_port, f.exposure))
-        .collect();
+        let flagged: Vec<(u16, PublishExposure)> = exposed_publishes(&rows, &[])
+            .iter()
+            .map(|f| (f.host_port, f.exposure))
+            .collect();
         assert_eq!(
             flagged,
             vec![
@@ -970,339 +390,16 @@ pub(crate) mod tests {
             ("127.0.0.1", 3),
             ("::ffff:10.0.0.15", 4),
         ])];
-        let systems = ["peer-a".to_owned()];
-        let current: std::collections::HashMap<String, Vec<std::net::IpAddr>> =
-            [("peer-a".to_owned(), vec!["10.0.0.15".parse().unwrap()])].into();
-        let flagged: Vec<(u16, PublishExposure)> = exposed_publishes(&rows, &systems, &current)
+        let current: Vec<std::net::IpAddr> = vec!["10.0.0.15".parse().unwrap()];
+        let flagged: Vec<(u16, PublishExposure)> = exposed_publishes(&rows, &current)
             .iter()
             .map(|f| (f.host_port, f.exposure))
             .collect();
         assert_eq!(flagged, vec![(2, PublishExposure::AddressUnknown)]);
-        assert_eq!(
-            serde_json::to_value(PublishExposure::AddressUnknown).unwrap(),
-            "addressUnknown"
-        );
-        assert!(
-            exposed_publishes(&rows, &systems, &std::collections::HashMap::default()).is_empty()
-        );
-    }
-
-    #[test]
-    fn publish_audit_judges_each_row_by_its_system_not_its_reported_host() {
-        let rows = [
-            published(&[("10.0.0.15", 1)]),
-            published(&[("10.0.0.15", 2)]),
-        ];
-        let systems = ["peer-a".to_owned(), "peer-b".to_owned()];
-        let current: std::collections::HashMap<String, Vec<std::net::IpAddr>> = [
-            ("peer-a".to_owned(), vec!["10.0.0.15".parse().unwrap()]),
-            ("peer-b".to_owned(), vec!["10.0.0.16".parse().unwrap()]),
-        ]
-        .into();
-        let flagged: Vec<u16> = exposed_publishes(&rows, &systems, &current)
-            .iter()
-            .map(|f| f.host_port)
-            .collect();
-        assert_eq!(flagged, vec![2]);
-    }
-
-    struct Silent;
-
-    #[async_trait::async_trait]
-    impl contract::RemoteExec for Silent {
-        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
-            Ok(vec![contract::PeerRef {
-                id: "peer-a".into(),
-                name: "alpha".into(),
-                is_local: false,
-            }])
-        }
-
-        async fn exec(
-            &self,
-            _peer: &str,
-            _tool: &str,
-            _args: JsonRpcValue,
-            _origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<JsonRpcValue> {
-            std::future::pending().await
-        }
-    }
-
-    #[tokio::test]
-    async fn a_system_that_misses_the_deadline_is_reported_as_a_timeout() {
-        static CACHE: LazyLock<contract::swr::Swr<SystemAnswer>> =
-            LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
-        let mut ctx = fleet_ctx();
-        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(Silent));
-        let args = ContainersListArgs::default();
-        let fleet = gather_within(&args, &ctx, std::time::Duration::ZERO, &CACHE)
-            .await
-            .unwrap();
-        assert_eq!(fleet.system_errors, vec!["alpha: timeout".to_owned()]);
-    }
-
-    fn ctx_as(role: &str) -> contract::ToolCtx {
-        let mut ctx = fleet_ctx().with_auth(contract::CallerIdentity {
-            user_id: format!("u-{role}"),
-            username: role.into(),
-            role: role.into(),
-            can_mutate: false,
-        });
-        let admin_only = Arc::new(Paged {
-            endless: false,
-            admin_only: true,
-            calls: std::sync::atomic::AtomicUsize::new(0),
-        });
-        ctx.register_service::<Arc<dyn contract::RemoteExec>>(admin_only);
-        ctx
-    }
-
-    #[tokio::test]
-    async fn the_fleet_cache_never_serves_one_callers_rows_or_denial_to_another() {
-        static CACHE: LazyLock<contract::swr::Swr<SystemAnswer>> =
-            LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
-        let args = ContainersListArgs::default();
-        let deadline = std::time::Duration::from_secs(5);
-        let viewer = gather_within(&args, &ctx_as("viewer"), deadline, &CACHE)
-            .await
-            .unwrap();
-        let admin = gather_within(&args, &ctx_as("admin"), deadline, &CACHE)
-            .await
-            .unwrap();
-        let viewer_again = gather_within(&args, &ctx_as("viewer"), deadline, &CACHE)
-            .await
-            .unwrap();
-        assert!(admin.system_errors.is_empty(), "{:?}", admin.system_errors);
-        assert!(admin.row_systems.iter().any(|id| id == "peer-a"));
-        for denied in [viewer, viewer_again] {
-            assert!(!denied.row_systems.iter().any(|id| id == "peer-a"));
-            assert_eq!(denied.system_errors.len(), 1);
-        }
-    }
-
-    struct Paged {
-        endless: bool,
-        admin_only: bool,
-        calls: std::sync::atomic::AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl contract::RemoteExec for Paged {
-        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
-            Ok(vec![contract::PeerRef {
-                id: if self.endless {
-                    "peer-endless"
-                } else {
-                    "peer-a"
-                }
-                .into(),
-                name: "alpha".into(),
-                is_local: false,
-            }])
-        }
-
-        async fn exec(
-            &self,
-            _peer: &str,
-            _tool: &str,
-            args: JsonRpcValue,
-            origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<JsonRpcValue> {
-            let contract::RemoteCallOrigin {
-                caller,
-                correlation_id: _correlation_id,
-            } = origin;
-            if self.admin_only && caller.is_none_or(|c| c.role != "admin") {
-                anyhow::bail!("forbidden");
-            }
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let first = args["cursor"].is_null();
-            let out = ContainersListOutput {
-                containers: vec![published(&[("0.0.0.0", if first { 1 } else { 2 })])],
-                next_cursor: (first || self.endless).then(|| "next".to_owned()),
-                ..Default::default()
-            };
-            Ok(serde_json::to_value(out)?)
-        }
-    }
-
-    fn paged_ctx(endless: bool) -> (Arc<Paged>, contract::ToolCtx) {
-        let remote = Arc::new(Paged {
-            endless,
-            admin_only: false,
-            calls: std::sync::atomic::AtomicUsize::default(),
-        });
-        let mut ctx = fleet_ctx();
-        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::<Paged>::clone(&remote));
-        (remote, ctx)
-    }
-
-    #[tokio::test]
-    #[serial_test::serial(fleet_cache)]
-    async fn the_publish_audit_reads_every_page_of_every_system() {
-        let (remote, ctx) = paged_ctx(false);
-        let out = container_publish_audit(ContainerPublishAuditArgs::default(), &ctx)
-            .await
-            .unwrap();
-        assert_eq!(remote.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert!(!out.truncated);
-        let ports: Vec<u16> = out.findings.iter().map(|f| f.host_port).collect();
-        assert_eq!(ports, vec![1, 2]);
-    }
-
-    #[tokio::test]
-    #[serial_test::serial(fleet_cache)]
-    async fn a_system_that_never_stops_paging_is_marked_truncated() {
-        let (remote, ctx) = paged_ctx(true);
-        let out = container_publish_audit(ContainerPublishAuditArgs::default(), &ctx)
-            .await
-            .unwrap();
-        assert_eq!(
-            remote.calls.load(std::sync::atomic::Ordering::SeqCst),
-            owner::MAX_PAGES_PER_SYSTEM
-        );
-        assert!(out.truncated);
-        let listed = list_every_system(ContainersListArgs::default(), &ctx)
-            .await
-            .unwrap();
-        assert!(listed.truncated);
-    }
-
-    struct Crowd {
-        in_flight: std::sync::atomic::AtomicUsize,
-        peak: std::sync::atomic::AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl contract::RemoteExec for Crowd {
-        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
-            Ok((0..30)
-                .map(|i| contract::PeerRef {
-                    id: format!("peer-{i}"),
-                    name: format!("p{i}"),
-                    is_local: false,
-                })
-                .collect())
-        }
-
-        async fn exec(
-            &self,
-            _peer: &str,
-            _tool: &str,
-            _args: JsonRpcValue,
-            _origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<JsonRpcValue> {
-            use std::sync::atomic::Ordering::SeqCst;
-            let now = self.in_flight.fetch_add(1, SeqCst) + 1;
-            self.peak.fetch_max(now, SeqCst);
-            for _ in 0..10 {
-                tokio::task::yield_now().await;
-            }
-            self.in_flight.fetch_sub(1, SeqCst);
-            let out = ContainersListOutput {
-                containers: vec![published(&[("0.0.0.0", 1)])],
-                ..Default::default()
-            };
-            Ok(serde_json::to_value(out)?)
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[serial_test::serial(fleet_cache)]
-    async fn the_fan_out_is_bounded_and_findings_are_paged() {
-        let remote = Arc::new(Crowd {
-            in_flight: std::sync::atomic::AtomicUsize::default(),
-            peak: std::sync::atomic::AtomicUsize::default(),
-        });
-        let mut ctx = fleet_ctx();
-        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::<Crowd>::clone(&remote));
-        let first = container_publish_audit(
-            ContainerPublishAuditArgs {
-                limit: Some(20),
-                cursor: None,
-            },
-            &ctx,
-        )
-        .await
-        .unwrap();
-        let peak = remote.peak.load(std::sync::atomic::Ordering::SeqCst);
-        assert!((1..=FAN_OUT_CONCURRENCY).contains(&peak), "peak {peak}");
-        assert_eq!(first.findings.len(), 20);
-        assert_eq!(first.wildcard_count, 30);
-        let rest = container_publish_audit(
-            ContainerPublishAuditArgs {
-                limit: Some(20),
-                cursor: first.next_cursor,
-            },
-            &ctx,
-        )
-        .await
-        .unwrap();
-        assert_eq!(rest.findings.len(), 10);
-        assert!(rest.next_cursor.is_none());
-    }
-
-    struct Recording(std::sync::Mutex<Vec<Option<String>>>);
-
-    #[async_trait::async_trait]
-    impl contract::RemoteExec for Recording {
-        async fn exec(
-            &self,
-            _peer: &str,
-            _tool: &str,
-            _args: JsonRpcValue,
-            origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<JsonRpcValue> {
-            let contract::RemoteCallOrigin {
-                caller,
-                correlation_id: _correlation_id,
-            } = origin;
-            self.0.lock().unwrap().push(caller.map(|c| c.username));
-            anyhow::bail!("recorded")
-        }
-    }
-
-    fn relayed_ctx(rec: Arc<Recording>) -> contract::ToolCtx {
-        let host = contract::CallerIdentity {
-            user_id: "u-host".into(),
-            username: "host_admin".into(),
-            role: "admin".into(),
-            can_mutate: true,
-        };
-        let mut ctx = fleet_ctx().with_auth(host);
-        ctx.set_verified_caller(Some(contract::CallerIdentity {
-            user_id: "u-alice".into(),
-            username: "alice".into(),
-            role: "member".into(),
-            can_mutate: false,
-        }));
-        ctx.register_service::<Arc<dyn contract::RemoteExec>>(rec);
-        ctx
-    }
-
-    #[tokio::test]
-    async fn container_relays_forward_the_verified_caller_not_the_host_operator() {
-        let rec = Arc::new(Recording(std::sync::Mutex::default()));
-        let ctx = relayed_ctx(Arc::clone(&rec));
-        let detail: ContainerDetailArgs =
-            serde_json::from_value(serde_json::json!({ "id": "c1" })).unwrap();
-        assert!(exec_detail_at("peer-a", detail, &ctx).await.is_err());
-        let update: reconciler::ContainerUpdateArgs =
-            serde_json::from_value(serde_json::json!({})).unwrap();
-        assert!(
-            reconciler::tell_owner_update("peer-a", &update, &ctx)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            *rec.0.lock().unwrap(),
-            vec![Some("alice".to_owned()), Some("alice".to_owned())]
-        );
+        assert!(exposed_publishes(&rows, &[]).is_empty());
     }
 
     use super::*;
-    use derive::orca_async;
 
     fn sample_container(policy: RestartPolicy, labels: Vec<(&str, &str)>) -> Container {
         Container {
@@ -1371,38 +468,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[serial_test::serial]
-    fn adapter_for_disambiguates_by_runtime_and_count() {
-        reset_registry();
-        assert!(adapter_for(None).is_err());
-
-        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
-        assert_eq!(adapter_for(None).unwrap().kind(), RuntimeKind::Docker);
-
-        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Lxc)));
-        assert!(adapter_for(None).is_err());
-        assert_eq!(adapter_for(Some("lxc")).unwrap().kind(), RuntimeKind::Lxc);
-        assert!(adapter_for(Some("podman")).is_err());
-        reset_registry();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn logs_and_exec_route_to_the_named_runtime() {
-        reset_registry();
-        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Lxc)));
-        let adapter = adapter_for(Some("lxc")).unwrap();
-        assert_eq!(adapter.logs("101", LogTail(5)).await.unwrap(), "lxc:101:5");
-        let out = adapter
-            .exec("101", &["echo".into(), "hi".into()], None)
-            .await
-            .unwrap();
-        assert_eq!(out.stdout, "lxc:101:echo hi");
-        assert_eq!(out.exit_code, Some(0));
-        reset_registry();
-    }
-
-    #[test]
     fn container_label_lookups() {
         let c = sample_container(
             RestartPolicy::No,
@@ -1418,7 +483,7 @@ pub(crate) mod tests {
 
     struct BareAdapter;
 
-    #[orca_async]
+    #[orca::seam]
     impl RuntimeAdapter for BareAdapter {
         fn kind(&self) -> RuntimeKind {
             RuntimeKind::Podman
@@ -1500,620 +565,6 @@ pub(crate) mod tests {
         ]);
         let kinds: Vec<_> = registered_adapters().iter().map(|a| a.kind()).collect();
         assert_eq!(kinds, vec![RuntimeKind::Lxc, RuntimeKind::Podman]);
-        reset_registry();
-    }
-
-    fn fleet_ctx() -> contract::ToolCtx {
-        contract::swr::set_first_fill_budget(std::time::Duration::from_mins(2));
-        tool_ctx()
-    }
-
-    fn tool_ctx() -> contract::ToolCtx {
-        use contract::config::{Config, Model};
-        contract::swr::set_first_fill_budget(std::time::Duration::from_mins(2));
-        contract::ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: std::path::PathBuf::from("/tmp"),
-            memory_root: std::path::PathBuf::from("/tmp"),
-            db_path: std::path::PathBuf::from("/tmp/orca-containers-lib-test.db"),
-            ports: Ports::default(),
-            env: contract::config::OrcaEnv::default(),
-            dev_mode: DevMode::Off,
-        }))
-    }
-
-    #[derive(Default)]
-    pub(crate) struct SpyMesh {
-        pub(crate) peers: Vec<contract::PeerRef>,
-        pub(crate) holdings: std::collections::BTreeMap<String, Vec<Container>>,
-        pub(crate) calls: Arc<std::sync::Mutex<Vec<(String, String)>>>,
-    }
-
-    impl SpyMesh {
-        fn ctx(self) -> contract::ToolCtx {
-            let mut ctx = fleet_ctx();
-            ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(self));
-            ctx
-        }
-    }
-
-    #[macro_runtime::async_trait::async_trait]
-    impl contract::RemoteExec for SpyMesh {
-        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
-            Ok(self.peers.clone())
-        }
-
-        async fn exec(
-            &self,
-            peer: &str,
-            tool: &str,
-            _args: JsonRpcValue,
-            _origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<JsonRpcValue> {
-            self.calls
-                .lock()
-                .expect("spy calls poisoned")
-                .push((peer.to_owned(), tool.to_owned()));
-            let Some(rows) = self.holdings.get(peer) else {
-                anyhow::bail!("unreachable");
-            };
-            match tool {
-                "container.list" => Ok(serde_json::to_value(ContainersListOutput {
-                    runtimes: vec!["docker".into()],
-                    containers: rows.clone(),
-                    ..Default::default()
-                })?),
-                "container.detail" => Ok(serde_json::to_value(ContainersLogsOutput {
-                    id: "routed".into(),
-                    runtime: "docker".into(),
-                    logs: format!("logs-from-{peer}"),
-                })?),
-                other => anyhow::bail!("spy has no script for `{other}`"),
-            }
-        }
-    }
-
-    type SpyCalls = Arc<std::sync::Mutex<Vec<(String, String)>>>;
-
-    fn sonarr_on_node_11() -> std::collections::BTreeMap<String, Vec<Container>> {
-        std::collections::BTreeMap::from([(
-            "mid-node-11".to_owned(),
-            vec![row("sonarr", "node-11", RuntimeKind::Docker)],
-        )])
-    }
-
-    fn node_14_beside_node_11(
-        holdings: std::collections::BTreeMap<String, Vec<Container>>,
-    ) -> (SpyCalls, contract::ToolCtx) {
-        let calls = SpyCalls::default();
-        let ctx = SpyMesh {
-            peers: vec![
-                peer("", "node-14", true),
-                peer("mid-node-11", "node-11", false),
-            ],
-            holdings,
-            calls: Arc::clone(&calls),
-        }
-        .ctx();
-        (calls, ctx)
-    }
-
-    fn peer(id: &str, name: &str, is_local: bool) -> contract::PeerRef {
-        contract::PeerRef {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            is_local,
-        }
-    }
-
-    fn row(name: &str, host: &str, kind: RuntimeKind) -> Container {
-        Container {
-            id: format!("id-{name}"),
-            name: name.to_owned(),
-            runtime: kind,
-            host: host.to_owned(),
-            state: ContainerState::Running,
-            health: contract::health::Health::Unknown,
-            restart_policy: RestartPolicy::Always,
-            image: None,
-            labels: Vec::new(),
-            mounts: Vec::new(),
-            ports: Vec::new(),
-            started_at: None,
-            finished_at: None,
-            restart_count: 0,
-            exit_code: None,
-            startup: None,
-        }
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn containers_list_aggregates_sorts_and_records_errors() {
-        reset_registry();
-        register_adapter(Arc::new(FakeRuntime::new(
-            RuntimeKind::Docker,
-            vec![
-                row("zeta", "alpha", RuntimeKind::Docker),
-                row("beta", "alpha", RuntimeKind::Docker),
-            ],
-        )));
-        register_adapter(Arc::new(FakeRuntime::failing_list(
-            RuntimeKind::Lxc,
-            AdapterError::Unavailable("boom".into()),
-        )));
-
-        let out = containers_list(ContainersListArgs::default(), &tool_ctx())
-            .await
-            .unwrap();
-        assert_eq!(
-            out.containers
-                .iter()
-                .map(|c| c.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["beta", "zeta"]
-        );
-        assert_eq!(out.adapter_errors.len(), 1);
-        assert_eq!(out.adapter_errors[0].runtime, "lxc");
-        assert!(out.adapter_errors[0].message.contains("boom"));
-        reset_registry();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn containers_list_runtime_filter_and_pagination() {
-        reset_registry();
-        register_adapter(Arc::new(FakeRuntime::new(
-            RuntimeKind::Docker,
-            vec![
-                row("a", "h", RuntimeKind::Docker),
-                row("b", "h", RuntimeKind::Docker),
-            ],
-        )));
-        register_adapter(Arc::new(FakeRuntime::new(
-            RuntimeKind::Lxc,
-            vec![row("c", "h", RuntimeKind::Lxc)],
-        )));
-
-        let filtered = containers_list(
-            ContainersListArgs {
-                runtime: Some("Docker".into()),
-                all: Some(true),
-                limit: None,
-                cursor: None,
-                system: None,
-                all_systems: None,
-                ..Default::default()
-            },
-            &tool_ctx(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(filtered.containers.len(), 2);
-        assert!(
-            filtered
-                .containers
-                .iter()
-                .all(|c| c.runtime == RuntimeKind::Docker)
-        );
-
-        let paged = containers_list(
-            ContainersListArgs {
-                runtime: None,
-                all: Some(true),
-                limit: Some(1),
-                cursor: None,
-                system: None,
-                all_systems: None,
-                ..Default::default()
-            },
-            &tool_ctx(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(paged.containers.len(), 1);
-        assert!(paged.next_cursor.is_some());
-        reset_registry();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn naming_another_system_routes_the_list_to_it() {
-        reset_registry();
-        register_adapter(Arc::new(FakeRuntime::new(
-            RuntimeKind::Docker,
-            vec![row("local-only", "node-14", RuntimeKind::Docker)],
-        )));
-        let (calls, ctx) = node_14_beside_node_11(sonarr_on_node_11());
-
-        let out = containers_list(
-            ContainersListArgs {
-                system: Some("node-11".into()),
-                all: Some(true),
-                ..Default::default()
-            },
-            &ctx,
-        )
-        .await
-        .expect("routed list");
-
-        assert_eq!(out.containers.len(), 1);
-        assert_eq!(out.containers[0].name, "sonarr");
-        assert_eq!(
-            *calls.lock().unwrap(),
-            vec![("mid-node-11".to_owned(), "container.list".to_owned())]
-        );
-        reset_registry();
-    }
-
-    #[test]
-    fn an_ignored_system_address_is_refused_not_answered_locally() {
-        let node_14 = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
-        for (key, args) in [
-            ("`id`", serde_json::json!({ "id": node_14 })),
-            ("`peerId`", serde_json::json!({ "peerId": node_14 })),
-            ("`peerId`", serde_json::json!({ "peer_id": node_14 })),
-            ("`peer`", serde_json::json!({ "peer": node_14 })),
-            ("`systemId`", serde_json::json!({ "systemId": node_14 })),
-            ("`systemId`", serde_json::json!({ "system_id": node_14 })),
-        ] {
-            let err = serde_json::from_value::<ContainersListArgs>(args)
-                .err()
-                .unwrap_or_else(|| panic!("{key} must be refused on container.list"));
-            assert!(err.to_string().contains(key), "{err}");
-            assert!(err.to_string().contains("`system`"), "{err}");
-        }
-        for (key, field) in [
-            ("`peerId`", "peerId"),
-            ("`peer`", "peer"),
-            ("`systemId`", "systemId"),
-        ] {
-            let err = serde_json::from_value::<ContainerDetailArgs>(
-                serde_json::json!({ "id": "sonarr", field: node_14 }),
-            )
-            .err()
-            .unwrap_or_else(|| panic!("{key} must be refused on container.detail"));
-            assert!(err.to_string().contains(key), "{err}");
-        }
-
-        let args: ContainersListArgs = serde_json::from_value(
-            serde_json::json!({ "id": null, "peerId": null, "peer": null, "systemId": null }),
-        )
-        .unwrap();
-        assert!(args.id.is_none() && args.peer_id.is_none());
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn a_system_id_from_the_wire_routes_the_list_to_it() {
-        reset_registry();
-        register_adapter(Arc::new(FakeRuntime::new(
-            RuntimeKind::Docker,
-            vec![row("local-only", "dev-12", RuntimeKind::Docker)],
-        )));
-        let node_14 = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
-        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let ctx = SpyMesh {
-            peers: vec![peer("", "dev-12", true), peer(node_14, "node-14", false)],
-            holdings: std::collections::BTreeMap::from([(
-                node_14.to_owned(),
-                vec![row("plex", "node-14", RuntimeKind::Docker)],
-            )]),
-            calls: Arc::clone(&calls),
-        }
-        .ctx();
-        let args: ContainersListArgs =
-            serde_json::from_value(serde_json::json!({ "system": node_14 })).unwrap();
-        let out = containers_list(args, &ctx).await.expect("routed list");
-        assert_eq!(out.containers.len(), 1);
-        assert_eq!(out.containers[0].name, "plex");
-        assert_eq!(
-            *calls.lock().unwrap(),
-            vec![(node_14.to_owned(), "container.list".to_owned())]
-        );
-        reset_registry();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn naming_this_system_by_its_own_id_answers_here() {
-        reset_registry();
-        register_adapter(Arc::new(FakeRuntime::new(
-            RuntimeKind::Docker,
-            vec![row("local-only", "dev-12", RuntimeKind::Docker)],
-        )));
-        let me = "019f9f7b-1111-7e40-9e30-4987d8d12dcb";
-        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let ctx = SpyMesh {
-            peers: vec![
-                peer(me, "dev-12", true),
-                peer("mid-node-11", "node-11", false),
-            ],
-            holdings: std::collections::BTreeMap::default(),
-            calls: Arc::clone(&calls),
-        }
-        .ctx();
-
-        let out = containers_list(
-            ContainersListArgs {
-                system: Some(me.into()),
-                ..Default::default()
-            },
-            &ctx,
-        )
-        .await
-        .expect("own id resolves to this system");
-
-        assert_eq!(out.containers.len(), 1);
-        assert_eq!(out.containers[0].name, "local-only");
-        assert!(calls.lock().unwrap().is_empty(), "dialed itself");
-        reset_registry();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn naming_this_system_answers_here_without_dialing_anyone() {
-        reset_registry();
-        register_adapter(Arc::new(FakeRuntime::new(
-            RuntimeKind::Docker,
-            vec![row("local-only", "node-14", RuntimeKind::Docker)],
-        )));
-        let (calls, ctx) = node_14_beside_node_11(std::collections::BTreeMap::default());
-
-        let out = containers_list(
-            ContainersListArgs {
-                system: Some("node-14".into()),
-                all: Some(true),
-                ..Default::default()
-            },
-            &ctx,
-        )
-        .await
-        .expect("local list");
-
-        assert_eq!(out.containers.len(), 1);
-        assert!(calls.lock().unwrap().is_empty(), "dialed itself");
-        reset_registry();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn an_unknown_system_is_refused_not_answered_locally() {
-        reset_registry();
-        register_adapter(Arc::new(FakeRuntime::new(
-            RuntimeKind::Docker,
-            vec![row("local-only", "node-14", RuntimeKind::Docker)],
-        )));
-        let ctx = SpyMesh {
-            peers: vec![peer("", "node-14", true)],
-            ..Default::default()
-        }
-        .ctx();
-
-        let err = containers_list(
-            ContainersListArgs {
-                system: Some("nowhere".into()),
-                ..Default::default()
-            },
-            &ctx,
-        )
-        .await
-        .expect_err("unknown system must not answer locally");
-        assert!(err.to_string().contains("no system `nowhere`"), "{err}");
-        reset_registry();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn a_fleet_view_names_the_systems_it_could_not_ask() {
-        reset_registry();
-        register_adapter(Arc::new(FakeRuntime::new(
-            RuntimeKind::Docker,
-            vec![row("here", "node-14", RuntimeKind::Docker)],
-        )));
-        let ctx = SpyMesh {
-            peers: vec![
-                peer("", "node-14", true),
-                peer("mid-node-11", "node-11", false),
-                peer("mid-node-12", "node-12", false),
-            ],
-            holdings: std::collections::BTreeMap::from([(
-                "mid-node-11".to_owned(),
-                vec![row("sonarr", "node-11", RuntimeKind::Docker)],
-            )]),
-            ..Default::default()
-        }
-        .ctx();
-
-        let out = containers_list(
-            ContainersListArgs {
-                all_systems: Some(true),
-                all: Some(true),
-                ..Default::default()
-            },
-            &ctx,
-        )
-        .await
-        .expect("fan-out");
-
-        let names: Vec<&str> = out.containers.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, vec!["sonarr", "here"], "sorted by (host, name)");
-        assert_eq!(out.system_errors.len(), 1, "{:?}", out.system_errors);
-        assert!(
-            out.system_errors[0].contains("node-12"),
-            "{:?}",
-            out.system_errors
-        );
-        reset_registry();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn one_system_or_all_of_them_but_not_both() {
-        reset_registry();
-        let err = containers_list(
-            ContainersListArgs {
-                system: Some("node-11".into()),
-                all_systems: Some(true),
-                ..Default::default()
-            },
-            &tool_ctx(),
-        )
-        .await
-        .expect_err("contradictory scope must be refused");
-        assert!(err.to_string().contains("not both"), "{err}");
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn a_container_only_another_system_has_is_found_without_naming_one() {
-        reset_registry();
-        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
-        let (calls, ctx) = node_14_beside_node_11(sonarr_on_node_11());
-
-        let out = container_detail(
-            ContainerDetailArgs {
-                view: ContainerDetailView::Logs,
-                id: "id-sonarr".into(),
-                runtime: None,
-                tail: Some(3),
-                system: None,
-                ..Default::default()
-            },
-            &ctx,
-        )
-        .await
-        .expect("detail");
-        assert_eq!(out.logs, "docker:id-sonarr:3");
-        assert!(
-            calls.lock().unwrap().is_empty(),
-            "a local hit must cost no mesh traffic"
-        );
-        reset_registry();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn a_local_miss_searches_the_mesh_and_routes_to_the_holder() {
-        reset_registry();
-        let (calls, ctx) = node_14_beside_node_11(sonarr_on_node_11());
-
-        let out = container_detail(
-            ContainerDetailArgs {
-                view: ContainerDetailView::Logs,
-                id: "id-sonarr".into(),
-                runtime: None,
-                tail: None,
-                system: None,
-                ..Default::default()
-            },
-            &ctx,
-        )
-        .await
-        .expect("routed detail");
-        assert_eq!(out.logs, "logs-from-mid-node-11");
-        let seen = calls.lock().unwrap().clone();
-        assert_eq!(
-            seen,
-            vec![
-                ("mid-node-11".to_owned(), "container.list".to_owned()),
-                ("mid-node-11".to_owned(), "container.detail".to_owned()),
-            ]
-        );
-        reset_registry();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn a_standalone_system_with_no_mesh_still_answers_for_itself() {
-        reset_registry();
-        register_adapter(Arc::new(FakeRuntime::new(
-            RuntimeKind::Docker,
-            vec![row("here", "node-14", RuntimeKind::Docker)],
-        )));
-        let out = containers_list(
-            ContainersListArgs {
-                system: Some("node-14".into()),
-                all: Some(true),
-                ..Default::default()
-            },
-            &tool_ctx(),
-        )
-        .await
-        .expect("standalone list");
-        assert_eq!(out.containers.len(), 1);
-        reset_registry();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn container_detail_tails_logs_via_adapter() {
-        reset_registry();
-        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
-        let out = container_detail(
-            ContainerDetailArgs {
-                view: ContainerDetailView::Logs,
-                id: "abc".into(),
-                runtime: None,
-                tail: Some(7),
-                system: None,
-                ..Default::default()
-            },
-            &tool_ctx(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(out.id, "abc");
-        assert_eq!(out.runtime, "docker");
-        assert_eq!(out.logs, "docker:abc:7");
-        reset_registry();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn container_create_validates_action_and_cmd() {
-        reset_registry();
-        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
-
-        let err = container_create(ContainerCreateArgs::default(), &tool_ctx())
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("action=exec"));
-
-        let err = container_create(
-            ContainerCreateArgs {
-                action: Some(ContainerCreateAction::Exec),
-                id: "abc".into(),
-                cmd: Vec::new(),
-                runtime: None,
-                stdin: None,
-            },
-            &tool_ctx(),
-        )
-        .await
-        .unwrap_err();
-        assert!(err.to_string().contains("--cmd"));
-
-        let out = container_create(
-            ContainerCreateArgs {
-                action: Some(ContainerCreateAction::Exec),
-                id: "abc".into(),
-                cmd: vec!["echo".into(), "hi".into()],
-                runtime: Some("docker".into()),
-                stdin: None,
-            },
-            &tool_ctx(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(out.stdout, "docker:abc:echo hi");
-        assert_eq!(out.exit_code, Some(0));
         reset_registry();
     }
 }

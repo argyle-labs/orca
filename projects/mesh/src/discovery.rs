@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use derive_tool::orca_tool;
 use fleet_config::doc::{DocDiagnostic, DocDiagnostics, DocName, parse_doc};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -7,7 +6,7 @@ use std::time::Duration;
 use utils::sync::RwLockExt;
 
 pub const TXT_VERSION: u8 = 2;
-pub const API_VERSION: &str = "1";
+pub use contract::API_VERSION;
 pub const SIGNIN_PATH: &str = "/signin";
 pub const MESH_NAME_SETTING: &str = "mesh.name";
 pub const UNJOINED_STATE: &str = "unjoined";
@@ -19,7 +18,7 @@ const REFRESH_EVERY: Duration = Duration::from_mins(1);
 pub const MAX_STATEMENT_AGE_SECS: i64 = 600;
 pub const MAX_FUTURE_SKEW_SECS: i64 = 60;
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca::object(eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct MeshIdentity {
     pub mesh_id: String,
@@ -28,7 +27,7 @@ pub struct MeshIdentity {
     pub mesh_name: Option<String>,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca::object(eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct DiscoveryFacts {
     pub txtvers: u8,
@@ -51,7 +50,7 @@ pub struct DiscoveryFacts {
     pub mesh: Option<MeshIdentity>,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 #[derive(utoipa::ToSchema)]
 pub enum EndpointKind {
     Fqdn,
@@ -59,7 +58,7 @@ pub enum EndpointKind {
     Ip,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca::object(eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct ReachableEndpoint {
     pub kind: EndpointKind,
@@ -75,12 +74,10 @@ const MESH_DOC: DocName = DocName(MESH_DOCUMENT);
 const FLEET_ROUTE_SOURCE: &str = "fleet_config";
 const MAX_FQDN_LEN: usize = 253;
 
-#[derive::orca_struct(deserialize_only, no_schema, eq, default, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca::object(deserialize_only, no_schema, eq, default, verbatim)]
+#[orca(deny_unknown_fields)]
 pub struct MeshDocument {
-    #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
     pub public_fqdn: Option<String>,
 }
 
@@ -274,22 +271,22 @@ fn endpoint_list_txt(endpoints: &[ReachableEndpoint]) -> Option<String> {
     (!csv.is_empty()).then_some(csv)
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct DiscoveryStatement {
     pub facts: DiscoveryFacts,
     pub issued_at: i64,
 }
 
-#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
+#[orca::object(no_schema, eq, rename_all = "snake_case")]
 #[derive(utoipa::ToSchema)]
-#[serde(tag = "kind")]
+#[orca(tag = "kind")]
 pub enum DiscoveryProof {
     Member(pki::MemberSignature),
     Bootstrap(pki::BootstrapSignature),
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct SignedDiscovery {
     pub statement: DiscoveryStatement,
@@ -297,19 +294,17 @@ pub struct SignedDiscovery {
     pub proof: DiscoveryProof,
 }
 
-#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
+#[orca::object(omit_empty, no_schema, eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct PublicDiscovery {
-    #[serde(default)]
     pub mesh: Option<MeshIdentity>,
     pub api_version: String,
-    #[serde(default)]
     pub endpoint: Option<ReachableEndpoint>,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 #[derive(utoipa::ToSchema)]
-#[serde(untagged)]
+#[orca(untagged)]
 pub enum DiscoveryAnswer {
     Full(Box<SignedDiscovery>),
     Public(PublicDiscovery),
@@ -773,7 +768,7 @@ pub fn refresh(pki_dir: &Path, endpoints: ListenConfig) -> Result<DiscoveryFacts
         endpoints,
     });
     if previous.is_some_and(|p| p.signed.statement.facts != facts || p.can_invite != can_invite) {
-        crate::mdns::republish(&facts, can_invite);
+        crate::mdns::republish(&facts);
     }
     Ok(facts)
 }
@@ -814,13 +809,13 @@ pub fn own_mesh() -> Option<MeshIdentity> {
     read_view().and_then(|v| v.signed.statement.facts.mesh.clone())
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum NeighbourKind {
     Unjoined,
     ForeignMember,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct ForeignMeshRecord {
     pub id: String,
     pub mesh_id: String,
@@ -833,7 +828,7 @@ pub struct ForeignMeshRecord {
     pub last_seen_at: i64,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct Neighbour {
     pub kind: NeighbourKind,
     #[orca(description = "The UUIDv7 this host minted for the instance when it first saw it.")]
@@ -863,7 +858,7 @@ pub struct Neighbour {
     pub last_seen_at: i64,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct NeighboursOutput {
     pub neighbours: Vec<Neighbour>,
     pub foreign_meshes: Vec<ForeignMeshRecord>,
@@ -922,30 +917,6 @@ pub fn neighbours(
         neighbours,
         foreign_meshes: foreign,
     })
-}
-
-#[derive::orca_struct(args, copy, verbatim)]
-pub struct NeighbourListArgs {}
-
-#[orca_tool(
-    id = "019f5a3c-7e21-7c4a-9d1e-6b3f0a2c8e51",
-    domain = "system.mesh.neighbour",
-    verb = "list",
-    role = "admin",
-    description = "orca instances this host sees over mDNS that are not in its mesh: unjoined instances (offer an invite) and members of foreign meshes (shown only, never joined). Foreign meshes are keyed by mesh_id + mesh_fp, never by name."
-)]
-async fn neighbour_list(
-    _args: NeighbourListArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<NeighboursOutput> {
-    let view = read_view();
-    let own = view
-        .as_ref()
-        .and_then(|v| v.signed.statement.facts.mesh.clone());
-    let can_invite = view.is_some_and(|v| v.can_invite);
-    db::pool::Db::process()
-        .read_async(move |conn| neighbours(conn, own.as_ref(), can_invite))
-        .await
 }
 
 #[cfg(test)]

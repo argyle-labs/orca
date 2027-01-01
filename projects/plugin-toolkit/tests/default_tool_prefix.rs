@@ -2,19 +2,19 @@ use std::os::unix::net::UnixStream;
 use std::thread;
 
 use plugin_proto::{Frame, PROTOCOL_VERSION, read_frame, write_frame};
-use plugin_toolkit::plugin::Plugin;
+use plugin_toolkit::plugin::PluginServer;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::serve::{UncoveredTools, serve_on};
 
-#[derive::orca_struct(args, copy, verbatim)]
+#[orca::object(args, copy, verbatim)]
 pub struct PingArgs {}
 
-#[derive::orca_struct(copy, verbatim)]
+#[orca::object(copy, verbatim)]
 pub struct PingOut {
     pub ok: bool,
 }
 
-#[orca_tool(
+#[orca::tool(
     domain = "dflt",
     verb = "ping",
     id = "019a5c1e-7b3a-7c4d-8e2f-000000000101",
@@ -24,7 +24,7 @@ async fn ping(_args: PingArgs, _ctx: &ToolCtx) -> Result<PingOut> {
     std::future::ready(Ok(PingOut { ok: true })).await
 }
 
-fn hello_from(plugin: fn() -> Plugin) -> Result<Frame> {
+fn hello_from(plugin: fn() -> PluginServer) -> Result<Frame> {
     let (plugin_end, mut orca_end) = UnixStream::pair()?;
     let served = thread::spawn(move || {
         serve_on(
@@ -69,7 +69,7 @@ fn tool_names(hello: &Frame) -> Result<(Vec<String>, usize)> {
 #[test]
 fn plugin_without_tools_call_advertises_its_own_namespace() -> Result<()> {
     let (names, count) = tool_names(&hello_from(|| {
-        Plugin::named("dflt", plugin_toolkit::plugin_version!())
+        PluginServer::named("dflt", plugin_toolkit::plugin_version!())
     })?)?;
     assert_eq!(names, ["dflt.ping"]);
     assert_eq!(count, 1);
@@ -79,7 +79,7 @@ fn plugin_without_tools_call_advertises_its_own_namespace() -> Result<()> {
 #[test]
 fn explicit_prefix_overrides_the_default() -> Result<()> {
     let (names, _) = tool_names(&hello_from(|| {
-        Plugin::named("other", plugin_toolkit::plugin_version!()).tools(["dflt."])
+        PluginServer::named("other", plugin_toolkit::plugin_version!()).tools(["dflt."])
     })?)?;
     assert_eq!(names, ["dflt.ping"]);
     Ok(())
@@ -90,7 +90,7 @@ fn uncovered_linked_tool_refuses_to_serve() {
     let (plugin_end, _orca_end) = UnixStream::pair().unwrap();
     let err = serve_on(
         plugin_end,
-        Plugin::named("other", plugin_toolkit::plugin_version!())
+        PluginServer::named("other", plugin_toolkit::plugin_version!())
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap(),
     )

@@ -30,11 +30,11 @@ pub trait ModelBackend: Send + Sync {
 ```
 
 This says: "any type that implements `ModelBackend` must provide `chat()`,
-`name()`, and `model_id()`." Three concrete types implement it — `ClaudeBackend`
-(Anthropic API), `LMStudioBackend` (local server), and `OllamaBackend` (local
+`name()`, and `model_id()`." Three concrete types implement it — `RemoteBackend`
+(any model backend plugin), `LMStudioBackend` (local server), and `OllamaBackend` (local
 server), each in its own file under
 [`projects/model/src/backend/`](../../../projects/model/src/backend/). The rest
-of orca only talks to `ModelBackend`; it never imports `ClaudeBackend` directly.
+of orca only talks to `ModelBackend`; it never imports `RemoteBackend` directly.
 
 ### `Send + Sync` bounds
 
@@ -46,12 +46,12 @@ between threads). This is required because async tasks run on a thread pool.
 
 ## Implementing a trait
 
-[`projects/model/src/backend/claude.rs`](../../../projects/model/src/backend/claude.rs)
-holds `impl ModelBackend for ClaudeBackend { ... }`. That block promises
-"`ClaudeBackend` satisfies the `ModelBackend` contract," and the compiler checks
-every method is implemented with the correct signature. `name()` returns a
-literal, `model_id()` borrows a struct field, and `chat()` makes the HTTP request
-to the Anthropic API. `LMStudioBackend` and `OllamaBackend` have their own impl
+[`projects/model/src/backend/remote.rs`](../../../projects/model/src/backend/remote.rs)
+holds `impl ModelBackend for RemoteBackend { ... }`. That block promises
+"`RemoteBackend` satisfies the `ModelBackend` contract," and the compiler checks
+every method is implemented with the correct signature. `name()` and
+`model_id()` borrow struct fields, and `chat()` hands the conversation to the
+plugin registered on the `model_backend` seam. `LMStudioBackend` and `OllamaBackend` have their own impl
 blocks — same trait, different HTTP calls, different URLs.
 
 ---
@@ -85,7 +85,7 @@ The factory function `build_backend` in `mod.rs` returns one:
 // illustrative — the factory's shape
 pub fn build_backend(config: &Config, model: &Model) -> Result<Box<dyn ModelBackend>> {
     match model {
-        Model::Claude(id)          => Ok(Box::new(ClaudeBackend::new(/* ... */))),
+        Model::Backend { backend, id } => Ok(Box::new(RemoteBackend::new(/* ... */))),
         Model::LMStudio { id, url } => Ok(Box::new(LMStudioBackend::new(/* ... */))),
         Model::Ollama { id, url }   => Ok(Box::new(OllamaBackend::new(/* ... */))),
     }
@@ -172,9 +172,9 @@ instead of stdout.
 ## Derive macros
 
 The `#[derive(...)]` attribute auto-implements common traits. Orca's data types
-get theirs from one attribute, `#[derive::orca_struct]`, which derives
+get theirs from one attribute, `#[orca::object]`, which derives
 `Serialize`, `Deserialize`, `JsonSchema`, `Clone` and `Debug` (see
-[data types](../02-patterns.md#8-data-types-orca_struct)); other types, like the
+[data types](../02-patterns.md#8-data-types-orca::object)); other types, like the
 clap ones, derive directly:
 
 | Derive | Trait | What it gives you |
@@ -190,7 +190,7 @@ clap ones, derive directly:
 
 Derive macros are proc macros — they run at compile time, inspect the
 struct/enum definition, and generate the implementation. You never write the
-boilerplate; the macro does. (Orca's own `#[orca_tool]` attribute macro, in the
+boilerplate; the macro does. (Orca's own `#[orca::tool]` attribute macro, in the
 [`derive`](../../../projects/derive/src/lib.rs) crate, works the same way — it
 reads a function and generates its CLI, REST, and MCP surfaces.)
 
@@ -223,7 +223,7 @@ serializable type; the compiler monomorphizes a separate copy per concrete `T`.
 | Concept | What it means | Where you see it |
 |---|---|---|
 | `trait Foo { fn bar(&self); }` | Defines required behavior | `ModelBackend`, `Write`, `Serialize` |
-| `impl Foo for MyType { ... }` | Satisfies the contract | `impl ModelBackend for ClaudeBackend` |
+| `impl Foo for MyType { ... }` | Satisfies the contract | `impl ModelBackend for RemoteBackend` |
 | `Box<dyn Foo>` | Heap-allocated, runtime-dispatched trait object | `Box<dyn ModelBackend>` from `build_backend()` |
 | `impl Foo` (argument) | Compile-time monomorphized generic | `fn process(b: &impl ModelBackend)` |
 | `impl Foo` (return) | Caller need not name the concrete type | `-> impl IntoResponse` |

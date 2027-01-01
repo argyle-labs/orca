@@ -1,4 +1,0 @@
-schema.create
-schema.delete
-schema.detail
-schema.list

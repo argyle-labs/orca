@@ -1,8 +1,13 @@
 {
+  "PatchArgs_for_Singleton_and_SettingsChanges.allowPublicProxies": "0.2.28",
   "PatchArgs_for_Singleton_and_SettingsChanges.allowedRefs": "0.2.25",
   "PatchArgs_for_Singleton_and_SettingsChanges.autoUpdate": "v1",
   "PatchArgs_for_Singleton_and_SettingsChanges.channel": "v1",
   "PatchArgs_for_Singleton_and_SettingsChanges.configRepo": "v1",
   "PatchArgs_for_Singleton_and_SettingsChanges.releaseSources": "v1",
-  "PatchArgs_for_Singleton_and_SettingsChanges.timezone": "v1"
+  "PatchArgs_for_Singleton_and_SettingsChanges.secondFactorPolicy": "0.2.28",
+  "PatchArgs_for_Singleton_and_SettingsChanges.timezone": "v1",
+  "PatchArgs_for_Singleton_and_SettingsChanges.trustedProxies": "0.2.28",
+  "PatchArgs_for_Singleton_and_SettingsChanges.webauthnOrigin": "0.2.28",
+  "PatchArgs_for_Singleton_and_SettingsChanges.webauthnRpId": "0.2.28"
 }

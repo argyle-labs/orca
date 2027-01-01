@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::ErrorCode;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -17,6 +17,7 @@ pub enum ErrorKind {
     Conflict,
     Unprocessable,
     Timeout,
+    RateLimited,
     Unavailable,
     Internal,
 }
@@ -32,6 +33,7 @@ impl ErrorKind {
             Self::Conflict => 409,
             Self::Unprocessable => 422,
             Self::Timeout => 504,
+            Self::RateLimited => 429,
             Self::Unavailable => 503,
             Self::Internal => 500,
         }
@@ -45,29 +47,14 @@ impl ErrorKind {
             Self::Unauthorized | Self::Forbidden => 77,
             Self::Conflict => 73,
             Self::Unprocessable => 65,
-            Self::Timeout => 75,
+            Self::Timeout | Self::RateLimited => 75,
             Self::Unavailable => 69,
             Self::Internal => 70,
         }
     }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::NotFound => "not_found",
-            Self::Invalid => "invalid",
-            Self::Unauthorized => "unauthorized",
-            Self::Forbidden => "forbidden",
-            Self::Conflict => "conflict",
-            Self::Unprocessable => "unprocessable",
-            Self::Timeout => "timeout",
-            Self::Unavailable => "unavailable",
-            Self::Internal => "internal",
-        }
-    }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     no_clone,
     description = "The body of every failed `/api/v1` call. `kind` is the broad bucket and sets the HTTP status; `code` is the stable reason a client branches on."
@@ -84,7 +71,7 @@ pub struct OrcaError {
         optional,
         description = "Caller-correlatable context (request id, tool name) — populated by the surface layer (axum middleware / cli wrapper / mcp handler)."
     )]
-    pub context: Option<String>,
+    pub context: Option<Box<str>>,
     #[orca(
         optional,
         description = "The argument the failure is about, as a dotted path into the request body, when there is one."
@@ -95,6 +82,12 @@ pub struct OrcaError {
         description = "How to unblock the failure, when the tool knows. Carried intact through REST, MCP, and plugin transport rather than flattened to text."
     )]
     pub remediation: Option<Box<crate::remediation::Remediation>>,
+    #[orca(
+        optional,
+        description = "Why a refusal was made. It reaches a caller only through `ApiError`, and only for admins and super-admins."
+    )]
+    #[orca(skip_serializing)]
+    pub detail: Option<Box<str>>,
 }
 
 impl OrcaError {
@@ -112,7 +105,14 @@ impl OrcaError {
             context: None,
             field: None,
             remediation: None,
+            detail: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into().into_boxed_str());
+        self
     }
 
     pub fn blocked(
@@ -148,8 +148,15 @@ impl OrcaError {
 
     #[must_use]
     pub fn with_context(mut self, context: impl Into<String>) -> Self {
-        self.context = Some(context.into());
+        self.context = Some(context.into().into_boxed_str());
         self
+    }
+
+    #[must_use]
+    pub fn reported(error: Option<Self>, context: impl Into<String>) -> Self {
+        error
+            .unwrap_or_else(|| Self::internal("the privileged helper gave no reason"))
+            .with_context(context)
     }
 
     #[must_use]
@@ -180,6 +187,9 @@ impl OrcaError {
     }
     pub fn timeout(msg: impl Into<String>) -> Self {
         Self::new(ErrorKind::Timeout, msg)
+    }
+    pub fn rate_limited(msg: impl Into<String>) -> Self {
+        Self::new(ErrorKind::RateLimited, msg)
     }
     pub fn unavailable(msg: impl Into<String>) -> Self {
         Self::new(ErrorKind::Unavailable, msg)
@@ -310,6 +320,7 @@ mod tests {
             ErrorKind::Conflict,
             ErrorKind::Unprocessable,
             ErrorKind::Timeout,
+            ErrorKind::RateLimited,
             ErrorKind::Unavailable,
             ErrorKind::Internal,
         ] {

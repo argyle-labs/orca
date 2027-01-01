@@ -8,8 +8,7 @@ use std::fmt::Write;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct SystemKillOutput {
     pub killed_patterns: Vec<String>,
 }
@@ -177,7 +176,7 @@ fn install_autofs_sudoers(user: &str) -> Result<()> {
     }
 
     crate::console::say!(
-        "{} sudoers: {user} may run '{binary} admin storage-apply' + 'admin plugin-apply' + 'admin plugin-trust-signed' + 'admin unit-migrate'{}{}",
+        "{} sudoers: {user} may run '{binary} admin storage-apply' + 'admin plugin-apply' + 'admin plugin-trust-signed' + 'admin unit-migrate' + 'admin mesh-firewall-apply'{}{}",
         "✓".green(),
         if cron { " + 'admin cron-apply'" } else { "" },
         if is_proxmox {
@@ -364,7 +363,7 @@ fn check_binary_trust(binary: &std::path::Path) -> Result<()> {
     })
 }
 
-#[derive::orca_struct(copy, eq, default)]
+#[orca::object(copy, eq, default)]
 pub enum Freshness {
     Current,
     #[default]
@@ -383,7 +382,7 @@ impl Freshness {
     }
 }
 
-#[derive::orca_struct(copy, eq, default)]
+#[orca::object(copy, eq, default)]
 pub struct UnraidPersistence {
     pub flash_copy: Freshness,
     pub go_block: Freshness,
@@ -396,14 +395,14 @@ impl UnraidPersistence {
     }
 }
 
-#[derive::orca_struct(copy, eq, default)]
+#[orca::object(copy, eq, default)]
 pub enum SudoersRepairOutcome {
     #[default]
     Planned,
     Executed,
 }
 
-#[derive::orca_struct(default)]
+#[orca::object(default)]
 pub struct SudoersRepairPlan {
     pub user: String,
     pub path: String,
@@ -639,7 +638,9 @@ fn sudoers_contents(user: &str, binary: &str, extras: &[ExtraGrant]) -> String {
          # The name arrives on stdin: sudo `*` would also match `--unsigned`.\n\
          {user} ALL=(root) NOPASSWD: {binary} admin plugin-trust-signed\n\
          # Move orca's own legacy orca.service onto orca-daemon.service.\n\
-         {user} ALL=(root) NOPASSWD: {binary} admin unit-migrate\n"
+         {user} ALL=(root) NOPASSWD: {binary} admin unit-migrate\n\
+         # Mesh-port firewall: the admitted-peer intent arrives on stdin.\n\
+         {user} ALL=(root) NOPASSWD: {binary} admin mesh-firewall-apply\n"
     );
     if cron {
         _ = write!(

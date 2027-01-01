@@ -7,20 +7,8 @@ provider. Types live in the `storage` crate (re-exported as
 
 ## Shares
 
-`storage.share.list --live` lists what every registered `StorageBackend`
-exposes through `list_shares`. Each row is a `storage::Share`:
-
-| Field | Meaning |
-|---|---|
-| `id` | Stable id within the provider. |
-| `kind` | `folder` (Syncthing), `export` (NFS), `share` (SMB), `bucket` (S3/garage). |
-| `path` | Path the share holds on the serving side. |
-| `members` | Endpoint ids or names that hold or are granted the share. |
-| `access` | `read_write`, `read_only` or `unknown`. |
-| `health` | `healthy`, `degraded` or `unknown`. |
-| `source`, `target`, `fstype`, `mounted` | Mount view of the share. |
-
-A plugin implements `StorageBackend::list_shares`, advertises
+Shares are the v1 `shares` resource; see [`api-v1.md`](api-v1.md#share). A
+plugin implements `StorageBackend::list_shares`, advertises
 `StorageCapability::List`, and registers with `Plugin::storage(..)`.
 
 ## Replication
@@ -47,14 +35,13 @@ A plugin implements `ReplicationStatusProvider` and registers with
 | `reconcile(folder, members, mode)` | Puts the provider in the declared mode: sets each member's mode, shares the folder with every member and connects them. |
 | `repair(folder, members, action)` | `rescan`, `clear_errors` (retry failed pulls and clear the errors list) or `recreate_path` (create a missing folder path). |
 
-Verbs:
+The `storage-replication` audit checks the status against the declared mode and raises an alert per failing relationship. `bidirectional` passes only when every member is `send_receive`, shared with every member, connected, idle, has its folder path and has 0 errors. `one_way` expects the source `send_only` and every other member `receive_only`; the source must be a declared member. A relationship with no members, no answering provider or a member the provider does not report fails.
 
-| Verb | What it does |
-|---|---|
-| `storage.replication.detail` | The row plus the live `ReplicationStatus`. |
-| `storage.replication.audit` | Checks the status against the declared mode. `bidirectional` passes only when every member is `send_receive`, shared with every member, connected, idle, has its folder path and has 0 errors. `one_way` expects the source `send_only` and every other member `receive_only`; the source must be a declared member. A relationship with no members, no answering provider or a member the provider does not report fails. Returns every failed check. |
-| `storage.replication.reconcile` | Calls the provider's `reconcile`, then returns the new audit. `dryRun` returns the current audit only. |
-| `storage.replication.repair` | Calls the provider's `repair` with `--action`, then returns the new audit. `dryRun` returns the current audit only. |
+Replication detail, reconcile and repair have no v1 operation yet; `shares`
+will absorb them. See
+[storage.replication.detail](dev/api-cutover-gaps/README.md),
+[reconcile](dev/api-cutover-gaps/README.md) and
+[repair](dev/api-cutover-gaps/README.md).
 
 The mount failover gate runs the same audit. A share whose `replication`
 relationship fails it never swaps its active route.
@@ -64,19 +51,18 @@ relationship fails it never swaps its active route.
 Every backup commit records `payloadDigest`: `sha256:` over the payload tree
 (sorted relative paths, each with its file's sha256).
 
-| Verb | What it does |
-|---|---|
-| `backup.verify` | Test restore. Copies the newest backup of each kind/instance into scratch, compares the copy's digest with `payloadDigest`, records the result beside the backup and removes the scratch copy. Schedule it with a `schedule` row whose job is `backup.verify`. |
-| `backup.audit` | One entry per kind/instance with these checks. |
+The `backup-safety` audit raises an alert per kind/instance that fails one of
+these checks. Test restore has no v1 operation yet; see
+[backup.verify](dev/api-cutover-gaps/README.md).
 
-`backup.audit` checks:
+The checks:
 
 | Check | Passes when |
 |---|---|
 | `sharedStorage` | A backup sits on a target marked `shared`. |
-| `replicated` | That target lies under a mounted share whose replication passes `storage.replication.audit`. |
+| `replicated` | That target lies under a mounted share whose replication passes the replication audit. |
 | `checksum` | The newest backup recorded a `payloadDigest`. |
-| `testRestore` | The newest `backup.verify` result passed. |
+| `testRestore` | The newest test-restore result passed. |
 | `copies` | Live data plus every verified holder is at least 3. |
 | `media` | Copies sit on at least 2 storage members. |
 | `offsite` | Always `gap` until an offsite storage provider exists (#1707). |

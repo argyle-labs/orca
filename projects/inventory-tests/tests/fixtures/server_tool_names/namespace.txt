@@ -1,8 +1,0 @@
-namespace.access.create
-namespace.access.delete
-namespace.access.list
-namespace.create
-namespace.delete
-namespace.detail
-namespace.list
-namespace.use

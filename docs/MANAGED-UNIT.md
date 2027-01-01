@@ -1,8 +1,7 @@
 # Managed Unit — the universal capability surface
 
-> Status: **landed**. `contract::unit` is live and dispatched via
-> `projects/dispatch/src/unit_surface.rs`; consumed by containers, the
-> plugin toolkit, and the web/OpenAPI surfaces. Companion:
+> `contract::unit` is a seam: units reach clients only through the
+> [`workloads`](api/workloads.md) resource. Companion:
 > [`CAPABILITY-REGISTRIES.md`](./CAPABILITY-REGISTRIES.md).
 
 ## Why

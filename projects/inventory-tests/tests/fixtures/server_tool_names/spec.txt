@@ -1,5 +1,0 @@
-spec.create
-spec.delete
-spec.detail
-spec.list
-spec.update

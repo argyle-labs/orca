@@ -41,7 +41,7 @@ fn scan() -> Vec<Finding> {
     let Ok(placements) = mounts::endpoint_db::list() else {
         return Vec::new();
     };
-    let shares: HashMap<String, shares::EndpointRow> = shares::endpoint_db::list()
+    let shares: HashMap<String, shares::ShareRow> = shares::endpoint_db::list()
         .unwrap_or_default()
         .into_iter()
         .map(|s| (s.id.clone(), s))
@@ -54,6 +54,7 @@ fn scan() -> Vec<Finding> {
             let share = shares.get(&ep.share_id);
             let (server, server_path) = resolve_server_path(&ep, share);
             build_finding(
+                &ep.share_id,
                 &ep.target,
                 ep.active_route.as_deref(),
                 &server,
@@ -65,7 +66,7 @@ fn scan() -> Vec<Finding> {
 
 fn resolve_server_path(
     ep: &mounts::EndpointRow,
-    share: Option<&shares::EndpointRow>,
+    share: Option<&shares::ShareRow>,
 ) -> (String, Option<String>) {
     let Some(share) = share else {
         return ("unknown".to_owned(), None);
@@ -93,6 +94,7 @@ fn pick_route<'a>(
 }
 
 fn build_finding(
+    share_id: &str,
     target: &str,
     source: Option<&str>,
     server: &str,
@@ -100,24 +102,17 @@ fn build_finding(
 ) -> Finding {
     let path = server_path.unwrap_or("<share path>");
     let src = source.unwrap_or("<source>");
-    let detect_cmd = format!("storage.share.repair-permissions --peer {server} --path {path}");
-    let apply_cmd = format!(
-        "storage.share.repair-permissions --peer {server} --path {path} --apply --mode <octal>"
-    );
+    let repair_cmd = format!("orca shares patch --id {share_id} --repair <uuid>");
     let detail = format!(
         "Mount {target} (from {src}) is live and readable but writes are denied \
          (EACCES). This is server-side permission drift: the share's mode/owner on \
          {server} changed so the orca mount identity lost write access — reads still \
          pass, so plain liveness looks healthy. A remount cannot fix it.\n\n\
-         Detect the right mode (what sibling shares use):\n  {detect_cmd}\n\
-         Then apply the confirmed mode:\n  {apply_cmd}"
+         On {server}, repair {path} to the mode and owner its sibling shares carry:\n  {repair_cmd}"
     );
     let repair = RepairSpec {
         id: repair_id(target),
-        description: format!(
-            "Restore write access on {server}:{path}. Detect candidates: `{detect_cmd}`; \
-             then apply a confirmed mode: `{apply_cmd}`."
-        ),
+        description: format!("Restore write access on {server}:{path}: `{repair_cmd}`."),
         automatic: false,
         privileged: true,
         delegate: None,
@@ -141,12 +136,9 @@ fn plan_only(args: &RepairArgs) -> RepairOutcome {
         id: args.repair_id.clone(),
         provider: PROVIDER.to_owned(),
         ok: false,
-        message: "Run `storage.share.repair-permissions --peer <serving-host> --path \
-                  <server-path>` to detect the mode sibling shares use, then re-run with \
-                  `--apply --mode <octal>` to apply the confirmed mode. The finding's \
-                  detail carries the exact commands. (Execution is that admin tool, not \
-                  diagnostics.repair, because the fix runs on the serving host over the \
-                  mesh.)"
+        message: "On the serving system run `orca shares patch --id <share-id> --repair <uuid>`; \
+                  it applies the mode and owner sibling shares carry. The finding's detail \
+                  carries the exact command."
             .to_owned(),
     }
 }
@@ -201,6 +193,7 @@ mod tests {
     #[test]
     fn build_finding_is_warn_with_privileged_suggest_only_repair() {
         let f = build_finding(
+            "share-1",
             "/mnt/data/photos",
             Some("//10.0.0.10/data"),
             "10.0.0.10",
@@ -226,6 +219,6 @@ mod tests {
         });
         assert!(!out.ok, "the provider itself performs no privileged action");
         assert_eq!(out.id, "write-denied:/mnt/data/photos");
-        assert!(out.message.contains("storage.share.repair-permissions"));
+        assert!(out.message.contains("orca shares patch"));
     }
 }

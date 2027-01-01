@@ -1,7 +1,7 @@
 use utils::id::Id;
 
-#[derive::orca_struct(serialize_only, no_schema, eq, hash, verbatim)]
-#[serde(transparent)]
+#[orca::object(serialize_only, no_schema, eq, hash, verbatim)]
+#[orca(transparent)]
 pub struct SystemId(Id);
 
 impl SystemId {
@@ -266,7 +266,7 @@ impl schemars::JsonSchema for SystemId {
 
     fn json_schema(_g: &mut schemars::SchemaGenerator) -> schemars::Schema {
         let mut schema = utils::id::uuid_schema();
-        schema.insert("x-orca-ref".into(), "system".into());
+        schema.insert(utils::extension::REF_EXTENSION.into(), "system".into());
         schema
     }
 }
@@ -502,7 +502,7 @@ mod tests {
         );
     }
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
     struct Args {
         id: Option<SystemId>,
     }

@@ -1,184 +1,121 @@
 #[cfg(test)]
 mod openapi_emit_tests {
-    use std::path::{Path, PathBuf};
-    use std::process::Output;
+    use std::collections::BTreeSet;
 
-    use serde_json::json;
     use utils::json::OpenApiDoc;
 
-    fn orca_bin() -> std::ffi::OsString {
-        contract::bin_exe!(nextest_bin_exe_orca, "orca").expect("test environment")
-    }
+    const COMMITTED: &str = include_str!("../../../../openapi.json");
+    const ENDPOINT_TABLE: &str = include_str!("../../../../docs/dev/api-cutover-gaps/README.md");
+    const REGENERATE: &str = "orca openapi emit > openapi.json";
+    const METHODS: &[&str] = &["get", "post", "put", "patch", "delete"];
+    const NON_RESOURCE_ROUTES: &[&str] = &[
+        "/api/health",
+        "/api/hooks/config-source",
+        "/api/mcp",
+        "/api/mcp/catalog",
+        "/docs",
+        "/docs.json",
+        "/docs/auth.js",
+    ];
 
-    fn emit(home: &Path, manifests: &[&Path]) -> Output {
-        let mut cmd = utils::command::new(orca_bin());
-        cmd.env("HOME", home)
-            .env("CARGO_TARGET_TMPDIR", env!("CARGO_TARGET_TMPDIR"))
-            .args(["openapi", "emit"]);
-        for m in manifests {
-            cmd.arg("--plugin-manifest").arg(m);
-        }
-        cmd.output().expect("run orca openapi emit")
-    }
-
-    fn spec_of(out: &Output) -> OpenApiDoc {
+    fn emitted() -> String {
+        let home = tempfile::tempdir().expect("sandbox home");
+        let out = utils::command::new(
+            contract::bin_exe!(nextest_bin_exe_orca, "orca").expect("test environment"),
+        )
+        .args(["openapi", "emit"])
+        .env("HOME", home.path())
+        .env("ORCA_HOME", home.path().join(".orca"))
+        .env_remove("ORCA_DB_PATH")
+        .output()
+        .expect("run orca openapi emit");
         assert!(
             out.status.success(),
             "emit failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        serde_json::from_slice(&out.stdout).expect("emit prints JSON")
+        String::from_utf8(out.stdout).expect("utf8 spec")
     }
 
-    fn stderr_of(out: &Output) -> String {
-        assert!(!out.status.success(), "emit unexpectedly succeeded");
-        String::from_utf8_lossy(&out.stderr).into_owned()
-    }
-
-    fn tool(name: &str) -> OpenApiDoc {
-        json!({
-            "id": format!("{name}-id"),
-            "name": name,
-            "description": "A plugin tool",
-            "input_schema": {
-                "type": "object",
-                "properties": { "kind": { "$ref": "#/$defs/Kind" } },
-                "$defs": { "Kind": { "type": "string" } }
-            },
-            "output_schema": { "type": "object" },
-            "role": "read",
-            "risk": "low",
-            "flags": [],
-            "reaches": [],
-            "tool_calls": []
-        })
-    }
-
-    fn write(dir: &Path, file: &str, body: &str) -> PathBuf {
-        let path = dir.join(file);
-        std::fs::write(&path, body).expect("write manifest");
-        path
-    }
-
-    fn manifest(dir: &Path, file: &str, tools: &[OpenApiDoc]) -> PathBuf {
-        write(dir, file, &OpenApiDoc::Array(tools.to_vec()).to_string())
-    }
-
-    #[test]
-    fn a_manifest_publishes_its_tools_with_namespaced_schemas() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = manifest(dir.path(), "gizmo.json", &[tool("emitgizmo.widget.get")]);
-        let spec = spec_of(&emit(dir.path(), &[&path]));
-        let op = &spec["paths"]["/api/v1/emitgizmo.widget.get"]["post"];
-        assert_eq!(
-            op["requestBody"]["content"]["application/json"]["schema"]["properties"]["kind"]["$ref"],
-            "#/components/schemas/emitgizmo.Kind"
-        );
-        assert!(spec["components"]["schemas"]["emitgizmo.Kind"].is_object());
-    }
-
-    #[test]
-    fn the_flag_repeats_and_merges_every_manifest() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let a = manifest(dir.path(), "a.json", &[tool("emita.thing.get")]);
-        let b = manifest(dir.path(), "b.json", &[tool("emitb.thing.get")]);
-        let spec = spec_of(&emit(dir.path(), &[&a, &b]));
-        assert!(spec["paths"]["/api/v1/emita.thing.get"].is_object());
-        assert!(spec["paths"]["/api/v1/emitb.thing.get"].is_object());
-    }
-
-    #[test]
-    fn without_the_flag_the_spec_carries_no_plugin_tools_and_is_stable() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let first = emit(dir.path(), &[]);
-        let spec = spec_of(&first);
-        assert!(spec["paths"]["/api/v1/emitgizmo.widget.get"].is_null());
-        assert_eq!(first.stdout, emit(dir.path(), &[]).stdout);
+    fn committed() -> OpenApiDoc {
+        serde_json::from_str(COMMITTED).expect("openapi.json parses")
     }
 
     #[test]
     fn the_committed_root_spec_matches_emit() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let emitted = String::from_utf8(emit(dir.path(), &[]).stdout).expect("utf8 spec");
-        std::fs::write(std::env::temp_dir().join("openapi-emitted.json"), &emitted)
-            .expect("write emitted spec");
         assert!(
-            emitted == include_str!("../../../../openapi.json"),
-            "openapi.json is stale: run `orca openapi emit > openapi.json` and commit the result"
+            emitted() == COMMITTED,
+            "openapi.json is stale: run `{REGENERATE}` and commit the result"
         );
     }
 
     #[test]
-    fn a_missing_manifest_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let err = stderr_of(&emit(dir.path(), &[&dir.path().join("absent.json")]));
-        assert!(err.contains("read"), "{err}");
+    fn the_committed_spec_carries_the_api_version() {
+        assert_eq!(committed()["info"]["version"], contract::API_VERSION);
     }
 
     #[test]
-    fn an_unparseable_manifest_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = write(dir.path(), "bad.json", "{ not json");
-        let err = stderr_of(&emit(dir.path(), &[&path]));
-        assert!(err.contains("parse plugin manifest"), "{err}");
+    fn the_committed_spec_holds_only_resources_and_allowlisted_routes() {
+        println!("non-resource allowlist: {NON_RESOURCE_ROUTES:#?}");
+        let spec = committed();
+        let outside: BTreeSet<&str> = spec["paths"]
+            .as_object()
+            .expect("paths")
+            .keys()
+            .map(String::as_str)
+            .filter(|path| !path.starts_with("/v1/"))
+            .collect();
+        let allowed: BTreeSet<&str> = NON_RESOURCE_ROUTES.iter().copied().collect();
+        assert_eq!(
+            outside, allowed,
+            "every non-/v1 path must be in NON_RESOURCE_ROUTES; run `{REGENERATE}` after removing one"
+        );
+    }
+
+    fn table_rows() -> Vec<(String, &'static str)> {
+        ENDPOINT_TABLE
+            .lines()
+            .filter_map(|line| {
+                let mut cells = line.split('|').map(str::trim).skip(1);
+                let endpoint = cells.next()?.strip_prefix('`')?.strip_suffix('`')?;
+                let status = cells.next()?;
+                let (method, path) = endpoint.split_once(' ')?;
+                let path = path.split_once('?').map_or(path, |(bare, _)| bare);
+                Some((format!("{} {path}", method.to_lowercase()), status))
+            })
+            .collect()
+    }
+
+    fn spec_endpoints() -> BTreeSet<String> {
+        let spec = committed();
+        spec["paths"]
+            .as_object()
+            .expect("paths")
+            .iter()
+            .filter(|(path, _)| path.starts_with("/v1/"))
+            .flat_map(|(path, item)| {
+                METHODS
+                    .iter()
+                    .filter(|method| item.get(**method).is_some())
+                    .map(move |method| format!("{method} {path}"))
+            })
+            .collect()
     }
 
     #[test]
-    fn a_tool_missing_a_required_field_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut def = tool("emitgizmo.widget.get");
-        if let Some(o) = def.as_object_mut() {
-            o.remove("output_schema");
-        }
-        let path = manifest(dir.path(), "partial.json", &[def]);
-        let err = stderr_of(&emit(dir.path(), &[&path]));
-        assert!(err.contains("output_schema"), "{err}");
-    }
-
-    #[test]
-    fn a_manifest_without_tools_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = manifest(dir.path(), "empty.json", &[]);
-        let err = stderr_of(&emit(dir.path(), &[&path]));
-        assert!(err.contains("declares no tools"), "{err}");
-    }
-
-    #[test]
-    fn invalid_tool_names_fail() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        for name in ["emit/gizmo", "emit.{id}", "emit gizmo", "emit..gizmo", ""] {
-            let path = manifest(dir.path(), "names.json", &[tool(name)]);
-            let err = stderr_of(&emit(dir.path(), &[&path]));
-            assert!(err.contains("invalid tool name"), "{name:?}: {err}");
-        }
-    }
-
-    #[test]
-    fn a_non_object_schema_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut def = tool("emitgizmo.widget.get");
-        def["input_schema"] = json!(true);
-        let path = manifest(dir.path(), "bool.json", &[def]);
-        let err = stderr_of(&emit(dir.path(), &[&path]));
-        assert!(err.contains("input_schema must be a JSON object"), "{err}");
-    }
-
-    #[test]
-    fn a_tool_name_claimed_twice_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let a = manifest(dir.path(), "a.json", &[tool("emitdup.thing.get")]);
-        let b = manifest(dir.path(), "b.json", &[tool("emitdup.thing.get")]);
-        let err = stderr_of(&emit(dir.path(), &[&a, &b]));
-        assert!(err.contains("path /api/v1/emitdup.thing.get"), "{err}");
-    }
-
-    #[test]
-    fn a_schema_name_claimed_by_two_bodies_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut other = tool("emitclash.b.get");
-        other["input_schema"]["$defs"]["Kind"] = json!({ "type": "integer" });
-        let path = manifest(dir.path(), "clash.json", &[tool("emitclash.a.get"), other]);
-        let err = stderr_of(&emit(dir.path(), &[&path]));
-        assert!(err.contains("schema emitclash.Kind"), "{err}");
+    fn the_endpoint_table_matches_the_committed_spec() {
+        let rows = table_rows();
+        let spec = spec_endpoints();
+        let built_but_absent: Vec<&String> = rows
+            .iter()
+            .filter(|(endpoint, status)| *status == "built" && !spec.contains(endpoint))
+            .map(|(endpoint, _)| endpoint)
+            .collect();
+        let listed: BTreeSet<&String> = rows.iter().map(|(endpoint, _)| endpoint).collect();
+        let unlisted: Vec<&String> = spec.iter().filter(|e| !listed.contains(e)).collect();
+        assert!(
+            built_but_absent.is_empty() && unlisted.is_empty(),
+            "docs/dev/api-cutover-gaps/README.md drifted from openapi.json\nbuilt but absent: {built_but_absent:?}\nmissing rows: {unlisted:?}"
+        );
     }
 }

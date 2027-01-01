@@ -4,8 +4,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
-use wire::framing::{read_frame, write_frame};
 use wire::jsonrpc::{ErrorObject, Message, Notification, Request, RpcResponse};
+use wire::mesh_frame::{Codec, read_message, write_message};
 
 use super::subscribe::{HostStatusEvent, subscribe_host_status};
 use super::subscribe_demand;
@@ -30,17 +30,17 @@ pub fn is_heartbeat_method(m: &str) -> bool {
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 pub struct SubscribeParams {
     pub topic: String,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 pub struct SubscribeOk {
     pub topic: String,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 pub struct EventFrame {
     pub peer_id: String,
     pub snapshot_at_unix: i64,
@@ -63,22 +63,22 @@ pub fn parse_host_status_topic(topic: &str) -> Result<&str> {
     Ok(peer_id)
 }
 
-pub async fn serve_session<S>(mut stream: S, own_peer_id: &str) -> Result<()>
+pub async fn serve_session<S>(mut stream: S, codec: Codec, own_peer_id: &str) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let raw = read_frame(&mut stream)
+    let msg = read_message(&mut stream, codec)
         .await
         .context("read subscribe request")?;
-    let msg: Message = serde_json::from_slice(&raw).context("parse subscribe request")?;
     let Message::Request(request) = msg else {
         anyhow::bail!("first frame must be a Request");
     };
-    serve_session_with_request(stream, request, own_peer_id).await
+    serve_session_with_request(stream, codec, request, own_peer_id).await
 }
 
 pub async fn serve_session_with_request<S>(
     mut stream: S,
+    codec: Codec,
     request: Request,
     own_peer_id: &str,
 ) -> Result<()>
@@ -94,8 +94,7 @@ where
                 id,
                 ErrorObject::invalid_params(&peer_facing_message(METHOD, &e)),
             );
-            let bytes = serde_json::to_vec(&resp).context("serialize error response")?;
-            drop(write_frame(&mut stream, &bytes).await);
+            drop(write_message(&mut stream, codec, &Message::Response(resp)).await);
             return Err(e);
         }
     };
@@ -105,8 +104,7 @@ where
     };
     let ok_value = serde_json::to_value(&ok).context("serialize SubscribeOk value")?;
     let resp = RpcResponse::ok(id, ok_value);
-    let bytes = serde_json::to_vec(&resp).context("serialize SubscribeOk frame")?;
-    write_frame(&mut stream, &bytes)
+    write_message(&mut stream, codec, &Message::Response(resp))
         .await
         .context("write SubscribeOk")?;
 
@@ -127,8 +125,9 @@ where
                     let params_value =
                         serde_json::to_value(&frame).context("serialize EventFrame")?;
                     let notif = Notification::new(EVENT_METHOD_WIRE, Some(params_value));
-                    let nbytes = serde_json::to_vec(&notif).context("serialize event notif")?;
-                    if write_frame(&mut write_half, &nbytes).await.is_err() {
+                    let sent =
+                        write_message(&mut write_half, codec, &Message::Notification(notif)).await;
+                    if sent.is_err() {
                         return Ok(());
                     }
                 }
@@ -137,9 +136,9 @@ where
                 }
                 Err(RecvError::Closed) => return Ok(()),
             },
-            frame = read_frame(&mut read_half) => match frame {
-                Ok(bytes) => {
-                    if is_heartbeat_frame(&bytes) {
+            frame = read_message(&mut read_half, codec) => match frame {
+                Ok(message) => {
+                    if is_heartbeat(&message) {
                         subscribe_demand::touch();
                     }
                 }
@@ -149,17 +148,24 @@ where
     }
 }
 
+fn is_closed(e: &anyhow::Error) -> bool {
+    e.chain()
+        .any(|cause| cause.downcast_ref::<std::io::Error>().is_some())
+}
+
 #[must_use]
-pub fn is_heartbeat_frame(bytes: &[u8]) -> bool {
-    matches!(
-        serde_json::from_slice::<Message>(bytes),
-        Ok(Message::Notification(n)) if is_heartbeat_method(&n.method)
-    )
+pub fn is_heartbeat(message: &Message) -> bool {
+    matches!(message, Message::Notification(n) if is_heartbeat_method(&n.method))
+}
+
+#[must_use]
+pub fn is_heartbeat_frame(codec: Codec, bytes: &[u8]) -> bool {
+    wire::mesh_frame::decode(codec, bytes).is_ok_and(|m| is_heartbeat(&m))
 }
 
 fn validate_subscribe(request: &Request, own_peer_id: &str) -> Result<String> {
     check_subscribe(request, own_peer_id)
-        .map_err(|e| anyhow::Error::new(PeerRefusal(format!("{e:#}"))))
+        .map_err(|e| anyhow::Error::new(PeerRefusal::from(format!("{e:#}"))))
 }
 
 fn check_subscribe(request: &Request, own_peer_id: &str) -> Result<String> {
@@ -182,6 +188,7 @@ fn check_subscribe(request: &Request, own_peer_id: &str) -> Result<String> {
 
 pub async fn run_client<S>(
     mut stream: S,
+    codec: Codec,
     topic_peer_id: &str,
     tx: mpsc::Sender<HostStatusEvent>,
 ) -> Result<()>
@@ -193,15 +200,13 @@ where
     };
     let params_value = serde_json::to_value(&params).context("serialize SubscribeParams")?;
     let req = Request::new(1, METHOD, Some(params_value));
-    let bytes = serde_json::to_vec(&req).context("serialize subscribe request")?;
-    write_frame(&mut stream, &bytes)
+    write_message(&mut stream, codec, &Message::Request(req))
         .await
         .context("write subscribe request")?;
 
-    let raw = read_frame(&mut stream)
+    let msg = read_message(&mut stream, codec)
         .await
         .context("read subscribe ack")?;
-    let msg: Message = serde_json::from_slice(&raw).context("parse subscribe ack")?;
     let Message::Response(response) = msg else {
         anyhow::bail!("expected Response ack, got another frame type");
     };
@@ -210,38 +215,40 @@ where
     }
 
     let (mut read_half, write_half) = tokio::io::split(stream);
-    let heartbeat_task = tokio::spawn(send_heartbeats(write_half, HEARTBEAT_INTERVAL));
+    let heartbeat_task = tokio::spawn(send_heartbeats(write_half, codec, HEARTBEAT_INTERVAL));
 
-    let result = run_event_loop(&mut read_half, tx).await;
+    let result = run_event_loop(&mut read_half, codec, tx).await;
     heartbeat_task.abort();
     result
 }
 
-async fn send_heartbeats<W>(mut write_half: W, interval: Duration)
+async fn send_heartbeats<W>(mut write_half: W, codec: Codec, interval: Duration)
 where
     W: AsyncWrite + Unpin,
 {
-    let notif = Notification::new(HEARTBEAT_METHOD_WIRE, None);
-    let Ok(bytes) = serde_json::to_vec(&notif) else {
-        return;
-    };
+    let beat = Message::Notification(Notification::new(HEARTBEAT_METHOD_WIRE, None));
     loop {
         tokio::time::sleep(interval).await;
-        if write_frame(&mut write_half, &bytes).await.is_err() {
+        if write_message(&mut write_half, codec, &beat).await.is_err() {
             return;
         }
     }
 }
 
-async fn run_event_loop<R>(read_half: &mut R, tx: mpsc::Sender<HostStatusEvent>) -> Result<()>
+async fn run_event_loop<R>(
+    read_half: &mut R,
+    codec: Codec,
+    tx: mpsc::Sender<HostStatusEvent>,
+) -> Result<()>
 where
     R: AsyncRead + Unpin,
 {
     loop {
-        let Ok(raw) = read_frame(read_half).await else {
-            return Ok(());
+        let msg = match read_message(read_half, codec).await {
+            Ok(msg) => msg,
+            Err(e) if is_closed(&e) => return Ok(()),
+            Err(e) => return Err(e.context("parse event frame")),
         };
-        let msg: Message = serde_json::from_slice(&raw).context("parse event frame")?;
         let Message::Notification(notif) = msg else {
             continue;
         };
@@ -267,6 +274,7 @@ mod tests {
     use crate::subscribe::publish_host_status;
     use serde::Serialize;
     use std::time::Duration;
+    use wire::framing::{read_frame, write_frame};
 
     fn req<P: Serialize>(method: &str, params: Option<P>) -> Request {
         Request::new(1, method, params.map(|p| serde_json::to_value(p).unwrap()))
@@ -356,24 +364,24 @@ mod tests {
     #[test]
     fn is_heartbeat_frame_recognizes_heartbeat_notification() {
         let bytes = serde_json::to_vec(&Notification::new(HEARTBEAT_METHOD, None)).unwrap();
-        assert!(is_heartbeat_frame(&bytes));
+        assert!(is_heartbeat_frame(Codec::Json, &bytes));
     }
 
     #[test]
     fn is_heartbeat_frame_rejects_other_notifications() {
         let bytes = serde_json::to_vec(&Notification::new("mesh/something.else", None)).unwrap();
-        assert!(!is_heartbeat_frame(&bytes));
+        assert!(!is_heartbeat_frame(Codec::Json, &bytes));
     }
 
     #[test]
     fn is_heartbeat_frame_rejects_non_notifications() {
         let bytes = serde_json::to_vec(&Request::new(1, HEARTBEAT_METHOD, None)).unwrap();
-        assert!(!is_heartbeat_frame(&bytes));
+        assert!(!is_heartbeat_frame(Codec::Json, &bytes));
     }
 
     #[test]
     fn is_heartbeat_frame_rejects_garbage() {
-        assert!(!is_heartbeat_frame(b"not json at all"));
+        assert!(!is_heartbeat_frame(Codec::Json, b"not json at all"));
     }
 
     #[test]
@@ -383,19 +391,17 @@ mod tests {
         assert_eq!(p, "self");
     }
 
-    #[tokio::test]
-    async fn end_to_end_subscribe_streams_matching_events() {
-        let own = "e2e-happy";
+    async fn streams_matching_events(codec: Codec, own: &'static str) {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (tx, mut rx) = mpsc::channel::<HostStatusEvent>(8);
 
         let own_for_server = own.to_owned();
         let server = tokio::spawn(async move {
-            drop(serve_session(server_io, &own_for_server).await);
+            drop(serve_session(server_io, codec, &own_for_server).await);
         });
         let own_for_client = own.to_owned();
         let client = tokio::spawn(async move {
-            drop(run_client(client_io, &own_for_client, tx).await);
+            drop(run_client(client_io, codec, &own_for_client, tx).await);
         });
 
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -425,6 +431,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn end_to_end_subscribe_streams_matching_events() {
+        streams_matching_events(Codec::Json, "e2e-happy").await;
+    }
+
+    #[tokio::test]
+    async fn end_to_end_subscribe_streams_over_the_binary_codec() {
+        streams_matching_events(Codec::Binary, "e2e-binary").await;
+    }
+
+    #[tokio::test]
     async fn server_observes_client_heartbeats() {
         let own = "e2e-heartbeat";
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
@@ -432,7 +448,7 @@ mod tests {
 
         let own_for_server = own.to_owned();
         let server = tokio::spawn(async move {
-            drop(serve_session(server_io, &own_for_server).await);
+            drop(serve_session(server_io, Codec::Json, &own_for_server).await);
         });
         let driver = tokio::spawn(async move {
             let mut s = client_io;
@@ -472,8 +488,10 @@ mod tests {
         let (tx, _rx) = mpsc::channel::<HostStatusEvent>(8);
 
         let server =
-            tokio::spawn(async move { serve_session(server_io, "server-owns-this").await });
-        let client_err = run_client(client_io, "something-else", tx)
+            tokio::spawn(
+                async move { serve_session(server_io, Codec::Json, "server-owns-this").await },
+            );
+        let client_err = run_client(client_io, Codec::Json, "something-else", tx)
             .await
             .expect_err("client should see rejection");
         assert!(
@@ -493,7 +511,9 @@ mod tests {
         let notif = Notification::new("mesh/ping", None);
         let bytes = serde_json::to_vec(&notif).unwrap();
         write_frame(&mut client_io, &bytes).await.unwrap();
-        let err = serve_session(server_io, "any").await.unwrap_err();
+        let err = serve_session(server_io, Codec::Json, "any")
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("first frame must be a Request"));
     }
 
@@ -510,7 +530,7 @@ mod tests {
                 .unwrap();
         });
 
-        let err = run_client(client_io, "bad-payload", tx)
+        let err = run_client(client_io, Codec::Json, "bad-payload", tx)
             .await
             .expect_err("expected EventFrame parse error");
         assert!(err.to_string().contains("EventFrame"), "got: {err}");
@@ -530,7 +550,7 @@ mod tests {
                 .unwrap();
         });
 
-        let err = run_client(client_io, "no-params", tx)
+        let err = run_client(client_io, Codec::Json, "no-params", tx)
             .await
             .expect_err("expected EventFrame parse error from Null");
         assert!(err.to_string().contains("EventFrame"), "got: {err}");
@@ -547,7 +567,7 @@ mod tests {
             write_frame(&mut server_io, b"not json").await.unwrap();
         });
 
-        let err = run_client(client_io, "garbage", tx)
+        let err = run_client(client_io, Codec::Json, "garbage", tx)
             .await
             .expect_err("expected parse error");
         assert!(err.to_string().contains("parse event frame"), "got: {err}");
@@ -566,7 +586,9 @@ mod tests {
             write_frame(&mut server_io, &bytes).await.unwrap();
         });
 
-        let err = run_client(client_io, "x", tx).await.unwrap_err();
+        let err = run_client(client_io, Codec::Json, "x", tx)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("expected Response ack"));
         drop(server.await);
     }
@@ -600,7 +622,7 @@ mod tests {
         });
 
         let client = tokio::spawn(async move {
-            drop(run_client(client_io, "skip-test", tx).await);
+            drop(run_client(client_io, Codec::Json, "skip-test", tx).await);
         });
 
         let got = tokio::time::timeout(Duration::from_secs(2), rx.recv())
@@ -639,6 +661,6 @@ mod tests {
     fn a_peer_sending_canonical_names_is_understood_today() {
         let hb = Notification::new(HEARTBEAT_METHOD, None);
         let bytes = serde_json::to_vec(&hb).unwrap();
-        assert!(is_heartbeat_frame(&bytes));
+        assert!(is_heartbeat_frame(Codec::Json, &bytes));
     }
 }

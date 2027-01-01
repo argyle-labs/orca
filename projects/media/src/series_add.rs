@@ -2,25 +2,22 @@ use crate::reconcile::{GapAction, Requested, SkipReason, compute_gaps, request_g
 use crate::seam::{QualityPolicy, Requester};
 use crate::search_driver::Budget;
 use crate::{MediaError, MediaIdentity};
-use derive::orca_async;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use utils::time::{Deadline, Polled, Probe, poll_until};
 
-#[derive::orca_struct(no_schema, eq, default, verbatim)]
+#[orca_macros::object(no_schema, eq, default, verbatim)]
 pub struct SeriesView {
-    #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
     pub expected: Option<usize>,
-    #[serde(default)]
+    #[orca(default)]
     pub items: Vec<MediaIdentity>,
-    #[serde(default)]
+    #[orca(default)]
     pub owned: Vec<MediaIdentity>,
 }
 
-#[orca_async]
+#[orca_macros::seam]
 pub trait SeriesManager: Send + Sync {
     fn name(&self) -> &str;
     async fn listed(&self) -> Result<Vec<String>, MediaError>;
@@ -43,7 +40,7 @@ pub struct SeriesAddPlan {
     pub quality: QualityPolicy,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum Pending {
     MaxNew,
     DeadlineReached,
@@ -52,32 +49,22 @@ pub enum Pending {
     NothingListed,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct SeriesRow {
     pub id: String,
     pub already_listed: bool,
     pub added: bool,
-    #[serde(default)]
     pub series: Option<String>,
-    #[serde(default)]
     pub expected: Option<usize>,
-    #[serde(default)]
     pub loaded: Option<usize>,
-    #[serde(default)]
     pub settled: Option<bool>,
-    #[serde(default)]
     pub shortfall: Option<usize>,
-    #[serde(default)]
     pub wantable: Option<usize>,
-    #[serde(default)]
     pub selected: Option<usize>,
-    #[serde(default)]
     pub remaining: Option<usize>,
-    #[serde(default)]
+    #[orca(default)]
     pub actions: Vec<GapAction>,
-    #[serde(default)]
     pub error: Option<String>,
-    #[serde(default)]
     pub pending: Option<Pending>,
 }
 
@@ -113,7 +100,7 @@ impl SeriesRow {
     }
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct SeriesAddReport {
     pub manager: String,
     pub requester: String,
@@ -453,7 +440,7 @@ mod tests {
         }
     }
 
-    #[orca_async]
+    #[orca_macros::seam]
     impl SeriesManager for Mgr {
         fn name(&self) -> &'static str {
             "mylar3"
@@ -496,7 +483,7 @@ mod tests {
         }
     }
 
-    #[orca_async]
+    #[orca_macros::seam]
     impl Requester for Req {
         fn name(&self) -> &'static str {
             "mylar3"
@@ -651,7 +638,7 @@ mod tests {
             .views("2", vec![numbered("a", 2, Some(2))])
             .views("3", vec![numbered("b", 1, Some(1))]);
         let policy = SearchPolicy {
-            request_pace_ms: 30_000,
+            request_pace: crate::RequestPace::Patient,
             ..SearchPolicy::default()
         };
         let start = tokio::time::Instant::now();

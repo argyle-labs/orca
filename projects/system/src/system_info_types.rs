@@ -1,8 +1,8 @@
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     omit_empty,
     default,
-    description = "Cross-platform OS / hardware / process / network snapshot. Every field is optional so the same shape works on macOS, Linux, and (eventually) Windows — a collector failure leaves the field `None` rather than breaking the whole report."
+    description = "Cross-platform OS / hardware / process / network snapshot. Every field is optional so the same shape works on macOS, Linux, and (eventually) Windows — a collector failure leaves the field `None` rather than breaking the whole report.",
 )]
 pub struct SystemInfoReport {
     #[orca(optional)]
@@ -210,7 +210,7 @@ pub struct SystemInfoReport {
     pub claims: Vec<contract::TopologyClaim>,
 }
 
-#[derive::orca_struct(omit_empty, verbatim)]
+#[orca::object(omit_empty, verbatim)]
 pub struct NetIfaceDto {
     pub name: String,
     #[orca(optional)]
@@ -223,10 +223,10 @@ pub struct NetIfaceDto {
     pub loopback: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     default,
-    description = "One process in the host's top-N-by-CPU snapshot. Names are basenames (e.g. `plex-media-server`), not full argv. Memory is RSS in MiB."
+    description = "One process in the host's top-N-by-CPU snapshot. Names are basenames (e.g. `plex-media-server`), not full argv. Memory is RSS in MiB.",
 )]
 pub struct TopProcess {
     pub pid: u32,
@@ -239,11 +239,11 @@ pub struct TopProcess {
     pub mem_mb: u64,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     default,
     rename_all = "snake_case",
-    description = "One sample in the per-host rolling history ring. Written every refresh tick by the daemon, read back as `SystemInfoReport.history`."
+    description = "One sample in the per-host rolling history ring. Written every refresh tick by the daemon, read back as `SystemInfoReport.history`.",
 )]
 pub struct SystemHistoryPoint {
     #[orca(description = "Unix seconds at sample time.")]
@@ -255,7 +255,6 @@ pub struct SystemHistoryPoint {
     #[orca(optional)]
     pub mem_total_mb: Option<u64>,
     #[orca(
-        default,
         description = "RSS of this orca process at sample time, in MiB. Lets the history ring carry the daemon's own memory footprint alongside host memory so a leak in orca is distinguishable from host-wide pressure."
     )]
     pub process_rss_mb: Option<u64>,
@@ -277,11 +276,11 @@ pub struct SystemHistoryPoint {
     pub gpus: Vec<GpuPoint>,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     default,
     rename_all = "snake_case",
-    description = "One GPU's reading inside a `SystemHistoryPoint`. Matched to a live `GpuInfo` by `name` (driver-stable across ticks)."
+    description = "One GPU's reading inside a `SystemHistoryPoint`. Matched to a live `GpuInfo` by `name` (driver-stable across ticks).",
 )]
 pub struct GpuPoint {
     pub name: String,
@@ -295,8 +294,7 @@ pub struct GpuPoint {
     pub temperature_c: Option<f32>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(default, description = "One GPU detected on the host.")]
+#[orca::object(aliases = snake, default, description = "One GPU detected on the host.")]
 pub struct GpuInfo {
     #[orca(description = "Display name from driver (e.g. `NVIDIA GeForce RTX 4090`).")]
     pub name: String,
@@ -368,12 +366,12 @@ mod tests {
     }
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     omit_empty,
     default,
     verbatim,
-    description = "Lean topology facts surfaced on the roster's `system.detail` and carried through the mesh roster (`MeshPeerDto`/`MeshInstance`) so parent-inference, cluster grouping, and host-card rendering work without fetching the fat `SystemInfoReport`. Every field here is one the roster/topology consumers actually read — the heavy host facts (hardware, processes, interfaces, history, charts) live on `system.info.detail` and are never dialed on a read path. Projected from a collected `SystemInfoReport` via `From`."
+    description = "Lean topology facts surfaced on the roster's `system.detail` and carried through the mesh roster (`MeshPeerDto`/`MeshInstance`) so parent-inference, cluster grouping, and host-card rendering work without fetching the fat `SystemInfoReport`. Every field here is one the roster/topology consumers actually read. Projected from a collected `SystemInfoReport` via `From`.",
 )]
 pub struct TopologyFacts {
     #[orca(optional, description = "OS hostname (`System::host_name`).")]

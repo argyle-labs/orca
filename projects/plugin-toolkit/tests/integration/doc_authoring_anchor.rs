@@ -1,14 +1,14 @@
 use plugin_toolkit::prelude::*;
 
-#[derive::orca_struct(args, copy, verbatim)]
+#[orca::object(args, copy, verbatim)]
 pub struct ServerInfoArgs {}
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct ServerInfoOut {
     pub version: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     domain = "doc_anchor",
     verb = "server_info",
     id = "019a5c1e-7b3a-7c4d-8e2f-000000000102",
@@ -21,12 +21,12 @@ async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> Result<ServerInfo
     .await
 }
 
-#[orca_tool(
+#[orca::tool(
     domain = "doc_anchor",
     verb = "vm_list",
     reaches = ["doc_anchor.vms_get"],
     id = "019a5c1e-7b3a-7c4d-8e2f-000000000103",
-    description = "List VMs."
+    description = "List VMs.",
 )]
 async fn vm_list(_args: ServerInfoArgs, _ctx: &ToolCtx) -> Result<ServerInfoOut> {
     std::future::ready(Ok(ServerInfoOut {
@@ -50,7 +50,7 @@ fn reaches_rides_the_tool_manifest() {
     assert!(def("doc_anchor.server_info").reaches.is_empty());
 }
 
-#[endpoint_resource(plugin = "doc_anchor", table = "doc_anchor_endpoints")]
+#[orca::object(table(plugin = "doc_anchor", table = "doc_anchor_endpoints"))]
 struct DocAnchorEndpoint {
     base_url: String,
     token: String,
@@ -67,7 +67,7 @@ fn documented_symbols_exist() {
         plugin_toolkit::backend_def::unit_backend_def;
 
     assert_eq!(
-        contract::secrets_backend::SecretsBackendOp::RESOLVE,
+        contract::secrets_backend::SecretsBackendSeam::RESOLVE,
         "resolve"
     );
 

@@ -175,7 +175,7 @@ mod tests {
         assert_eq!(key["anyOf"][0]["type"], json!(["string", "null"]));
         assert_eq!(key["anyOf"][1]["required"], json!(["secretRef"]));
         assert_eq!(
-            key["anyOf"][1]["properties"]["secretRef"]["x-orca-ref"],
+            key["anyOf"][1]["properties"]["secretRef"][utils::extension::REF_EXTENSION],
             "secret"
         );
         assert_eq!(schema["properties"]["name"], json!({ "type": "string" }));

@@ -47,4 +47,4 @@ A difference between live state and the config repo becomes a finding with one o
 
 ## Adopting a config repo
 
-`orca config export` writes the live fleet into this layout as one PR for review. It pins every current address, so the first sync changes no address.
+A config export writes the live fleet into this layout as one PR for review. It pins every current address, so the first sync changes no address.

@@ -6,10 +6,8 @@
 use anyhow::{Context, Result, bail};
 
 pub const RENAMED_ARGS: &[(&str, &[&str])] = &[
-    ("auth.token.create", &["canMutate", "expiresInDays"]),
-    ("model.list", &["enabledOnly"]),
-    ("pki.create", &["pluginId"]),
-    ("plugin.data.detail", &["dataKey"]),
+    ("certs.create", &["pluginId"]),
+    ("plugins.data.list", &["dataKey"]),
     (
         "system.build",
         &[
@@ -20,7 +18,6 @@ pub const RENAMED_ARGS: &[(&str, &[&str])] = &[
             "plgUrl",
         ],
     ),
-    ("system.install", &["adminPubkey", "homeDir", "serviceUser"]),
 ];
 
 fn renamed_keys_present(tool: &str, args: &serde_json::Value) -> Vec<&'static str> {
@@ -114,34 +111,30 @@ mod tests {
 
     #[test]
     fn renamed_args_to_a_pre_cutover_peer_are_refused() {
-        let args = json!({ "name": "ci", "expiresInDays": 30 });
-        let why =
-            incompatibility("node-14", "auth.token.create", &args, Ok(false)).expect("refused");
-        assert!(
-            why.contains("node-14") && why.contains("expiresInDays"),
-            "{why}"
-        );
+        let args = json!({ "name": "ci", "pluginId": "p1" });
+        let why = incompatibility("node-14", "certs.create", &args, Ok(false)).expect("refused");
+        assert!(why.contains("node-14") && why.contains("pluginId"), "{why}");
         assert!(why.contains("Update that host first"), "{why}");
     }
 
     #[test]
     fn nested_renamed_keys_count() {
         let args = json!({ "outer": { "pluginId": "x" } });
-        assert!(incompatibility("p", "pki.create", &args, Ok(false)).is_some());
+        assert!(incompatibility("p", "certs.create", &args, Ok(false)).is_some());
     }
 
     #[test]
     fn a_failed_ping_fails_closed() {
-        let args = json!({ "expiresInDays": 30 });
-        let why = incompatibility("p", "auth.token.create", &args, Err("timed out".into()))
-            .expect("refused");
+        let args = json!({ "pluginId": "p1" });
+        let why =
+            incompatibility("p", "certs.create", &args, Err("timed out".into())).expect("refused");
         assert!(why.contains("timed out"), "{why}");
     }
 
     #[test]
     fn camel_wire_peers_pass() {
-        let args = json!({ "expiresInDays": 30 });
-        assert!(incompatibility("p", "auth.token.create", &args, Ok(true)).is_none());
+        let args = json!({ "pluginId": "p1" });
+        assert!(incompatibility("p", "certs.create", &args, Ok(true)).is_none());
     }
 
     #[test]
@@ -164,10 +157,6 @@ mod tests {
                 json!({ "headers": { "X-Token": "t" }, "labels": { "Team": "a" } }),
             ),
             ("config.set", json!({ "value": { "MaxSize": 3 } })),
-            (
-                "auth.token.create",
-                json!({ "name": "ci", "role": "admin" }),
-            ),
         ] {
             assert!(
                 incompatibility("p", tool, &args, Ok(false)).is_none(),
@@ -178,13 +167,13 @@ mod tests {
 
     #[test]
     fn null_renamed_keys_pass() {
-        let args = json!({ "name": "ci", "expiresInDays": null });
-        assert!(incompatibility("p", "auth.token.create", &args, Ok(false)).is_none());
+        let args = json!({ "name": "ci", "pluginId": null });
+        assert!(incompatibility("p", "certs.create", &args, Ok(false)).is_none());
     }
 
     #[test]
     fn the_snake_wire_tools_carry_no_renamed_keys() {
-        for tool in ["system.update", "plugin.serve_asset"] {
+        for tool in ["systems.update.create", "plugin.serve_asset"] {
             assert!(
                 !RENAMED_ARGS.iter().any(|(t, _)| *t == tool),
                 "{tool} stays snake_case on the wire and must never be gated"

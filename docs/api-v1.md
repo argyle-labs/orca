@@ -1,23 +1,16 @@
-# API v1 resources
+# API v1
 
 The v1 API is a small set of typed resources. Each resource is one Rust type
-declared with `tool_registry::orca_resource!`; that one declaration gives it a
+declared with `#[orca::object(resource = ...)]`; that one declaration gives it a
 REST route, an MCP tool and a CLI command with the same arguments and output.
 Installing a plugin never adds an operation: plugins implement the seams below
 and their data appears in these resources.
 
+The plan for the resource model is in [the resource model](dev/resource-model.md).
+
 ## Surfaces
 
-For a resource named `<r>` and a verb `<v>`:
-
-| Surface | Form |
-|---|---|
-| REST | `/v1/<r>` (list, create, bulk patch) and `/v1/<r>/{id}` (get, patch, delete); a singleton is `/v1/<r>` only |
-| MCP | `<r>_<v>`, e.g. `network_list`, `secrets_reveals_create` |
-| CLI | `orca <r> <v>`, e.g. `orca network list`, `orca rule patch --id iot-out` |
-
-HTTP methods: list and get are `GET`, create is `POST`, patch and bulk patch
-are `PATCH`, delete is `DELETE`. The spec is served at `/v1/openapi.json`.
+Each resource is served over REST, MCP and the CLI with the same arguments and output. The generated references list every path, tool and command: [REST](api/index.md), [MCP](mcp/index.md), [CLI](cli/index.md).
 
 Every write takes `dryRun` (`?dryRun=true` on REST). A dry run returns
 `{"plan": ExecutionPlan}` and changes nothing; a real write returns
@@ -25,23 +18,20 @@ Every write takes `dryRun` (`?dryRun=true` on REST). A dry run returns
 
 ### Lists
 
-A list takes `cursor`, `limit` (1 to 200, default 50), `q` (case-insensitive
-search over the resource's text fields), the resource's typed filter fields and
-`sort` (`key` plus `dir` `asc`/`desc`). Without `sort` a list uses the
+A list pages with a cursor, searches with `q` and filters and sorts on the resource's typed fields. Without a sort a list uses the
 resource's default order, which is by id unless the resource declares a default
 key, and ties under any key break by id. Ids are UUIDv7, so id order is creation
-order. It returns a `Page`:
+order.
 
-| Field | Meaning |
-|---|---|
-| `items` | the rows of this page |
-| `nextCursor` | pass back for the next page; absent on the last page |
-| `total` | rows across all pages, when cheap to count |
-| `findings` | findings about the collection as a whole; absent when empty |
+The cursor is opaque. It holds the sort key, the direction and the last row's
+sort value and id, and the next page starts strictly after that row, so rows
+inserted or deleted between pages never cause duplicates or skips. Send it with
+the same `sort` it came from; a cursor from another key or direction, or one
+that does not parse, fails with `invalid_field` on `cursor`.
 
 ### Bulk PATCH
 
-`PATCH /v1/<r>` (`<r>_bulk_patch`, `orca <r> bulk-patch`) runs in two steps:
+A bulk patch runs in two steps:
 
 1. Send a `filter` (or `filter.all=true`) and `changes`. orca selects the
    matching ids, freezes them with the changes and returns a plan with a
@@ -61,62 +51,57 @@ and `findings`. A finding has an `id`, a `cause` and `remediation` (the steps
 or actions that resolve it). A finding about one item sits on that item; a
 finding about the whole collection sits on the page's `findings`.
 
+An item's health also carries every open alert an [audit](#audits) raised about
+it, read from the local alert table: shares from `storage-replication` (by the
+share's `replication`), titles from `media-series` (by series name) and
+`media-parity` (by external id), and workloads from `container-publish` and
+`backup-safety` (by workload name) and `disk-logs` (by member name). An open
+alert turns an `ok` item `degraded`; the alert clears on the audit pass after
+its cause is fixed.
+
 ### Watch
 
-`Change<T>` (`cursor`, `op`: `upsert`/`delete`/`leave`/`resync`, `value`) is the
-message type of a `watch=true` stream. No v1 resource serves a watch stream
-yet; clients re-read the list.
+A resource that declares the `watch` verb streams changes: `GET <list
+path>?watch=true` upgrades to a WebSocket, and the CLI's `orca <resource> watch`
+prints each frame. Each frame is a `Change<T>` (`cursor`, `op`:
+`upsert`/`delete`/`leave`/`resync`, `value`); on `resync` the client re-reads the
+list. `systems`, `meshes`, `workloads`, `routes`, `shares`, `titles` and
+`plugins` serve watch.
 
 ### Roles
 
 A resource's reads need `any` and its writes need `admin` unless the resource
 says otherwise below.
 
+A refusal's message is generic and carries a `ref` to its audit record. Admins
+and super-admins also get the reason in the error's `detail`.
+
 ## Settings
 
-Singleton `settings`: `GET`/`PATCH /v1/settings`, `settings_get` /
-`settings_patch`, `orca settings get|patch`.
-
-| Field | Meaning |
-|---|---|
-| `timezone` | IANA timezone; `null` is each system's local time |
-| `channel` | the release channel |
-| `releaseSources` | where releases come from, in the order tried; a patch replaces the list |
-| `autoUpdate` | apply updates in each system's maintenance window |
-| `configRepo` | the config repo orca reconciles to; see [`config-repo.md`](config-repo.md) |
-| `secretSources` | the secrets sources on this system; omitted below `admin` |
-| `allowedRefs` | per secrets source, the ref prefixes it may read; omitted below `admin` |
+Fields, verbs and filters: [`settings`](api/settings.md).
 
 Setting `configRepo` or `allowedRefs` needs `super-admin` and a caller on the
 system itself. A workload can override `timezone`, `channel` and `autoUpdate`.
 
 ## Workload
 
-Collection `workloads`, read-only: `GET /v1/workloads`, `GET
-/v1/workloads/{id}`, `workloads_list` / `workloads_get`, `orca workloads
-list|get`.
+Fields, verbs and filters: [`workloads`](api/workloads.md).
 
 Everything orca runs or uses is a workload in one tree linked by `parent`:
-machines, guests, containers, cloud and external services. Fields: `id`,
-`name`, `parent`, `kind`, `member` (it is an orca system), `plugin`, `state`,
-`versioned`, `health`, the overrides `channel`/`timezone`/`autoUpdate` with
-their resolved `effective*` values, `areaId`, `routes`, `mounts`, `disks`,
-`hardware`, `passthrough` and `updatedAt`. Filters: `parent`, `kind`,
-`member`, `plugin`, `state`, `health`, `areaId`.
+machines, guests, containers, cloud and external services.
+
+The `logs` sub-resource pages a member's logs newest first: the orca daemon log, then
+the system journal.
+Another member's logs are read on that member. Reading logs needs `admin`.
+
+### Sub-resource lists
+
+`sublist(<sub> = T)` in the resource's `#[orca::object]`, with a
+`contract::resource::SubList` impl for `T`, gives it a paged sub-resource list.
 
 ## Route
 
-Collection `route`, keyed by the workload id: `/v1/route`, `route_<verb>`,
-`orca route <verb>`; list, get, create, patch, bulk patch, delete.
-
-| Field | Meaning |
-|---|---|
-| `id`, `target` | the UUID of the workload this route publishes |
-| `fqdn` | the internal DNS name |
-| `lan` | the LAN host or IP the names resolve to and the proxy forwards to |
-| `tailnet` | the name on the tailnet |
-| `public` | the public DNS name; set means it is reachable from the internet |
-| `proxy` | `scheme` and `port` of the LAN upstream |
+Fields, verbs and filters: [`routes`](api/routes.md).
 
 A route's id is its workload's id, so id order is the order the workloads were
 created, not the order the routes were.
@@ -125,45 +110,26 @@ A write stores the names on the workload, then withdraws the names that went
 away and registers the new ones through every route realizer that handles that
 kind. Moving `lan` re-registers every name and re-resolves every rule that
 names the workload. A realizer that fails leaves a finding on the returned
-route. Filters: `target`, `fqdn` (suffix match), `public`, `health`.
+route.
 
 ## Network
 
-Collection `network`: `/v1/network`, `network_<verb>`, `orca network <verb>`;
-list, get, create, patch, bulk patch, delete.
+Fields, verbs and filters: [`networks`](api/networks.md).
 
-| Field | Meaning |
-|---|---|
-| `id` | the network's UUID, assigned on create or when orca first sees a provider's network |
-| `name` | the network's unique name; providers hold it by this name, and patching it renames the network |
-| `vlan` | 802.1Q tag 1 to 4094; patching `0` removes it |
-| `subnet` | CIDR; an empty value removes it |
-| `wifi.ssid` | the SSID, trimmed, 1 to 32 bytes; an empty SSID removes the Wi-Fi |
-
-Filters: `name`, `vlan`, `ssid`, `health`. Changing a network's `subnet` or
+Changing a network's `subnet` or
 `name` re-resolves and re-pushes every rule that uses it. Deleting a network
 that a rule still uses is refused with a field error on `id` that names those
 rules.
 
 ## Rule
 
-Collection `rule`: `/v1/rule`, `rule_<verb>`, `orca rule <verb>`; list, get,
-create, patch, bulk patch, delete.
-
-| Field | Meaning |
-|---|---|
-| `id` | the rule's UUID |
-| `name` | the rule's unique name |
-| `kind` | `allow`, `deny`, `nat-in` or `nat-out` |
-| `from`, `to` | a peer: `{"kind":"workload"|"network","name":...}` or `{"kind":"internet"}`; core records the target's `id` |
-| `ports` | destination ports; empty means every port |
+Fields, verbs and filters: [`rules`](api/rules.md).
 
 Rules name their peers by name or `id`; on write core records the target's
 `id`, so a peer follows its network or workload across renames. Core resolves
 each peer to addresses on every write: a workload to its LAN address, a
 network to its subnet, the internet to any address. A peer that does not
-resolve is refused with a field error on `from` or `to`. Filters: `name`,
-`kind`, `peer` (either side), `health`.
+resolve is refused with a field error on `from` or `to`.
 
 ### How networks and rules are served
 
@@ -191,31 +157,209 @@ Findings never name a provider.
 
 ## Secret
 
-Collection `secrets`: `/v1/secrets`, `secrets_<verb>`, `orca secrets <verb>`;
-list, get, create, patch, bulk patch, delete. Reads need `admin`, writes need
+Fields, verbs and filters: [`secrets`](api/secrets.md). Reads need `admin`, writes need
 `super-admin`.
 
-| Field | Meaning |
-|---|---|
-| `id` | the secret's UUID |
-| `name` | the secret's unique name; plugins and `orca secrets run` resolve it by this name |
-| `source` | `inline` (orca's encrypted store) or a registered secrets backend |
-| `path` | the value's path in its source; empty for `inline` |
-| `description` | free text |
-| `updatedAt` | when it last changed |
-| `grants` | who may read the value besides the plugin whose namespace holds it |
-
 `value` is write-only: it is accepted by create and by a patch of one secret
-and never returned. Filters: `name`, `source`. Find a secret's `id` by name with
-`orca secrets list --name <name>`.
+and never returned.
 
 ### Reveals
 
-`POST /v1/secrets/{id}/reveals` (`secrets_reveals_create`, `orca secrets
-reveals create --id <id> --reason <why>`) returns the value. It needs
+A reveal returns the value. It needs
 `super-admin`, a role that may reveal, and a non-empty `reason`. Every real
 reveal, allowed or refused, is audited with the actor, the reason and the
 outcome. A dry run returns a plan that carries no inputs.
+
+## Model
+
+Fields, verbs and filters: [`models`](api/models.md).
+
+`apiKey` is write-only: create and a patch of one model accept it, and a patch
+with an empty `apiKey` removes the stored key. An `anthropic` model without a
+key carries the finding `models.no_api_key`. Every minute the daemon probes
+each `lmstudio` and `ollama` server into a cache that `health` reads: a model
+whose server did not answer carries `models.backend_unreachable`, and one its
+server does not serve carries `models.not_served`.
+
+## Share
+
+Fields, verbs and filters: [`shares`](api/shares.md).
+
+`credential` is write-only; a patch with an empty one removes it. A patch that
+turns a route off drains it: convergence fails clients off it and, when the
+placement's remount policy drains, this system's placements are released.
+
+`PATCH {"repair": <uuid>}` repairs permission drift on every route path served
+by the system that receives it, applying the mode and owner sibling shares
+carry. Sending a token that already ran changes nothing. A placement on this
+system whose writes are denied leaves the finding `shares.write_denied:<target>`
+on the share. A share with placements cannot be deleted.
+
+## Title
+
+Fields, verbs and filters: [`titles`](api/titles.md).
+
+A title is one work merged across every media backend that contributes units,
+wanted lists or collections. Its id is stable: it is kept per media type and
+canonical external id (or title and year when it has none).
+
+The list is served from a cache refreshed every 5 minutes; a write refreshes
+it. A backend that does not answer leaves `titles.backend_failed:<backend>` on
+every title.
+
+Creating a title requests it: every acquirer of its media type is asked to
+want it (`externalIds` or `title`, `prefer`, `reject`, `searchNow`). Deleting a
+title stops every acquirer wanting it; held copies are kept.
+
+A patch's fields are in the [reference](api/titles.md#titles_patch). A failed request carries `titles.request_failed`.
+
+## Activity
+
+Fields, verbs and filters: [`activities`](api/activities.md). Reads and writes need `any`;
+`action` activities are listed and patched only by admins.
+
+An activity is something waiting on a person:
+
+- `action`: steps orca needs carried out before it retries a blocked call
+  (`steps`, `code`, `principal`, `outcome`). A pending one carries the finding
+  `activities.waiting`.
+- `plan`: a plan a dry run recorded for the caller (`changes`, `refusals`,
+  `confirmation`, `expiresAt`). Plans belong to the user who made them, expire
+  after 10 minutes and are not kept across restarts.
+
+Fields common to both: `id` (an action's id, or a plan's `planId`), `kind`,
+`state` (`pending`, `running`, `completed`, `dismissed`), `tool`, `detail`,
+`createdAt`, `updatedAt`.
+
+`PATCH {"state": "completed"}` completes an action, with `values` and
+`secretValues` as `name=value`, or applies a plan, with `confirmation` when it
+is `typed`; the reply's `result` is the output of the call that ran. A plan is
+planned again first and refused as `plan_stale` when it would now do something
+else, `plan_expired` when unknown, expired or applied, `plan_refused` with
+refusals, and `confirmation_mismatch` on a wrong phrase. `PATCH {"state":
+"dismissed"}` drops either without running anything.
+
+## Alert
+
+Fields, verbs and filters: [`alerts`](api/alerts.md).
+
+Creating an alert raises it, keyed by `key`: raising a key again updates the
+alert and reactivates a dismissed one, and a suppressed key stays suppressed.
+A raised user alert is also sent through the notification backends.
+`PATCH {"state": "dismissed"}` acknowledges it, and dismisses it at its source
+when the source can; `suppressed` ignores it for good; `active` reactivates
+it. Security scans raise each open finding as an alert and dismiss it once
+resolved, and the diagnostics reconcile raises every open audit finding as
+an alert keyed `diag:<provider>:<id>` and dismisses it once it clears; see
+[Audits](#audits).
+
+The rows live in `dismissable_notifications`, declared as a `db::table::TableRow`
+with `#[derive(SqlRow)]`; see [Table-backed resources](#table-backed-resources).
+
+## Table-backed resources
+
+A row type declares its table once:
+
+```rust
+#[derive(orca::SqlRow)]
+#[sql(table = "models", key = "id")]
+pub struct Model { ... }
+```
+
+`db::table::Table<R>` then gives `get`, `matching`, `all`, `insert`,
+`upsert`, `update`, `set` and `delete`; no caller writes SQL or holds a
+connection. Each field maps through its `ToSql`/`FromSql`; `db::text_column!`
+stores a string enum and `db::json_column!` a JSON value. `#[sql(read_only)]`
+marks a column the database fills. `#[sql(resource)]` also implements the
+resource's `ResourceStore`, so its list, filter, sort and paging come from the
+generated `Filter` and `SortKey` and run in SQL: each filter field is a bound
+`WHERE` term, `q` is a `LIKE` over the `#[orca(search)]` columns, the sort key
+is the `ORDER BY` with `id` breaking ties, and the cursor is a keyset on
+(sort key, id), so a page reads only its own rows and stays stable while rows
+are inserted. A filter on a sub-field or through `with`, or a sort over several
+fields, cannot map to a column, and such a resource pages in memory with the
+same keyset cursor.
+
+## Audits
+
+An audit is a diagnostics provider registered with
+`contract::diagnostics::register_audit`. The diagnostics reconcile runs every
+audit every 15 minutes and raises each finding as an alert; an audit that needs
+a `ToolCtx` builds one with `contract::diagnostics::system_ctx()`, which the
+daemon sets at startup, so the `DiagnosticsProvider` seam stays the same for
+plugins.
+
+| Provider | Finding id | Raised when |
+|---|---|---|
+| `storage-replication` | the relationship id | a replication relationship fails its declared mode |
+| `backup-safety` | `<kind>:<instance>` | a backup fails shared storage, replication, checksum, test restore or 3-2-1 |
+| `container-publish` | `<host>:<container>:<port>/<proto>` | a container port is published on every interface, or its bind is unknown |
+| `disk-logs` | `<host>:disk.logs.<kind>:<subject>` | a log or disk-growth problem is found on the system |
+| `media-series` | `<series>/<backend>` | a series misses sequence numbers |
+| `media-parity` | `<source>:<id>/<backend>` | a title lacks one of its backend's formats |
+
+## User
+
+Fields, verbs and filters: [`users`](api/users.md). Reads and writes need `admin`, and no
+write grants a role above the caller's.
+
+A create with `state=invited` (the default) makes an invite and returns its
+signup `link` once; `active` takes a `username` and a `password`. A patch sets
+`role`, `state` (`active` or `disabled`), `email`, `profiles` (replacing every
+granted profile) and `tokens` (the ids to keep; the rest are revoked). Delete
+revokes an invite or removes a user; the last super-admin is never disabled or
+deleted.
+
+### Tokens
+
+A token create mints an API token for an active user
+and returns its secret once. Its role is `super-admin`, `admin` or `read` and
+never above the user's or the caller's. On a host with no tokens yet, a
+loopback caller may mint the first one.
+
+## Session
+
+Fields, verbs and filters: [`sessions`](api/sessions.md). Any caller may use them.
+
+Sign-in kinds, sign-out, step-up and second factor are in
+[Authentication](auth.md). Credentials for providers such as Anthropic, GitHub
+and Atlassian are secrets: create one as a secret and grant it to a user with a
+`user` grant.
+
+## Device
+
+Fields, verbs and filters: [`devices`](api/devices.md).
+
+Reports from every device provider and the devices passed through to
+workloads (identity `host:<workload>:<device>`) are merged: reports sharing any
+identity are one device, and each field takes the first provider's value.
+Providers are read every minute into a cache, so a list does no provider I/O.
+A patch sets only `claimedBy`; an empty value releases it.
+
+## Automation
+
+Fields, verbs and filters: [`automations`](api/automations.md).
+
+Automations are read from every automation provider (such as Home Assistant)
+every minute into a cache, so a list does no provider I/O. A write is kept as
+desired state and applied through every provider; one no provider holds carries
+`automations.unrealized`.
+
+## Area
+
+Fields, verbs and filters: [`areas`](api/areas.md).
+
+Areas are read from every area provider (such as Home Assistant's floors and
+areas) every minute into a cache, so a list does no provider I/O. A write is
+kept as desired state and applied through every provider. An area holding
+others is not deleted.
+
+## Other resources
+
+Fields, verbs and filters: [`accounts`](api/accounts.md),
+[`certs`](api/certs.md), [`plugins`](api/plugins.md),
+[`profiles`](api/profiles.md), [`signup`](api/signup.md),
+[`systems`](api/systems.md).
 
 ## Seams
 
@@ -223,11 +367,7 @@ Plugins feed these resources by implementing seams. Each seam is registered as
 a facet of the plugin through the plugin toolkit and called over the plugin ABI
 as `<domain>.__backend.<provider>.<verb>`.
 
-| Seam | Toolkit facet | Domain | ABI verbs | Feeds |
-|---|---|---|---|---|
-| `contract::route::RouteRealizer` | `route_realizer` | `route` | `realize {route, target}`, `withdraw <route>` | Route |
-| `contract::network::NetworkProvider` | `network_provider` | `network` | `list`, `upsert <NetworkSegment>`, `remove {name}` | Network |
-| `contract::network::RuleProvider` | `rule_provider` | `rule` | `list`, `upsert <ResolvedTrafficRule>`, `remove {name}` | Rule |
+The seams, their facets and ABI verbs are in the [seam reference](seams/index.md).
 
 A route realizer declares the route kinds it handles (`fqdn`, `lan_v4`, ...) as
 its capabilities. A network or rule provider lists what it holds and applies
@@ -238,7 +378,7 @@ means any address.
 ### ProviderRegistry
 
 Each seam has one `contract::provider_registry::ProviderRegistry`
-(`route::REALIZERS`, `network::NETWORKS`, `network::RULES`):
+(`route::REALIZERS`, `network::NETWORKS`, `network::RULES`, `device::DEVICES`, `automation::AUTOMATIONS`, `area::AREAS`):
 
 - A provider name may not contain `.`.
 - A name belongs to the plugin that first registered it. The same plugin

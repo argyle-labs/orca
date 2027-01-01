@@ -1,4 +1,4 @@
 pub use ::contract::network::{
-    NetworkProvider, NetworkSegment, PeerKind, ProviderSeam, ResolvedTrafficRule, RuleProvider,
+    ItemProvider, NetworkProvider, NetworkSegment, PeerKind, ResolvedTrafficRule, RuleProvider,
     TrafficRule, TrafficRuleKind, TrafficRulePeer, WifiBroadcast,
 };

@@ -331,7 +331,7 @@ mod tests {
                             "200": {
                                 "description": "ok",
                                 "content": {
-                                    "application/json": {
+                                    utils::mime::ContentType::Json.as_str(): {
                                         "schema": { "type": "string" },
                                         "examples": {
                                             "sample": { "value": "x" }
@@ -345,7 +345,8 @@ mod tests {
             }
         });
         let r = lower_to_30(&mut v).unwrap();
-        let mt = &v["paths"]["/a"]["get"]["responses"]["200"]["content"]["application/json"];
+        let mt = &v["paths"]["/a"]["get"]["responses"]["200"]["content"]
+            [utils::mime::ContentType::Json.as_str()];
         assert!(mt.get("examples").is_some(), "examples map should remain");
         assert!(mt.get("example").is_none());
         assert!(r.examples_to_example.is_empty());

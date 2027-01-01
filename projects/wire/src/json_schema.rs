@@ -48,7 +48,7 @@ impl<'de> Deserialize<'de> for JsonSchemaNode {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "lowercase",
@@ -64,7 +64,7 @@ pub enum InstanceType {
     String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "`type` may be a single instance type or an array of them."
@@ -75,7 +75,7 @@ pub enum SchemaType {
     Multi(Vec<InstanceType>),
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     partial_eq,
     description = "`additionalProperties` is either a bool gate or a nested schema."
@@ -86,7 +86,7 @@ pub enum AdditionalProperties {
     Schema(Box<JsonSchemaNode>),
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     partial_eq,
     description = "`items` (draft-07) is either a single schema or a tuple of schemas. In 2020-12 the tuple form is `prefixItems` instead — kept separately below."
@@ -97,7 +97,7 @@ pub enum Items {
     Tuple(Vec<JsonSchemaNode>),
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     partial_eq,
     description = "`dependencies` (draft-07) — either a list of required keys or a sub-schema."
@@ -108,7 +108,7 @@ pub enum Dependency {
     Schema(Box<JsonSchemaNode>),
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     verbatim,
     partial_eq,
@@ -123,7 +123,7 @@ pub enum ExclusiveLimit {
     Legacy(bool),
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     partial_eq,
     description = "A JSON-typed literal usable as `default`, `const`, or an `enum` entry.\n\nClosed over JSON's six primitive kinds plus recursion. No `Value` leak."

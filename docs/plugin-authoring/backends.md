@@ -1,16 +1,16 @@
 # Backend plugins (secrets / service / storage / backup)
 
-A backend plugin registers a *backend* that core dispatches domain callbacks to,
-rather than (only) exposing tools.
+A backend plugin registers a backend that core dispatches seam calls to. Every
+seam is in the [seam reference](../seams/index.md).
 
-## Secrets backend — the `.secrets(..)` facet
+## Secrets backend: the `.secrets(..)` facet
 
 A secrets backend implements the `SecretsBackend` contract trait — its
 `resolve` op maps `{"ref_path": "op://Vault/item/field"}` to a value — and is
 wired onto the `Plugin` builder with `.secrets(provider)`. The builder
 advertises the `BackendDef` and routes the domain's `{prefix}.{op}` callbacks
 through the contract's dispatcher for you. This is how `onepassword` ships —
-`argyle-labs/onepassword`, `src/main.rs` is the authoritative wiring.
+`argyle-labs/onepassword`, `src/main.rs`.
 
 ```rust
 plugin_toolkit::instrument::bootstrap!();
@@ -32,22 +32,19 @@ every write on `secrets::ensure_write_allowed`, and requires `super-admin`; a
 backend never authorizes. Backend names are unique per host, so registering a
 name already held fails.
 
-A plugin that also exposes an `#[orca_tool]` surface just adds `.tools([..])`
-(plus the force-link `use <crate> as _;`) alongside the facet.
-
 Contract + def builders:
-- `secrets_backend_def` / the generic `backends_json(&[BackendDef])` serializer —
+- `secrets_backend_def` and `backends_json(&[BackendDef])`:
   [`../../projects/plugin-toolkit/src/backend_def.rs`](../../projects/plugin-toolkit/src/backend_def.rs)
-- `SecretsBackend` trait + the generated `SecretsBackendOp` consts (`SecretsBackendOp::RESOLVE`, one per method) —
+- `SecretsBackend` and its `SecretsBackendSeam` verb consts (`SecretsBackendSeam::RESOLVE`):
   [`../../projects/contract/src/secrets_backend.rs`](../../projects/contract/src/secrets_backend.rs)
-- The `.secrets(..)` facet method —
+- The `.secrets(..)` facet:
   [`../../projects/plugin-toolkit/src/plugin.rs`](../../projects/plugin-toolkit/src/plugin.rs)
 
 `backend_def.rs` also exposes the same one-line `*_backend_def` builder for the
 `topology`, `host_facts`, and `service_identity` domains; the `Plugin` builder
 carries matching `.topology(..)` / `.host_facts(..)` facet methods.
 
-## Service / storage / replication — typed facets
+## Service, storage and replication
 
 Each of these is a typed facet method on the `Plugin` builder taking a `backend`
 that implements the matching `contract` trait (see
@@ -79,9 +76,8 @@ Shares (`StorageBackend::list_shares`) and replication
   `usage`, `recover_stale`. `deploy_target`: `launch`, `stop`, `restart`, `logs`,
   `shell`, `metrics`, `snapshot`, `migrate`.
 
-Backup-kind / backup-target backends have **no dedicated facet method yet** —
-they wire through the generic `.backend(def, dispatcher)` escape hatch on the
-builder until typed facets land.
+Backup-kind and backup-target backends use the generic
+`.backend(def, dispatcher)`.
 
 Worked examples: `argyle-labs/audiobookshelf` (service), `argyle-labs/smb`
 (storage).

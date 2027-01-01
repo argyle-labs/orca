@@ -1,59 +1,39 @@
 # How-To Recipes
 
-Step-by-step instructions for the five most common development tasks. Each recipe covers the files you touch, in order.
+Step-by-step instructions for five common development tasks. Each recipe covers the files you touch, in order.
 
 ---
 
-## Recipe 1: Add a New Tool
+## Recipe 1: Add a Resource
 
-A tool is a single annotated function. The dispatch runtime projects every surface from the `#[orca_tool]` inventory (see [patterns §4](02-patterns.md#4-macro-driven-tool-dispatch-orca_tool)), so one function gives you the CLI verb, the `/api/v1` HTTP route, and the MCP tool all at once. The inventory carries the dispatch routing and the JSON schema, so the function and its args struct are the only things you write.
+A resource is one Rust type under `#[orca::object(resource = ...)]`; that
+declaration gives its `/v1` path, MCP tool and CLI command. The keys, verbs and
+sub-resources are in [the orca macros](../orca-macros.md) and
+[the resource model](resource-model.md). Plugins never add one: they implement
+[seams](../seams/index.md) that feed an existing resource.
 
-### Step 1: Write the function in the owning domain crate
+### Step 1: Declare it in the owning domain crate
 
-Put the tool with the domain it belongs to (e.g. a files tool goes in [`projects/files/src/tools.rs`](../../projects/files/src/tools.rs); an agent tool in [`projects/conversation/src/run.rs`](../../projects/conversation/src/run.rs)). Annotate an `async fn` that takes a typed args struct and a `&ToolCtx` and returns a typed `Result`:
-
-```rust
-use derive_tool::orca_tool;
-
-#[orca_tool(
-    id = "ae0a1c4a-a11e-7672-8df2-119f98b2b4d3",
-    domain = "example",
-    verb = "greet",
-    role = "read",
-    description = "Greet a target by name."
-)]
-async fn example_greet(args: GreetArgs, ctx: &contract::ToolCtx) -> anyhow::Result<GreetOutput> {
-    // do the work; return the typed output
-    Ok(GreetOutput { message: format!("hello, {}", args.target) })
-}
-```
-
-- The tool name is `<domain>.<verb>` — here `example.greet`.
-- `id` is required: a stable lowercase UUIDv7 that never changes. Leave it out and the compile error prints the line to add.
-- The args and output structs derive `serde` (and the toolkit's schema derive); their fields become the tool's JSON schema and its typed HTTP/CLI arguments.
-- Attributes carry metadata: `role = "read"` (auth role), `data_mutation = true` (marks a state-changing tool), etc. See the `#[orca_tool]` attribute parsing in [`projects/derive/src/lib.rs`](../../projects/derive/src/lib.rs).
-- Use `anyhow` errors; the dispatch runtime turns your `Result` into the right per-surface response.
+Put the type with the domain it belongs to, following an existing resource such
+as `users` in [`projects/auth/src/users.rs`](../../projects/auth/src/users.rs).
 
 ### Step 2: Make sure the crate is linked
 
-The tool registers via `inventory` at link time. If the domain crate is already a dependency of the `server` binary (most are), nothing more is needed. A brand-new crate must be added to [`projects/server/Cargo.toml`](../../projects/server/Cargo.toml) and referenced so the linker keeps its inventory entries.
+The resource registers via `inventory` at link time. If the domain crate is already a dependency of the `server` binary (most are), nothing more is needed. A brand-new crate must be added to [`projects/server/Cargo.toml`](../../projects/server/Cargo.toml) and referenced so the linker keeps its inventory entries.
 
-### Step 3: Verify
+`projects/server/src/link_all.rs` is generated and committed; when it is stale the `orca-server` build fails and prints the `cp` command that refreshes it from `OUT_DIR`, then commit the result.
 
-```bash
-cargo check -p orca-server
-orca example greet --target world          # CLI surface
-```
+### Step 3: Record it
 
-The same tool is now also reachable over MCP (`tools/call` with name `example.greet`) and HTTP (`POST /api/v1/example.greet`).
+Add its rows to [`dev/api-cutover-gaps/README.md`](api-cutover-gaps/README.md) as `built`; `openapi_emit` fails when a spec `/v1` path has no row. The generated [REST](../api/index.md), [MCP](../mcp/index.md) and [CLI](../cli/index.md) references list it.
 
 ---
 
 ## Recipe 2: Add an HTTP Route
 
-Most data operations belong in an `#[orca_tool]` (Recipe 1) — that automatically mounts a `/api/v1/<name>` route through `dispatch::axum_router`, which covers the common case.
+Data operations belong in a resource (Recipe 1).
 
-Reach for a bespoke handler for endpoints that stand outside the tool surface — health, the OpenAPI document, auth bootstrap, asset/proxy routes. Those are registered in `build_router()` in [`projects/server/src/serve/mod.rs`](../../projects/server/src/serve/mod.rs).
+A fixed route is for what stands outside the resources: health, the OpenAPI document, auth bootstrap, asset and proxy routes. See `ping_handler` in [`projects/server/src/serve/mod.rs`](../../projects/server/src/serve/mod.rs).
 
 ### Step 1: Write the handler
 
@@ -61,7 +41,7 @@ Add an axum handler (an `async fn` returning something that implements `IntoResp
 
 ### Step 2: Register the route
 
-In `build_router()`, add the route next to the other fixed routes, e.g. `.route("/api/my-thing", get(my_handler))`. HTTP methods map to axum's `get(...)`, `post(...)`, `put(...)`, `delete(...)`, `patch(...)`.
+Annotate the handler with `#[orca::route("/api/my-thing", auth = Public)]` (or `auth = Session`) and add the path to `EXPECTED_ROUTES` in `serve/mod.rs`; `verify_routes` fails the build of the router when the two disagree.
 
 ### Step 3: Verify
 
@@ -75,7 +55,7 @@ curl http://localhost:12000/api/my-thing
 
 ## Recipe 3: Add a CLI Subcommand
 
-Most CLI verbs come for free from `#[orca_tool]` — they surface as `orca <domain> <verb>` through the `dispatch::cli` inventory. Add a hand-written subcommand for a top-level verb that stands on its own outside the tool surface (like `logs`, `daemon`, or `openapi`).
+Resource commands come from their declaration. Add a hand-written subcommand only for a top-level verb outside the resources (like `daemon` or `openapi`).
 
 ### Step 1: Add a variant to `Command`
 
@@ -120,17 +100,11 @@ You are MyAgent. [system prompt here.]
 
 To make an agent part of the standard roster, add its `.md` to the `argyle-labs/agents` plugin, which owns the roster and registers it into core over the `agents.register` capability.
 
-### Verify
-
-```bash
-cargo run -- run -a myagent "Hello, what can you do?"
-```
-
 ---
 
 ## Recipe 5: Add a Doc Page
 
-Docs live under [`docs/`](../) and are embedded into the binary at compile time by `rust-embed` in [`projects/files/src/embedded.rs`](../../projects/files/src/embedded.rs) (`#[folder = "../../docs"]`). They are served through the `files.*` tools that back [`projects/files/src/lib.rs`](../../projects/files/src/lib.rs).
+Docs live under [`docs/`](../) and are embedded into the binary at compile time by `rust-embed` in [`projects/files/src/embedded.rs`](../../projects/files/src/embedded.rs) (`#[folder = "../../docs"]`).
 
 ### Step 1: Create the file
 
@@ -153,11 +127,11 @@ cargo run -- serve --dev      # then browse the docs surface
 
 ## Common Pitfalls
 
-**A tool that never appears:** if a new `#[orca_tool]` doesn't show up on any surface, its crate's inventory entries were probably dropped by the linker — make sure the crate is a real dependency of the `server` binary and actually referenced.
+**A resource that never appears:** if a new resource doesn't show up on any surface, its crate's inventory entries were probably dropped by the linker — make sure the crate is a real dependency of the `server` binary and actually referenced.
 
 **Moving vs borrowing:** a "value used after move" error usually means you need to clone instead of move. See [Ownership and Borrowing](01-primer/01-ownership-and-borrowing.md).
 
-**Async in sync context:** calling an `async fn` without `.await` yields a "future is not used" warning; adding `.await` inside a non-async fn is a compile error. Tool functions are `async fn`.
+**Async in sync context:** calling an `async fn` without `.await` yields a "future is not used" warning; adding `.await` inside a non-async fn is a compile error.
 
 **Missing `pub`:** functions imported from another module must be `pub`.
 

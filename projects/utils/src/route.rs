@@ -1,4 +1,4 @@
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "One reachable path to an addressable thing.\n\nThe URL is reconstructed at resolve time as `scheme://value[:port]` — the pieces are stored separately so there is no scalar URL to drift, and so a per-plugin scheme (a websocket `ws://`, a unix socket) is data, not hardcoded logic."
 )]
@@ -50,9 +50,9 @@ pub struct Route {
     pub kind_label: Option<String>,
     #[orca(
         optional,
-        description = "Epoch-millis this route was last observed reachable, when tracked."
+        description = "When this route was last observed reachable, when tracked."
     )]
-    pub last_seen_at: Option<i64>,
+    pub last_seen_at: Option<crate::time::Timestamp>,
 }
 
 impl Route {
@@ -84,7 +84,7 @@ impl Route {
     ) -> Self {
         Self {
             source: Some(source.into()),
-            last_seen_at: Some(last_seen_at),
+            last_seen_at: Some(crate::time::Timestamp::at_unix_seconds(last_seen_at)),
             ..Self::mesh(kind, value, None)
         }
     }
@@ -119,8 +119,13 @@ impl Route {
     }
 
     #[must_use]
+    pub fn id(&self) -> String {
+        format!("{}:{}", self.kind, self.value)
+    }
+
+    #[must_use]
     pub fn route_kind(&self) -> Option<RouteKind> {
-        RouteKind::parse(&self.kind)
+        RouteKind::parse(&self.kind).ok()
     }
 
     #[must_use]
@@ -130,7 +135,7 @@ impl Route {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -145,7 +150,7 @@ pub enum RouteReach {
     Local,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -177,25 +182,6 @@ impl RouteKind {
     ];
 
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Fqdn => "fqdn",
-            Self::PublicFqdn => "public_fqdn",
-            Self::TailscaleFqdn => "tailscale_fqdn",
-            Self::LanV4 => "lan_v4",
-            Self::LanV6 => "lan_v6",
-            Self::TailscaleV4 => "tailscale_v4",
-            Self::TailscaleV6 => "tailscale_v6",
-            Self::Unix => "unix",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|k| k.as_str() == raw)
-    }
-
-    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Fqdn => "FQDN",
@@ -225,7 +211,7 @@ impl RouteKind {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     verbatim,

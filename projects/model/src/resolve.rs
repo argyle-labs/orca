@@ -1,4 +1,5 @@
 use crate::discovery::{TaskKind, discover_all, select_for_task, to_config_model};
+use crate::models::ModelProvider;
 use anyhow::{Context, Result};
 use contract::config::{Config, Model};
 use db;
@@ -9,8 +10,8 @@ const KEY_AGENT_MODEL_SUFFIX: &str = ".model_id";
 #[derive(Debug, Clone)]
 pub enum Resolution {
     Local(Model),
-    ServerClaude(Model),
-    DelegateToClaudeCode,
+    Server(Model),
+    DelegateToAgentHost,
 }
 
 fn agent_pin_key(agent: &str) -> String {
@@ -31,15 +32,15 @@ pub fn get_agent_model(agent: &str) -> Result<Option<String>> {
     db::settings::get(&conn, &agent_pin_key(agent))
 }
 
-pub fn lookup_model_for_agent(agent: &str) -> Result<db::models::Model> {
+pub fn lookup_model_for_agent(agent: &str) -> Result<crate::rows::ModelRow> {
     let conn = db::open_default()?;
     if let Some(pin) = db::settings::get(&conn, &agent_pin_key(agent))? {
-        return db::models::get(&conn, &pin)?.with_context(|| {
+        return crate::rows::named(&pin)?.with_context(|| {
             format!("agent '{agent}' pinned to model '{pin}' but that model does not exist")
         });
     }
-    db::models::default(&conn)?
-        .context("no default model installed — run `model.create --is-default ...` to install one")
+    crate::rows::default()?
+        .context("no default model installed — run `models create --is-default ...` to install one")
 }
 
 pub fn resolve(agent: &str, _config: &Config) -> Result<Resolution> {
@@ -53,9 +54,9 @@ pub fn resolve(agent: &str, _config: &Config) -> Result<Resolution> {
     decide(&row)
 }
 
-pub fn decide(row: &db::models::Model) -> Result<Resolution> {
-    match row.provider.as_str() {
-        "lmstudio" => {
+pub fn decide(row: &crate::rows::ModelRow) -> Result<Resolution> {
+    match row.provider {
+        ModelProvider::Lmstudio => {
             let url = row
                 .endpoint
                 .clone()
@@ -65,7 +66,7 @@ pub fn decide(row: &db::models::Model) -> Result<Resolution> {
                 url,
             }))
         }
-        "ollama" => {
+        ModelProvider::Ollama => {
             let url = row
                 .endpoint
                 .clone()
@@ -75,27 +76,29 @@ pub fn decide(row: &db::models::Model) -> Result<Resolution> {
                 url,
             }))
         }
-        "anthropic" => {
-            let conn = db::open_default()?;
-            let key = db::settings::secret_get(&conn, &format!("model.{}.api_key", row.id))?;
-            if key.is_none() {
-                anyhow::bail!(
-                    "model '{}' (anthropic) has no API key — store one with `model.update --api-key …`",
-                    row.id
-                );
-            }
-            Ok(Resolution::ServerClaude(Model::Claude(
-                row.model_name.clone(),
-            )))
+        ModelProvider::Backend => {
+            let backend = row
+                .endpoint
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("model '{}' names no backend", row.id))?;
+            Ok(Resolution::Server(Model::Backend {
+                backend,
+                id: row.model_name.clone(),
+            }))
         }
-        "claude-code" => Ok(Resolution::DelegateToClaudeCode),
-        other => anyhow::bail!("unknown provider '{other}' in model '{}'", row.id),
+        ModelProvider::AgentHost => Ok(Resolution::DelegateToAgentHost),
+        ModelProvider::Unknown => anyhow::bail!("model '{}' has an unknown provider", row.id),
     }
 }
 
 pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Model> {
     match &config.default_model {
-        Model::Claude(id) if !id.is_empty() => return Ok(Model::Claude(id.clone())),
+        Model::Backend { backend, id } if !id.is_empty() => {
+            return Ok(Model::Backend {
+                backend: backend.clone(),
+                id: id.clone(),
+            });
+        }
         Model::LMStudio { id, url } if !id.is_empty() => {
             return Ok(Model::LMStudio {
                 id: id.clone(),
@@ -108,13 +111,12 @@ pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Mo
                 url: url.clone(),
             });
         }
-        Model::Claude(_) | Model::LMStudio { .. } | Model::Ollama { .. } => {}
+        Model::Backend { .. } | Model::LMStudio { .. } | Model::Ollama { .. } => {}
     }
 
-    if let Ok(conn) = db::open_default()
-        && let Ok(Some(row)) = db::models::default(&conn)
+    if let Ok(Some(row)) = crate::rows::default()
         && let Ok(res) = decide(&row)
-        && let Resolution::Local(m) | Resolution::ServerClaude(m) = res
+        && let Resolution::Local(m) | Resolution::Server(m) = res
     {
         return Ok(m);
     }
@@ -125,7 +127,7 @@ pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Mo
     match select_for_task(&available, task) {
         Some(m) => Ok(to_config_model(m)),
         None => anyhow::bail!(
-            "no models available — install one with `model.create ...`, or start LM Studio / Ollama with a model loaded"
+            "no models available — install one with `models create ...`, or start LM Studio / Ollama with a model loaded"
         ),
     }
 }
@@ -134,9 +136,9 @@ pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Mo
 pub fn estimate_context_window(model: &Model) -> usize {
     use crate::discovery::classify_model;
     match model {
-        Model::Claude(id) => classify_model(id, "claude").context_window,
-        Model::LMStudio { id, .. } => classify_model(id, "lmstudio").context_window,
-        Model::Ollama { id, .. } => classify_model(id, "ollama").context_window,
+        Model::Backend { id, .. } | Model::LMStudio { id, .. } | Model::Ollama { id, .. } => {
+            classify_model(id).context_window
+        }
     }
 }
 
@@ -144,10 +146,12 @@ pub fn estimate_context_window(model: &Model) -> usize {
 mod tests {
     use super::*;
 
-    fn row(provider: &str, endpoint: Option<&str>, name: &str) -> db::models::Model {
-        db::models::Model {
+    fn row(provider: ModelProvider, endpoint: Option<&str>, name: &str) -> crate::rows::ModelRow {
+        crate::rows::ModelRow {
+            uuid: utils::id::new(),
+            uuidv7: None,
             id: "test".into(),
-            provider: provider.into(),
+            provider,
             endpoint: endpoint.map(str::to_owned),
             model_name: name.into(),
             is_default: true,
@@ -158,29 +162,50 @@ mod tests {
 
     #[test]
     fn lmstudio_row_routes_local() {
-        let r = decide(&row("lmstudio", Some("http://localhost:1234"), "llama3")).unwrap();
+        let r = decide(&row(
+            ModelProvider::Lmstudio,
+            Some("http://localhost:1234"),
+            "llama3",
+        ))
+        .unwrap();
         assert!(matches!(r, Resolution::Local(Model::LMStudio { .. })));
     }
 
     #[test]
     fn ollama_row_routes_local() {
-        let r = decide(&row("ollama", Some("http://localhost:11434"), "llama3:70b")).unwrap();
+        let r = decide(&row(
+            ModelProvider::Ollama,
+            Some("http://localhost:11434"),
+            "llama3:70b",
+        ))
+        .unwrap();
         assert!(matches!(r, Resolution::Local(Model::Ollama { .. })));
     }
 
     #[test]
-    fn claude_code_routes_delegate() {
-        let r = decide(&row("claude-code", None, "")).unwrap();
-        assert!(matches!(r, Resolution::DelegateToClaudeCode));
+    fn agent_host_routes_delegate() {
+        let r = decide(&row(ModelProvider::AgentHost, None, "")).unwrap();
+        assert!(matches!(r, Resolution::DelegateToAgentHost));
+    }
+
+    #[test]
+    fn backend_row_routes_to_its_named_backend() {
+        let r = decide(&row(ModelProvider::Backend, Some("remote"), "big")).unwrap();
+        assert!(
+            matches!(r, Resolution::Server(Model::Backend { ref backend, ref id }) if backend == "remote" && id == "big")
+        );
+        assert!(decide(&row(ModelProvider::Backend, None, "big")).is_err());
     }
 
     #[test]
     fn unknown_provider_errors() {
-        assert!(decide(&row("bogus", None, "")).is_err());
+        assert!(decide(&row(ModelProvider::Unknown, None, "")).is_err());
+        let err = ModelProvider::parse("bogus").unwrap_err().to_string();
+        assert!(err.contains("`bogus`"), "{err}");
     }
 
     #[test]
     fn local_row_missing_endpoint_errors() {
-        assert!(decide(&row("lmstudio", None, "llama3")).is_err());
+        assert!(decide(&row(ModelProvider::Lmstudio, None, "llama3")).is_err());
     }
 }

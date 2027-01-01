@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use utils::json::UpstreamJson;
+use utils::mime::ContentType;
 use utils::sync::LockExt;
 
 use futures_util::{Stream, StreamExt};
@@ -999,7 +1000,9 @@ impl RequestBuilder {
         }
         match self.body.as_ref().filter(|_| *with_body) {
             Some(Body::Json(v)) => {
-                req = req.header("Content-Type", "application/json").json(v);
+                req = req
+                    .header("Content-Type", ContentType::Json.as_str())
+                    .json(v);
             }
             Some(Body::Form(f)) => {
                 req = req.form(f);
@@ -1154,7 +1157,7 @@ impl RequestBuilder {
         let default_accept =
             !self.headers.contains_key("Accept") && !self.headers.contains_key("accept");
         let accept: &[(&str, &str)] = if default_accept {
-            &[("Accept", "application/json")]
+            &[("Accept", ContentType::Json.as_str())]
         } else {
             &[]
         };
@@ -1239,16 +1242,16 @@ impl StreamResponse {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 pub struct Response {
     pub status: u16,
     pub headers: HashMap<String, String>,
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub body: ResponseBody,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
-#[serde(untagged)]
+#[orca_macros::object(no_schema, verbatim)]
+#[orca(untagged)]
 pub enum ResponseBody {
     Json { json: UpstreamJson },
     Text { text: String },
@@ -2009,14 +2012,14 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/b"))
-            .and(header("Content-Type", "application/octet-stream"))
+            .and(header("Content-Type", ContentType::OctetStream.as_str()))
             .and(wiremock::matchers::body_bytes(vec![1u8, 2, 3]))
             .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
             .mount(&server)
             .await;
         let r = Client::new()
             .post(format!("{}/b", server.uri()))
-            .bytes(vec![1, 2, 3], "application/octet-stream")
+            .bytes(vec![1, 2, 3], ContentType::OctetStream.as_str())
             .send()
             .await
             .unwrap();
@@ -2361,7 +2364,7 @@ mod tests {
             assert!(h.get(k).is_none(), "{k} leaked cross-origin");
         }
         assert_eq!(h.get("user-agent").unwrap(), "orca-test");
-        assert_eq!(h.get("accept").unwrap(), "application/json");
+        assert_eq!(h.get("accept").unwrap(), ContentType::Json.as_str());
     }
 
     #[tokio::test]
@@ -2378,7 +2381,7 @@ mod tests {
         let r = Client::new()
             .post(format!("{}/start", a.uri()))
             .header("x-api-key", "k")
-            .bytes(b"payload".to_vec(), "text/plain")
+            .bytes(b"payload".to_vec(), ContentType::Text.as_str())
             .send()
             .await
             .unwrap();
@@ -2431,7 +2434,7 @@ mod tests {
         let r = Client::new()
             .post(format!("{}/start", a.uri()))
             .header("Content-Encoding", "gzip")
-            .bytes(b"payload".to_vec(), "text/plain")
+            .bytes(b"payload".to_vec(), ContentType::Text.as_str())
             .send()
             .await
             .unwrap();
@@ -2520,7 +2523,7 @@ mod tests {
         redirect_to(&a, format!("{}/land", b.uri()), 307).await;
         let err = Client::new()
             .post(format!("{}/start", a.uri()))
-            .bytes(b"payload".to_vec(), "text/plain")
+            .bytes(b"payload".to_vec(), ContentType::Text.as_str())
             .send()
             .await
             .unwrap_err();

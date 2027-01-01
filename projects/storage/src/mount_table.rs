@@ -2,7 +2,7 @@ use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
 use utils::sync::{LockExt, RwLockExt};
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "One row of the kernel mount table, normalized across platforms."
@@ -23,7 +23,7 @@ pub struct MountEntry {
     pub options: Vec<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",

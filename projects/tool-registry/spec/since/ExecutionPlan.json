@@ -3,7 +3,7 @@
   "ExecutionPlan.confirmation": "v1",
   "ExecutionPlan.detailed": "v1",
   "ExecutionPlan.dryRun": "v1",
-  "ExecutionPlan.expiresAtMs": "v1",
+  "ExecutionPlan.expiresAt": "v1",
   "ExecutionPlan.howToExecute": "v1",
   "ExecutionPlan.inputs": "v1",
   "ExecutionPlan.planId": "v1",

@@ -1,4 +1,4 @@
-#[derive::orca_struct]
+#[orca::object]
 pub struct RetentionView {
     #[orca(
         description = "`None` for the global default row, `Some(peer)` for a per-peer override."
@@ -56,7 +56,7 @@ fn in_units(value: i64, unit: i32) -> f64 {
     f64::from(whole) + f64::from(part) / f64::from(unit)
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct RetentionSetArgs {
     #[arg(long = "retention-peer")]
@@ -91,7 +91,7 @@ pub struct RetentionSetArgs {
     pub unset: bool,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object]
 pub struct RetentionSetOutput {
     pub effective: RetentionView,
 }
@@ -157,7 +157,7 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
     Ok(RetentionSetOutput { effective })
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct RetentionListOutput {
     #[orca(
         description = "A single row with `peerId=None` representing the (single-host) global retention policy. The list shape is kept for wire compatibility; there are no per-peer rows anymore — host_status is local-only."

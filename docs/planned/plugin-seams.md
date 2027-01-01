@@ -2,6 +2,8 @@
 
 Status: planned. Owner: orca core. Related: orca #1602 (service composition), #1578 (routes), #535 (unified capability seams), peacock #81 / #83.
 
+Seams that are built are documented in the generated [seam reference](../seams/index.md); this plan covers the rest.
+
 ## The rule
 
 A plugin is a translation layer. It implements typed seams that core owns and
@@ -17,11 +19,10 @@ identity, cert, notify, logs and task provider at once. The
 [seams implemented per plugin](#seams-implemented-per-plugin) table lists them
 all.
 
-Today 34 plugins expose 1,049 bespoke tools. This document is the catalog of
-seams that replaces them, a disposition for every tool, the gaps, and the
-migration plan. The plan is the point: build the seams and migrate every plugin
-until no bespoke tools are left. There is no enforcement mechanism (no loader
-refusal, no allowlist); the end state is simply that none remain.
+Plugins add no API surface. This document catalogs the seams plugins
+implement, the disposition of each of the 1,049 bespoke plugin operations the
+seams replace, the gaps, and the migration plan. None of those operations is
+callable; each row names the seam verb that carries its job.
 
 ### Principles that order the work
 
@@ -41,12 +42,12 @@ refusal, no allowlist); the end state is simply that none remain.
    that only that plugin can use and that never returns them to clients (see
    [Settings](#4-settings-app-settings-and-plugin-private-values)).
 
-### How the 1,049 tools are counted
+### How the 1,049 operations are counted
 
-| Source | Tools |
+| Source | Operations |
 |---|---|
-| Hand-written `#[orca_tool]` functions across the 28 plugins with tools | 294 |
-| `endpoint_resource!` / `#[endpoint_resource]` endpoint CRUD (list, detail, create, update, delete), generated in almost every plugin | 109 |
+| Hand-written `#[orca::tool]` functions across the 28 plugins with tools | 294 |
+| `orca::object(table)!` / `#[orca::object(table(...))]` endpoint CRUD (list, detail, create, update, delete), generated in almost every plugin | 109 |
 | proxmox `build.rs` api-surface table generated from `specs/proxmox.openapi.json` (one tool per PVE operation) | 646 |
 | **Total** | **1,049** |
 
@@ -54,9 +55,9 @@ refusal, no allowlist); the end state is simply that none remain.
 
 | Disposition | Tools | Meaning |
 |---|---|---|
-| M: maps to a seam verb | 606 | The plugin implements the verb; the tool is deleted. |
-| C: covered by an existing core verb | 246 | Core already has the verb or the policy; the tool is deleted. |
-| P: provider-specific | 178 | Becomes a typed capability variant on a seam, never a free command. |
+| M: maps to a seam verb | 606 | The plugin implements the verb. |
+| C: covered by an existing core verb | 246 | Core already has the verb or the policy. |
+| P: provider-specific | 178 | A typed capability variant on a seam, never a free command. |
 | D: dead or duplicate | 19 | Deleted. |
 
 ### Tools absorbed per seam
@@ -161,7 +162,7 @@ separate concept.
 
 #### Deployment model (binding; supersedes anything below that conflicts)
 
-**User rule (2026-12-23):** "we have a deploy, plugins define how they can be
+**Rule:** "we have a deploy, plugins define how they can be
 deployed (bare metal, vm, lxc, docker, podman, apple container, cloud provider),
 and orca facilitates … deployment plugins answer seams that they are initiated
 against … NOTHING SHOULD KNOW OR CARE ABOUT WHERE IT IS GOING, IT SHOULD JUST
@@ -178,7 +179,7 @@ Three roles, and nothing crosses them:
    - `Target`: where it can go (a system, a cluster, or a cloud account and
      region) with a UUID. It is opaque to the artifact.
    - `Deployment = Artifact + Target + overrides`, planned (`deploy.plan`
-     returns a Plan) and applied (`plan.apply`).
+     returns a Plan) and applied (`PATCH /v1/activities/{id}`).
    - `DeployProvider`: the seam a deployment plugin implements.
 2. **Deployment-provider plugins implement the generics.** Each one declares
    the artifact kinds it accepts and the target kinds it can place them on, as
@@ -222,18 +223,18 @@ Consequences for the model below:
   and cloud containers.** Providers that can't run OCI directly convert it or
   refuse it with a typed reason in the plan.
 
-#### Duplication in core today that this collapses
+#### What exists today and what it collapses into
 
 | Today | Where | Collapses into |
 |---|---|---|
-| `container.list/detail/create/update` tools | `projects/containers/src/lib.rs`, `reconciler.rs` | `workload.List/Detail/Deploy/Update` |
-| `guest.exec`, `guest.read_packages`, `guest.write_file` tools and the `GuestExec` seam | `projects/system-lifecycle/src/guest_exec_provider.rs`, `contract/src/guest_exec.rs` | `workload.Exec`, `workload.File`, `host.Packages` |
-| `lxc.dev_passthrough` tool | `projects/system-lifecycle/src/lxc_dev.rs` | `workload.Configure { devices }` behind `Capability::DevicePassthrough` |
+| the `workloads` resource over `UnitProvider` and `RuntimeAdapter` | `projects/containers/src/lib.rs`, `reconciler.rs` | `workload.List/Detail/Deploy/Update` |
+| `workloads/{id}/exec`, `files`, `packages` over the `GuestExec` seam | `projects/system-lifecycle/src/guest_exec_provider.rs`, `contract/src/guest_exec.rs` | `workload.Exec`, `workload.File`, `host.Packages` |
+| `workloads/{id}/devices`; `orca admin lxc-dev-passthrough` | `projects/system-lifecycle/src/lxc_dev.rs` | `workload.Configure { devices }` behind `Capability::DevicePassthrough` |
 | `UnitProvider` kinds `vm`, `lxc` (proxmox) and `container` (docker, dockge) with free-string actions (`start`, `stop`, `provision`, `backup`, `restore`, `set_resources`, …) | `contract/src/unit.rs`, `proxmox/src/unit_provider.rs`, `docker`, `dockge` | the typed `workload` verbs; `UnitProvider`, `UnitId.kind` and the unit kinds are deleted and nothing replaces them |
 | `DeployTarget` + `Runtime {Docker, Podman, Lxc, Vm}` + `TargetKind {Cli, Dockge, Compose, Proxmox, Quadlet}` | `projects/deploy-target/src/lib.rs` | `DeployProvider` capability records plus `Target` (below); no runtime or vendor enum survives in core |
 | `RuntimeAdapter`, `WedgeRecoverer`, `ContainerRuntime` (container runtime adapters) | `projects/container-runtime`, `projects/containers`, `plugin-toolkit/src/mount_recover.rs` | one `DeployProvider` trait; wedge recovery becomes a health finding plus its remediation |
-| Three backup paths: `ServiceBackend::backup` + `BackupMethod`, the `UnitProvider` `ACTION_BACKUP`, docker `backup` | `service`, `contract::backup`, docker | `workload.Backup` delegating to the `backup` seam; `ACTION_BACKUP` goes with `UnitProvider` |
-| docker `stack_*` (16 tools), dockge stack units, `TargetKind::Compose`/`Dockge` | docker, dockge, deploy-target | `WorkloadGroup` + `workload.Group::*` |
+| Three backup paths: `ServiceBackend::backup` + `BackupMethod`, the `UnitProvider` `ACTION_BACKUP`, the `BackupProvider` seam | `service`, `contract::backup`, docker | `workload.Backup` delegating to the `backup` seam; `ACTION_BACKUP` goes with `UnitProvider` |
+| none: compose stacks have no seam (dockge stack units ride `UnitProvider`, `TargetKind::Compose`/`Dockge`) | docker, dockge, deploy-target | `WorkloadGroup` + `workload.Group::*` |
 
 #### Model
 
@@ -488,7 +489,7 @@ declares a typed connection schema: routes, auth scheme, and secret refs.
   by hand today).
 - Remediation: `Verify` returns `MissingAccess` with the exact grant.
 - Core already has `service.instance.*` and `service.instance.endpoint.*`.
-  This seam is that registry, made the only one; `endpoint_resource!` is
+  This seam is that registry, made the only one; `orca::object(table)!` is
   deleted.
 
 ### 3. Service (lifecycle and composition)
@@ -687,7 +688,7 @@ This merges `Requester` and `SeriesManager`.
   - `Content::{List, Delete}`;
   - `Share::*` and `Export::*` (exist);
   - `Mount::{List, Detail, Update, OrderBefore, Probe { Writable | Live }}`
-    (core `storage.mount.*` exists);
+    (core `PATCH /v1/shares/{id}` placements exist);
   - `Replication::{List, Upsert, Run, Status}`;
   - `Bucket::{List, Detail, Create, Update, Delete, SetLifecycle, AbortUploads}`;
   - `Cluster::{Status, Layout, SetLayout}`.
@@ -774,7 +775,7 @@ port_alias_set) exist.
 
 ### 20. Models (AI backends)
 
-`ModelBackend` (exists; `model.list/create/delete/backends_check` exist).
+`ModelBackend` (exists; the `models` resource exists, with backend reachability in its `health`).
 - Verbs: `List`, `Pull`, `Delete`, `Status { loaded }`.
 - Capabilities: `Tools`, `Local`, `Gpu(GpuKind)`, `Embeddings`.
 - Providers: ollama, lmstudio, whisper-ai.
@@ -850,24 +851,23 @@ does not own.
 
 ### Existing core seams that already cover tools
 
-These seams exist. Their tool faces are deleted and their registration is the
-only surface: `TopologyCollector` (`collect_claims`), `ClusterRoster`
+These seams exist, and their registration is the only surface: `TopologyCollector` (`collect_claims`), `ClusterRoster`
 (`list_clusters`), `HostFactsProvider` (`get_facts`), `WebProvider` (peacock
 `render`), `AgentProvider` (agents `install`), `TemplateKindProvider`,
-`SecurityScanner`, `system.power`, and core `schedule`.
+`SecurityScanner`, `systems/{id}/power`, and `systems/{id}/schedules`.
 
 ---
 
-## Mapping of every existing plugin tool
+## Mapping of every plugin operation
 
 Legend: **M** maps to a seam verb, **C** is covered by an existing core verb or
-policy (delete), **P** is provider-specific and becomes a typed capability,
-**D** is dead or a duplicate (delete). Rows that bundle generated endpoint CRUD
+policy **P** is provider-specific and becomes a typed capability, **D** is dead or
+a duplicate. No operation in these tables is callable. Rows that bundle generated endpoint CRUD
 show their tool count in parentheses. Former `guest`, `container` and `stack`
 targets are all on the one `workload` seam.
 
 Each plugin heading lists every seam the plugin implements, including seams no
-current tool maps to. The `instance` registry is core-only: every plugin with
+operation maps to. The `instance` registry is core-only: every plugin with
 an upstream declares its connection schema there, so it is not repeated per
 plugin. Every app plugin also declares its deploy artifacts (usually one
 `OciImage`) per the deployment model; that is a declaration, not a provider
@@ -915,7 +915,7 @@ role, and is not repeated either.
 | agents | agents |
 | aws, gcp, linode, digitalocean, cloudflare (new) | workload (deploy provider), cost, dns, storage (buckets and volumes), route realizers (cloud load balancers) |
 
-Rows for plugins with no tools today (lmstudio, whisper-ai, s3, traefik,
+Rows for plugins with no mapped operations (lmstudio, whisper-ai, s3, traefik,
 mikrotik, tailscale, hydra) come from the seams this document already assigns
 them. walrus's `host` and `health` rows reflect its existing diagnostics
 checks.
@@ -927,7 +927,7 @@ notify, logs, task, health observations.
 
 Hand-written tools and endpoint CRUD:
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `access_bootstrap` | M | instance | Bootstrap | mint least-privilege runtime token |
 | `access_coverage` | M | instance | Verify | returns typed MissingAccess remediation |
@@ -962,7 +962,7 @@ Hand-written tools and endpoint CRUD:
 | `node_detail` | C | workload | List{target=…} | workload list filtered by target |
 | `thin.audit` | M | health | Probe{check=ThinDiscard} |  |
 | `thin.enable_discard` | M | storage | Pool::SetDiscard | the remediation the finding names |
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 
 Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted; the typed api-surface table stays as the adapter's internal client and its `reaches` declaration, with every op marked `x-orca-no-tool`.
 
@@ -1017,7 +1017,7 @@ Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted
 Seams: workload (Docker and Podman; groups), service, settings, storage
 (mounts), health observations.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | runtime registry CRUD |
 | `install` | C | service | Deploy | engine is a service on a host |
@@ -1060,7 +1060,7 @@ Seams: workload (Docker and Podman; groups), service, settings, storage
 
 Seams: backup, account, task, health observations.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | 2 generated + 3 hand-written CRUD |
 | `datastore.list` | M | backup | Datastore::List |  |
@@ -1088,17 +1088,17 @@ Seams: backup, account, task, health observations.
 | `task.detail` | M | task | Detail |  |
 | `host.enroll` | M | account | Create{kind=ServiceToken, grants} | core enrolment composite |
 | `host.revoke` | M | account | Delete |  |
-| `config_backup.detail` | C | backup | backup.detail | BackupKindPlugin already registered |
-| `config_restore` | C | backup | backup.restore |  |
-| `config_recover` | C | backup | backup.restore (resume/rollback) | interrupted-restore settlement is core txn |
+| `config_backup.detail` | C | backup | `activities` ([gap](../dev/api-cutover-gaps/README.md)) | BackupKindPlugin already registered |
+| `config_restore` | C | backup | `activities` ([gap](../dev/api-cutover-gaps/README.md)) |  |
+| `config_recover` | C | backup | `activities` restore, resume/rollback ([gap](../dev/api-cutover-gaps/README.md)) | interrupted-restore settlement is core txn |
 
 ### opnsense (26)
 
 Seams: network, dns, vpn, health observations.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `status` | M | dns | Status |  |
 | `reconfigure` | D | - | - | internal step of every Apply |
 | `unbound.hostoverride.list` | M | dns | Record::List |  |
@@ -1125,9 +1125,9 @@ Seams: network, dns, vpn, health observations.
 
 Seams: storage (buckets, object cluster), account, health observations.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `cluster.status` | M | storage | Cluster::Status{kind=Object} |  |
 | `cluster.health` | M | health | Probe{check=Quorum} |  |
 | `layout.detail` | P | storage | cap ObjectLayout: Cluster::Layout |  |
@@ -1152,9 +1152,9 @@ Seams: storage (buckets, object cluster), account, health observations.
 Seams: home, backup, storage (mounts), service, account, health (upstream
 repairs).
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `entities` | M | home | Entity::List |  |
 | `entity` | M | home | Entity::Detail |  |
 | `automations` | M | home | Automation::List |  |
@@ -1176,7 +1176,7 @@ repairs).
 
 Seams: service, library, account, security, health observations.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (4)` | C | instance | List/Detail/Register/Update/Remove | 4 counted in the inventory |
 | `install` | C | service | Deploy |  |
@@ -1199,9 +1199,9 @@ Seams: service, library, account, security, health observations.
 
 Seams: acquire, settings, logs, health observations.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `status` | M | health | Probe{check=SettingsDrift|StuckGrab} |  |
 | `configure` | M | settings | Apply{section=AppSettings} |  |
 | `logs` | M | logs | Query{source=App} |  |
@@ -1220,7 +1220,7 @@ Seams: acquire, settings, logs, health observations.
 
 Seams: proxy, cert, settings.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | 4 hand-written + 1 generated |
 | `status` | M | proxy | Status |  |
@@ -1239,9 +1239,9 @@ Seams: proxy, cert, settings.
 
 Seams: library, account.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `libraries.list` | M | library | Libraries |  |
 | `library.scan` | M | library | Scan |  |
 | `items.list` | M | library | Items |  |
@@ -1257,7 +1257,7 @@ Seams: library, account.
 
 Seams: service, library, account, health observations.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `endpoint list/detail/create/update/delete (4)` | C | instance | List/Detail/Register/Update/Remove | 4 counted in the inventory |
 | `install` | C | service | Deploy |  |
@@ -1276,9 +1276,9 @@ Seams: service, library, account, health observations.
 Seams: library, acquire. LazyLibrarian holds its own ebook and audiobook
 library and manages acquisition into it, so it is both.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `authors.list` | M | acquire | Monitored{kind=Author} | the same authors are library `Collections{kind=Author}` |
 | `books.list` | M | acquire | Monitored{kind=Book} | the same books are library `Items` |
 | `parity.list` | C | acquire | core format parity |  |
@@ -1292,9 +1292,9 @@ library and manages acquisition into it, so it is both.
 
 Seams: library, account.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `library.scan` | M | library | Scan |  |
 | `library.audit` | C | library | core numbering audit |  |
 | `books.renumber` | M | library | SetMetadata | core computes the numbers |
@@ -1307,9 +1307,9 @@ Seams: library, account.
 
 Seams: dns.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `status` | M | dns | Status |  |
 | `rewrite.list` | M | dns | Record::List |  |
 | `rewrite.set` | M | dns | Record::Upsert |  |
@@ -1322,9 +1322,9 @@ Seams: dns.
 
 Seams: download, health (upstream warnings).
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `incomplete.status` | M | health | Probe{check=IncompleteOnNetwork} |  |
 | `incomplete.sync` | M | download | SetPaths | remediation |
 | `servers.status` | P | download | cap UsenetServers: Server::List |  |
@@ -1336,9 +1336,9 @@ Seams: download, health (upstream warnings).
 
 Seams: download, health observations.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `listen_port.status` | P | download | cap ListenPort: Ports |  |
 | `listen_port.sync` | P | download | cap ListenPort: SetPorts | core aligns with vpn.PortForward |
 | `temp_path.status` | M | health | Probe{check=IncompleteOnNetwork} |  |
@@ -1350,9 +1350,9 @@ Seams: download, health observations.
 
 Seams: service, library, account, task.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `server_info` | M | service | Status |  |
 | `libraries` | M | library | Libraries |  |
 | `library.scan` | M | library | Scan |  |
@@ -1363,9 +1363,9 @@ Seams: service, library, account, task.
 
 Seams: service, library, account.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `status` | M | service | Status |  |
 | `assets.stats` | M | library | Libraries (counts) |  |
 | `trash.list` | M | library | Items{state=Trashed} |  |
@@ -1376,9 +1376,9 @@ Seams: service, library, account.
 
 Seams: library, account.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `books.list` | M | library | Items |  |
 | `series.list` | M | library | Collections{kind=Series} |  |
 | `authors.list` | M | library | Collections{kind=Author} |  |
@@ -1388,9 +1388,9 @@ Seams: library, account.
 
 Seams: network.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `sites` | P | network | cap Sites: Site::List |  |
 | `devices` | M | network | Device::List |  |
 | `clients` | M | network | Client::List |  |
@@ -1399,9 +1399,9 @@ Seams: network.
 
 Seams: storage (replication).
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `folders.health` | C | storage | ReplicationStatusProvider | seam exists |
 | `ignore_perms.sync` | M | storage | Replication::Update{ignore_perms} |  |
 | `ignores.check_pbs` | C | health | Probe{check=ReplicaCompleteness} | cross-plugin policy is core |
@@ -1410,9 +1410,9 @@ Seams: storage (replication).
 
 Seams: notify, service.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `send` | C | notify | notify.send | bypass of routing; delete |
 | `install` | C | service | Deploy |  |
 | `upgrade` | C | service | Upgrade |  |
@@ -1421,7 +1421,7 @@ Seams: notify, service.
 
 Seams: model.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | 2 hand-written + 3 generated |
 | `models.list` | C | model | model.list |  |
@@ -1432,7 +1432,7 @@ Seams: model.
 Seams: federation (external MCP servers; kept, see
 [MCP](#24-mcp-typed-surface-and-federation)).
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `list/detail/update/delete (4)` | C | instance | List/Detail/Register/Remove |  |
 | `health` | C | instance | Verify |  |
@@ -1445,9 +1445,9 @@ Seams: library, acquire. Libation holds the purchased Audible library and is
 the acquisition source that feeds it into the ebook and audiobook pipeline
 (capability `Purchased`).
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `library.list` | M | library | Items | purchased-store inventory; the same items are acquire `History` for the purchased source |
 | `library.summary` | C | library | core aggregate over Items |  |
 
@@ -1455,15 +1455,15 @@ the acquisition source that feeds it into the ebook and audiobook pipeline
 
 Seams: workload (groups).
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 
 ### peacock (1)
 
 Seams: web.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `render` | C | web | WebProvider::render | registration, not a tool |
 
@@ -1471,7 +1471,7 @@ Seams: web.
 
 Seams: agents.
 
-| Tool | Disposition | Seam | Verb | Note |
+| Operation | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
 | `install` | C | agents | agents.install (core) | AgentProvider registration |
 ---
@@ -1488,7 +1488,7 @@ it drives.
 | 1 | **App users (account seam implementations), starting with audiobookshelf** | `AccountProvider` exists, but zero plugins implement it, and its capabilities are four bools | 9 tools directly, plus per-app user management for every media app, the "users" section of `ServiceSpec`, and per-user join/SSO info (#535) |
 | 2 | **Service composition (#1602)** | `ServiceBackend` exists; there is no `ServiceSpec`, no composite cross-provider plan, and no transactional apply | 24 lifecycle tools, plus the single service page that drives placement, IP, FQDN, tailnet, shares and users from one plan |
 | 3 | **Workload seam (one concept) and `DeployProvider`** | Split across `container.*`, `guest.*`, `lxc.dev_passthrough`, `UnitProvider` free-string kinds, `DeployTarget`/`TargetKind`, `RuntimeAdapter`, and docker `stack_*` | 148 tools, one workload page for VMs, LXCs, containers and groups, the placement section of #1602, cloud providers and Apple containers (walrus); `UnitProvider` deleted |
-| 4 | **Instance registry as the only endpoint store** | `service.instance.endpoint.*` exists alongside per-plugin `endpoint_resource!` tables | 132 tools deleted; one instance page per plugin |
+| 4 | **Instance registry as the only endpoint store** | `service.instance.endpoint.*` exists alongside per-plugin `orca::object(table)!` tables | 132 tools deleted; one instance page per plugin |
 | 5 | **Route realizers in plugins** | `RouteRealizer` exists, but no plugin implements it; adguard, caddy and opnsense expose bespoke record/route/reservation tools instead | dns (14), proxy (8), and network reservation and forward (6), plus the routes section of #1602 and like-provider migration |
 | 6 | **Health findings with remediation** | `contract::remediation` has `Remediation`/`MissingAccess`, but there is no `FindingKind`, no check registry, and no remediation ladder | 30 tools directly; replaces about 60 status/sync and check/repair tools spread across the seams; "every problem shows its remediation" in the UI |
 | 7 | **Network seam (firewall, overlay, interfaces, inventory)** | No seam | 175 tools (mostly the PVE firewall and SDN, plus OPNsense and UniFi) |
@@ -1527,9 +1527,9 @@ every one is migrated onto seams, not because a gate refuses them.
   `x-orca-no-tool`.
 
 ### Final cleanup
-Once no plugin uses them, `Plugin::tools(prefixes)`, `#[orca_tool]`,
-`#[endpoint_tool]` and `endpoint_resource!` are removed from the toolkit's
-public API, and `plugin-proto` drops the tool field. `orca_tool` stays a
+Once no plugin uses them, `Plugin::tools(prefixes)`, `#[orca::tool]`,
+`#[orca::tool(endpoint = make_client)]` and `orca::object(table)!` are removed from the toolkit's
+public API, and `plugin-proto` drops the tool field. `orca::tool` stays a
 core-internal macro used only by core seam surfaces. This is cleanup of dead
 API, not a gate.
 
@@ -1565,7 +1565,7 @@ The stream, in order:
    engine, `Finding`/`Remediation`, `.implements::<S>()`, the surface generated
    from verb enums (typed MCP, REST and CLI alike), and the conformance kit.
 3. **Instance registry** becomes the only endpoint store, with
-   `Verify`/`Bootstrap`/`RefusalHints`. Every plugin drops `endpoint_resource!`
+   `Verify`/`Bootstrap`/`RefusalHints`. Every plugin drops `orca::object(table)!`
    and hand CRUD; proxmox `access_*` and `upstream_remediation`, opnsense
    `privileges`, mcp `health`. (132 tools.)
 4. **Account seam**: enum capabilities, `Grant`, reconcile from
@@ -1623,7 +1623,7 @@ The stream, in order:
 17. **Proxmox api-surface**: every op marked `x-orca-no-tool`; the remaining
     passthrough is deleted.
 18. **Final cleanup**: with no plugin using them, remove `.tools()`,
-    `#[orca_tool]`, `#[endpoint_tool]` and `endpoint_resource!` from the
+    `#[orca::tool]`, `#[orca::tool(endpoint = make_client)]` and `orca::object(table)!` from the
     toolkit's public API and the tool field from `plugin-proto`.
 
 The end state is simply that no bespoke tools are left. The "about" figures

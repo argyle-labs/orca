@@ -2,18 +2,49 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use contract::plan::{ExecutionPlan, PlannedChange};
-use derive_tool::orca_tool;
 use system::host::DiskTone;
-use system::policy_scope::ScopeWrite;
 
 use crate::storage_quota::{
     self, ClassBudget, EvictionOutcome, PathClass, QuotaConfig, StorageQuotaEnforceOutput,
 };
 
 pub const CONFIG_NOUN: &str = "disk.guard";
-pub const CLEANUP_TOOL: &str = "disk.cleanup";
+pub const REPAIR_ACTION: &str = "systems.repair.create";
 
-const GIB: u64 = 1024 * 1024 * 1024;
+#[orca::object(no_clone)]
+pub struct RepairCall {
+    pub id: String,
+    pub kind: String,
+    pub reason: String,
+    #[orca(flatten)]
+    pub cleanup: DiskCleanupArgs,
+    #[orca(flatten)]
+    pub logs: crate::log_guard::DiskLogsRepairArgs,
+}
+
+#[must_use]
+pub fn repair(
+    kind: &str,
+    reason: &str,
+    cleanup: DiskCleanupArgs,
+    logs: crate::log_guard::DiskLogsRepairArgs,
+) -> contract::Remediation {
+    let call = RepairCall {
+        id: system::host_identity::try_machine_id()
+            .unwrap_or_default()
+            .to_owned(),
+        kind: kind.to_owned(),
+        reason: reason.to_owned(),
+        cleanup,
+        logs,
+    };
+    contract::Remediation::Automatic {
+        tool: REPAIR_ACTION.into(),
+        args: serde_json::to_value(call).unwrap_or_default().into(),
+    }
+}
+
+const GIB: u64 = 1024 * utils::bytes::MIB;
 const DAY_SECS: u64 = 86_400;
 const MAX_FREE_PCT: u8 = 90;
 const DEFAULT_WARN_FREE_PCT: u8 = 15;
@@ -65,7 +96,7 @@ mod defaults {
 
 const NPM_CACHE: &str = "~/.npm/_cacache";
 
-#[derive::orca_struct(omit_empty, args, eq)]
+#[orca::object(omit_empty, args, eq)]
 #[orca(default)]
 pub struct DiskGuardConfig {
     #[arg(long)]
@@ -325,37 +356,7 @@ fn check_ci_root(root: &Path, home: Option<&Path>) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn validate(cfg: &DiskGuardConfig, home: Option<&Path>) -> anyhow::Result<()> {
-    for (name, pct) in [
-        ("warnFreePct", cfg.warn_free_pct),
-        ("critFreePct", cfg.crit_free_pct),
-    ] {
-        if let Some(p) = pct
-            && p > MAX_FREE_PCT
-        {
-            anyhow::bail!("{name} {p} exceeds the maximum of {MAX_FREE_PCT}");
-        }
-    }
-    let t = cfg.thresholds();
-    if t.crit_free_pct > t.warn_free_pct || t.crit_free_bytes > t.warn_free_bytes {
-        anyhow::bail!("critical thresholds must not exceed the warn thresholds");
-    }
-    let mut roots = cfg.dev_roots();
-    roots.extend([cfg.ci_cache().to_owned(), cfg.sccache_dir().to_owned()]);
-    for root in &roots {
-        if let Err(reason) = storage_quota::check_base_structure(root, home) {
-            anyhow::bail!("`{root}` {reason}");
-        }
-    }
-    for root in &cfg.ci_cache_roots {
-        if let Err(reason) = check_ci_root(Path::new(root), home) {
-            anyhow::bail!("ciCacheRoots `{root}` {reason}");
-        }
-    }
-    Ok(())
-}
-
-#[derive::orca_struct(omit_empty, args, no_clone)]
+#[orca::object(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct DiskGuardConfigUpsertArgs {
     #[arg(long)]
@@ -368,39 +369,14 @@ pub struct DiskGuardConfigUpsertArgs {
     pub config: DiskGuardConfig,
 }
 
-#[derive::orca_struct(omit_empty, no_clone)]
+#[orca::object(omit_empty, no_clone)]
 pub struct DiskGuardConfigUpsertOutput {
     pub scope: String,
     pub config: DiskGuardConfig,
     pub warning: Option<String>,
 }
 
-#[orca_tool(
-    id = "019b5c6e-0a41-7d2c-9b6e-3f1a8c2d4e51",
-    domain = "disk.guard.config",
-    verb = "upsert",
-    role = "admin",
-    description = "Replace the low-disk monitor and cleanup config at one scope: free-space thresholds, the dev roots searched for build output and worktrees, cache locations and budgets, and whether the safe cleanup classes may run on their own at critical level."
-)]
-fn disk_guard_config_upsert(
-    args: DiskGuardConfigUpsertArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<DiskGuardConfigUpsertOutput> {
-    let write = ScopeWrite::resolve(args.scope.as_deref())?;
-    validate(
-        &args.config,
-        storage_quota::canonical_home(ctx.config.env.home.as_deref()).as_deref(),
-    )?;
-    let json = serde_json::to_string(&args.config)?;
-    db::pool::with_pooled_or_open(|conn| write.store(conn, CONFIG_NOUN, &json, ctx).map(drop))?;
-    Ok(DiskGuardConfigUpsertOutput {
-        scope: write.scope.token(),
-        config: args.config,
-        warning: write.warning,
-    })
-}
-
-#[derive::orca_struct(copy, eq, hash, ord, args, rename_all = "kebab-case")]
+#[orca::object(copy, eq, hash, ord, args, rename_all = "kebab-case")]
 pub enum CleanupClass {
     RustTargets,
     CiCache,
@@ -449,7 +425,7 @@ impl CleanupClass {
     }
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca::object(copy, eq, rename_all = "kebab-case")]
 pub enum ItemKind {
     BuildOutput,
     GoCache,
@@ -470,7 +446,7 @@ impl ItemKind {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One removal a dry run pinned; executing re-checks it first."
 )]
@@ -489,27 +465,9 @@ pub struct PinnedItem {
     pub detail: String,
 }
 
-fn parse_item(s: &str) -> Result<PinnedItem, String> {
-    serde_json::from_str(s).map_err(|e| format!("invalid item JSON: {e}"))
-}
-
-#[derive::orca_struct(omit_empty, args, no_clone)]
-#[orca(default)]
-pub struct DiskCleanupArgs {
-    #[arg(long = "class", value_enum)]
-    #[orca(
-        description = "Which classes to plan; repeatable. Empty means every class except `worktrees`, which is planned only when named."
-    )]
-    pub classes: Vec<CleanupClass>,
-    #[arg(long = "item", value_parser = parse_item)]
-    #[orca(
-        description = "The exact items a dry run pinned. The plan fills these in and `plan.apply` replays them; without items the verb only plans."
-    )]
-    pub items: Vec<PinnedItem>,
-}
-
 impl DiskCleanupArgs {
-    fn selected(&self) -> Vec<CleanupClass> {
+    #[must_use]
+    pub fn selected(&self) -> Vec<CleanupClass> {
         if self.classes.is_empty() {
             CleanupClass::SAFE.to_vec()
         } else {
@@ -521,14 +479,33 @@ impl DiskCleanupArgs {
     }
 }
 
-#[derive::orca_struct(copy, eq)]
+fn parse_item(s: &str) -> Result<PinnedItem, String> {
+    serde_json::from_str(s).map_err(|e| format!("invalid item JSON: {e}"))
+}
+
+#[orca::object(omit_empty, args)]
+#[orca(default)]
+pub struct DiskCleanupArgs {
+    #[arg(long = "class", value_enum)]
+    #[orca(
+        description = "Which classes to plan; repeatable. Empty means every class except `worktrees`, which is planned only when named."
+    )]
+    pub classes: Vec<CleanupClass>,
+    #[arg(long = "item", value_parser = parse_item)]
+    #[orca(
+        description = "The exact items a dry run pinned. The plan fills these in and `activities.patch` replays them; without items the verb only plans."
+    )]
+    pub items: Vec<PinnedItem>,
+}
+
+#[orca::object(copy, eq)]
 pub enum CleanupOutcome {
     Removed,
     Skipped,
     Failed,
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct CleanupItem {
     pub class: CleanupClass,
     pub path: String,
@@ -539,13 +516,13 @@ pub struct CleanupItem {
     pub detail: Option<String>,
 }
 
-#[derive::orca_struct(default)]
+#[orca::object(default)]
 pub struct DiskCleanupReport {
     pub items: Vec<CleanupItem>,
     pub freed_bytes: u64,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 #[orca(untagged)]
 pub enum DiskCleanupOutput {
     Plan(Box<ExecutionPlan>),
@@ -1120,12 +1097,12 @@ fn change(item: &PinnedItem) -> PlannedChange {
     ))
 }
 
-fn plan(args: &DiskCleanupArgs) -> anyhow::Result<ExecutionPlan> {
+pub fn cleanup_plan(args: &DiskCleanupArgs) -> anyhow::Result<ExecutionPlan> {
     let host = system::host_identity::display_hostname();
     let freed: u64 = args.items.iter().map(|i| i.bytes).sum();
     let inputs: contract::JsonAny = serde_json::to_value(args)?.into();
     let changes = args.items.iter().map(change).collect();
-    let plan = ExecutionPlan::generic(CLEANUP_TOOL, inputs.clone());
+    let plan = ExecutionPlan::generic(REPAIR_ACTION, inputs.clone());
     Ok(if args.items.is_empty() {
         plan.detailed(format!("Nothing to clean up on {host}"), changes)
             .refuse(host, "nothing is removable right now")
@@ -1344,36 +1321,20 @@ pub async fn clean(
     execute(items, cfg, env).await
 }
 
-#[orca_tool(
-    id = "019b5c6e-0a41-7d2c-9b6e-3f1a8c2d4e52",
-    domain = "disk",
-    verb = "cleanup",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Plan freeing disk space on this system from rebuildable data only: Rust `target/` output under the dev roots idle for `idleDays` (skipping any whose cargo lock is held, whose checkout a build process works in, or whose checkout has uncommitted changes), CI slots beyond the cache budget oldest first, sccache trimmed oldest first to its budget, the Go build cache, npm's cache and unreferenced pnpm packages, and, only when `worktrees` is named, clean idle worktrees whose branch is merged into the remote default branch. The plan pins every item with its size and last use; `plan.apply` removes only those, re-checking each and skipping any that changed. Without pinned items the verb only plans. Never touches VM disks, user data or anything outside the configured roots, and refuses to run as root."
-)]
-async fn disk_cleanup(
+pub async fn surveyed_plan(
     args: DiskCleanupArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<DiskCleanupOutput> {
+    cfg: DiskGuardConfig,
+    env: CleanupEnv,
+) -> anyhow::Result<ExecutionPlan> {
     refuse_root()?;
-    if !args.items.is_empty() && ctx.dry_run() {
-        return Ok(DiskCleanupOutput::Plan(Box::new(plan(&args)?)));
+    if !args.items.is_empty() {
+        return cleanup_plan(&args);
     }
-    let env = CleanupEnv::from_ctx(ctx)
-        .ok_or_else(|| anyhow::anyhow!("HOME is not set, so there is nothing to clean"))?;
-    let cfg = tokio::task::spawn_blocking(load).await?;
-    if args.items.is_empty() {
-        let items = pinned_survey(args.selected(), cfg, env).await?;
-        return Ok(DiskCleanupOutput::Plan(Box::new(plan(&DiskCleanupArgs {
-            classes: args.classes,
-            items,
-        })?)));
-    }
-    Ok(DiskCleanupOutput::Report(
-        execute(args.items, cfg, env).await?,
-    ))
+    let items = pinned_survey(args.selected(), cfg, env).await?;
+    cleanup_plan(&DiskCleanupArgs {
+        classes: args.classes,
+        items,
+    })
 }
 
 #[cfg(test)]
@@ -1510,36 +1471,6 @@ mod tests {
         assert_eq!(t.tone(tb, 40 * GIB), DiskTone::Critical);
         assert_eq!(t.tone(100 * GIB, 25 * GIB), DiskTone::Warn);
         assert_eq!(t.tone(100 * GIB, 9 * GIB), DiskTone::Critical);
-    }
-
-    #[test]
-    fn validation_refuses_crit_above_warn_and_roots_outside_home() {
-        let home = Path::new("/Users/me");
-        assert!(validate(&cfg_json(r#"{"critFreeGb":40}"#), Some(home)).is_err());
-        assert!(validate(&cfg_json(r#"{"devRoots":["/Users/me"]}"#), Some(home)).is_err());
-        assert!(validate(&cfg_json(r#"{"devRoots":["/Users/me/code"]}"#), Some(home)).is_ok());
-    }
-
-    #[test]
-    fn ci_cache_roots_refuse_system_dirs_and_relative_paths() {
-        let home = Path::new("/home/orca");
-        let with = |roots: &str| cfg_json(&format!(r#"{{"ciCacheRoots":{roots}}}"#));
-        for refused in [
-            "/",
-            "/etc",
-            "/usr",
-            "/var",
-            "/var/lib/docker/orca-ci",
-            "/boot",
-            "/home",
-        ] {
-            assert!(
-                validate(&with(&format!(r#"["{refused}"]"#)), Some(home)).is_err(),
-                "{refused}"
-            );
-        }
-        assert!(validate(&with(r#"["srv/ci-cache"]"#), Some(home)).is_err());
-        assert!(validate(&with(r#"["/srv/ci-cache/cargo"]"#), Some(home)).is_ok());
     }
 
     #[test]
@@ -1812,15 +1743,15 @@ mod tests {
                 detail: "rebuildable".into(),
             }],
         };
-        let p = plan(&args).unwrap();
+        let p = cleanup_plan(&args).unwrap();
         assert!(p.summary.starts_with("Frees up to 3.0 GB"), "{}", p.summary);
         assert_eq!(p.changes.len(), 1);
         assert_eq!(p.changes[0].action, "delete");
         assert_eq!(p.refusals.len(), 0);
         let replay: DiskCleanupArgs = serde_json::from_value(p.replay.clone().unwrap().0).unwrap();
         assert_eq!(replay.items, args.items);
-        assert_eq!(plan(&args).unwrap().changes, p.changes);
-        let empty = plan(&DiskCleanupArgs::default()).unwrap();
+        assert_eq!(cleanup_plan(&args).unwrap().changes, p.changes);
+        let empty = cleanup_plan(&DiskCleanupArgs::default()).unwrap();
         assert_eq!(empty.refusals.len(), 1);
     }
 

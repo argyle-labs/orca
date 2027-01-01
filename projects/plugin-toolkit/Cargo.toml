@@ -20,16 +20,16 @@ in-process = [
     "contract?/in-process",
 ]
 descriptor = []
-tools = ["dep:contract", "dep:tool-registry", "dep:derive-tool"]
-endpoints = ["dep:macro-runtime", "dep:derive-resource"]
+tools = ["dep:contract", "dep:tool-registry"]
+endpoints = []
 db = ["endpoints"]
-db-incore = ["endpoints", "dep:db", "dep:secrets", "dep:rusqlite", "macro-runtime/replication"]
+db-incore = ["endpoints", "dep:db", "dep:secrets", "dep:rusqlite", "orca/replication"]
 containers = ["dep:container-runtime"]
 notify = ["dep:notifications"]
 graphql = ["dep:graphql", "dep:graphql_client"]
 openapi = ["dep:openapi", "dep:progenitor-client", "dep:regress", "dep:bytes"]
 http = ["dep:net", "dep:tls", "graphql?/http", "dep:reqwest", "dep:http"]
-socketio = ["in-process", "dep:rust_socketio", "dep:native-tls"]
+stream-client = ["dep:tokio-tungstenite", "dep:tokio-util", "dep:native-tls"]
 delegated-http = ["dep:regress"]
 delegated-ws = []
 xml = ["dep:roxmltree"]
@@ -57,9 +57,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "process"] }
 tracing = { workspace = true }
 tikv-jemallocator = { workspace = true, optional = true }
-derive = { workspace = true }
-derive-resource = { workspace = true, optional = true }
-derive-tool = { workspace = true, optional = true }
+orca = { workspace = true }
 storage = { workspace = true }
 media = { workspace = true }
 acquisition = { workspace = true }
@@ -73,7 +71,6 @@ contract = { workspace = true, optional = true }
 db = { workspace = true, default-features = true, optional = true }
 secrets = { workspace = true, optional = true }
 tool-registry = { workspace = true, optional = true }
-macro-runtime = { workspace = true, optional = true }
 notifications = { workspace = true, optional = true }
 container-runtime = { workspace = true, optional = true }
 utils = { workspace = true, features = ["reactor"] }
@@ -93,7 +90,8 @@ regress = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 futures-core = { workspace = true }
 futures-util = { workspace = true }
-rust_socketio = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, features = ["native-tls"], optional = true }
+tokio-util = { workspace = true, optional = true }
 native-tls = { workspace = true, optional = true }
 rust-embed = { workspace = true, optional = true }
 mime_guess = { workspace = true, optional = true }

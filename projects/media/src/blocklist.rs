@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct FailureRow {
     pub identity_key: String,
     pub release_id: String,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, verbatim)]
 pub struct BlocklistPolicy {
     pub max_failures: u32,
 }
@@ -17,7 +17,7 @@ impl Default for BlocklistPolicy {
     }
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct BlocklistRecommendation {
     pub identity_key: String,
     pub release_id: String,

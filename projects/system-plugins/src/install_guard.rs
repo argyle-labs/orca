@@ -82,11 +82,11 @@ impl ReinstallLoop {
             .step(
                 "Confirm the installed release",
                 format!(
-                    "plugin.detail reports the version of {} on this system.",
+                    "`orca plugins list --name {}` reports the version on this system.",
                     self.software
                 ),
             )
-            .command(format!("orca plugin detail {}", self.software))
+            .command(format!("orca plugins list --name {}", self.software))
             .unblocks(format!("installs of {} on this system", self.software))
     }
 }
@@ -200,7 +200,9 @@ pub fn trust_failure_steps(software: &str) -> contract::ManualSteps {
         "Reinstall a newer release",
         format!("Trust is requested again once a different {software} artifact is installed."),
     )
-    .command(format!("orca plugin update {software}"))
+    .command(format!(
+        "orca plugins updates create --id <the id `orca plugins list --name {software}` shows>"
+    ))
     .unblocks(format!("privileged operations of {software}"))
 }
 

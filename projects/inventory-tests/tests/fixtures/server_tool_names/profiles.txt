@@ -1,0 +1,6 @@
+profiles.bulk_patch
+profiles.create
+profiles.delete
+profiles.get
+profiles.list
+profiles.patch

@@ -12,6 +12,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use utils::json::JsonRpcValue;
+use utils::mime::ContentType;
 
 use anyhow::{Context, Result};
 use axum::Router;
@@ -26,8 +27,24 @@ use utils::state::{DaemonMode, DaemonState};
 
 const GLOBAL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const DEV_SOURCE_POLL_EVERY: Duration = Duration::from_secs(10);
+const MODEL_PROBE_EVERY: Duration = Duration::from_mins(1);
 
 pub const RESTART_EXIT_CODE: i32 = 75;
+
+fn issue_bootstrap_token() {
+    match auth::bootstrap::issue_at_startup() {
+        Ok(Some(path)) => {
+            let line = format!(
+                "no user exists yet; sign up the first user with the bootstrap token in {}\n",
+                path.display()
+            );
+            std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).ok();
+            tracing::warn!(path = %path.display(), "bootstrap token written for the first user sign-up");
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!("bootstrap token issue failed: {e:#}"),
+    }
+}
 
 fn restart_token() -> &'static tokio_util::sync::CancellationToken {
     static TOKEN: std::sync::OnceLock<tokio_util::sync::CancellationToken> =
@@ -178,7 +195,7 @@ pub async fn run(dev: bool, port: u16, config: Arc<contract::config::Config>) ->
 }
 
 fn unresolved_seam_domains() -> Vec<&'static str> {
-    plugin_loader::unresolved_seam_domains(&backup::backup::proxy::link())
+    plugin_loader::unresolved_seam_domains(&crate::link_all())
 }
 
 fn require_linked_seam_domains() -> Result<()> {
@@ -599,17 +616,12 @@ fn rest_server_config(pki_dir: &std::path::Path) -> Result<rustls::ServerConfig>
     Ok(config)
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
-struct BootstrapStatus {
-    available: bool,
-}
-
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct Health {
     ok: bool,
 }
 
-#[derive::orca_route(GET, "/api/health", auth = Public)]
+#[orca::route("/api/health", auth = Public)]
 async fn ping_handler() -> axum::Json<Health> {
     axum::Json(Health { ok: true })
 }
@@ -618,7 +630,7 @@ static RENDERED_MCP_CATALOG: contract::catalog_generation::GenerationCache<
     openapi::RenderedCatalog,
 > = contract::catalog_generation::GenerationCache::new();
 
-#[derive::orca_route(GET, "/api/mcp/catalog", auth = Session)]
+#[orca::route("/api/mcp/catalog", auth = Session)]
 async fn mcp_catalog_handler(
     auth: Option<axum::Extension<middleware::AuthIdentity>>,
 ) -> axum::response::Response {
@@ -649,7 +661,7 @@ fn progress_token_probe(req: &JsonRpcValue) -> Option<&'static str> {
     Some(kind)
 }
 
-#[derive::orca_route(POST, "/api/mcp", auth = Session, state = Arc<::mcp::client::McpPool>)]
+#[orca::route("/api/mcp", auth = Session)]
 async fn mcp_jsonrpc_handler(
     axum::extract::State(pool): axum::extract::State<Arc<::mcp::client::McpPool>>,
     extensions: axum::http::Extensions,
@@ -688,7 +700,6 @@ async fn mcp_jsonrpc_handler(
     let rpc = crate::mcp::RpcContext {
         tool_ctx: &tool_ctx,
         pool: &pool,
-        config: &cfg,
     };
     crate::mcp::handle_jsonrpc(
         &req,
@@ -707,19 +718,7 @@ async fn mcp_jsonrpc_handler(
     )
 }
 
-#[derive::orca_route(GET, "/api/auth/bootstrap", auth = Public)]
-async fn bootstrap_status_handler(
-    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
-) -> axum::Json<BootstrapStatus> {
-    let loopback = peer.ip().is_loopback();
-    let no_tokens =
-        db::open_default().is_ok_and(|conn| auth::api_tokens::count(&conn).is_ok_and(|n| n == 0));
-    axum::Json(BootstrapStatus {
-        available: loopback && no_tokens,
-    })
-}
-
-#[derive::orca_route(GET, "/docs", auth = Public)]
+#[orca::route("/docs", auth = Public)]
 async fn docs_handler() -> axum::response::Response {
     render_scalar("/docs.json", "API Reference")
 }
@@ -753,7 +752,7 @@ const DOCS_AUTH_JS: &str = r"    (function () {
       };
       const checkMe = async () => {
         try {
-          const r = await fetch('/api/auth/web/me', {
+          const r = await fetch('/v1/sessions/current', {
             credentials: 'include',
             headers: { 'Accept': 'application/json' },
           });
@@ -776,11 +775,11 @@ const DOCS_AUTH_JS: &str = r"    (function () {
         if (!username || !password) { setStatus('need username + password', 'err'); return; }
         setStatus('signing in…');
         try {
-          const r = await fetch('/api/auth/web/signin', {
+          const r = await fetch('/v1/sessions', {
             method: 'POST',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username, password }),
+            body: JSON.stringify({ kind: 'web', username, password }),
           });
           if (r.ok) {
             location.reload();
@@ -792,7 +791,7 @@ const DOCS_AUTH_JS: &str = r"    (function () {
       });
       document.getElementById('orca-signout').addEventListener('click', async () => {
         try {
-          await fetch('/api/auth/web/signout', { method: 'POST', credentials: 'include' });
+          await fetch('/v1/sessions/current', { method: 'DELETE', credentials: 'include' });
         } catch (_e) {}
         location.reload();
       });
@@ -800,7 +799,7 @@ const DOCS_AUTH_JS: &str = r"    (function () {
     })();
 ";
 
-#[derive::orca_route(GET, "/docs/auth.js", auth = Public)]
+#[orca::route("/docs/auth.js", auth = Public)]
 async fn docs_auth_js_handler() -> axum::response::Response {
     use axum::body::Body;
     use axum::http::header;
@@ -888,6 +887,19 @@ fn load_installed_plugins() {
     }
 }
 
+fn register_audits() {
+    contract::diagnostics::set_system_ctx(|| {
+        Ok(contract::ToolCtx::new(db::startup::shared_config()?))
+    });
+    system_services::service_instance::register_audit();
+    system_storage::storage_tools::register_audit();
+    system_storage::log_guard::register_audit();
+    backup::backup::safety::register_audit();
+    containers::register_audit();
+    system_ops::media_seam_tools::register_audits();
+    system_lifecycle::privilege_tools::register_audit();
+}
+
 async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     if let Err(e) = db::ensure_rollback_journal() {
         tracing::warn!("rollback-journal conversion failed at startup: {e:#}");
@@ -905,8 +917,10 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     if let Err(e) = auth::loopback_token::install_at_startup() {
         tracing::warn!("loopback token install failed: {e:#}");
     }
+    issue_bootstrap_token();
     backup::backup::register_builtin_providers();
     system_storage::storage_permissions::register();
+    register_audits();
     system_ops::config_parse_diagnostics::register(&env);
     system_ops::capacity_diagnostics::register();
     system_storage::mount_diagnostics::register();
@@ -940,7 +954,9 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
         Err(e) => tracing::warn!("[mesh] restore asleep systems: {e:#}"),
     }
     mesh::power_state::spawn_expiry();
+    mesh::roster_facts::spawn_refresh();
     system_lifecycle::maintenance::spawn_periodic();
+    system_ops::notify_bridge::spawn_periodic();
     crate::bulk_plans::spawn_prune();
     spawn_ctx_watchers();
     system_storage::storage_quota::spawn_periodic(env.home.clone());
@@ -959,6 +975,28 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
         env.clone(),
     ));
     spawn_dev_source_poll();
+    spawn_model_probe();
+}
+
+fn spawn_model_probe() {
+    match db::startup::shared_config() {
+        Ok(config) => drop(system::periodic::spawn(
+            system::periodic::PeriodicSpec {
+                name: "models.probe",
+                initial_delay: Duration::ZERO,
+                interval: MODEL_PROBE_EVERY,
+                record: system::periodic::Record::FailuresAndChanges,
+            },
+            system::periodic::boxed(move || {
+                let config = Arc::clone(&config);
+                async move {
+                    model::models::probe_backends(&config).await;
+                    Ok(())
+                }
+            }),
+        )),
+        Err(e) => tracing::warn!("model probe not started: {e:#}"),
+    }
 }
 
 fn spawn_dev_source_poll() {
@@ -979,7 +1017,7 @@ fn spawn_dev_source_poll() {
     }
 }
 
-#[derive::orca_route(POST, "/api/hooks/config-source", auth = Public)]
+#[orca::route("/api/hooks/config-source", auth = Public)]
 async fn config_source_webhook_handler(
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
     headers: axum::http::HeaderMap,
@@ -1080,10 +1118,6 @@ fn applied_fleet_document(env: &contract::config::OrcaEnv) -> Option<String> {
 
 fn spawn_ctx_watchers() {
     rollout::watch::spawn(crate::mcp::build_tool_ctx);
-    let make_ctx: views::quick::QuickCtxFactory =
-        Arc::new(|| Ok(crate::mcp::build_tool_ctx(db::startup::shared_config()?)));
-    drop(views::quick::spawn_refresher(Arc::clone(&make_ctx)));
-    drop(views::plugin_updates::spawn_checker(make_ctx));
 }
 
 fn spawn_discovery_refresher(
@@ -1128,8 +1162,13 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
                 }
                 Err(e) => tracing::warn!("[mesh] stale-self eviction: db open failed: {e:#}"),
             }
+            let mdns_on = db::pool::with_read_pooled_or_open(mesh::mdns::enabled)
+                .inspect_err(|e| tracing::warn!("[mesh] mDNS setting unreadable: {e:#}"))
+                .unwrap_or_default();
             if dev::mode::is_dev_overlay_instance(env) {
                 info!("[mesh] dev overlay instance: mDNS disabled (no discovery)");
+            } else if !mdns_on {
+                info!("[mesh] mDNS is off; turn it on with the system's `mdns` setting");
             } else {
                 match mesh::mdns::Mdns::start(ad) {
                     Ok(handle) => {
@@ -1151,13 +1190,13 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     drop(mesh::exec::spawn_liveness_refresher());
     info!("[mesh] liveness refresher armed");
 
-    match mesh::mesh_listener::spawn(pki_dir).await {
-        Ok(handle) => {
-            info!("[mesh] mesh listener up on :{}", db::ports::mesh_port());
-            drop(handle);
-        }
-        Err(e) => tracing::warn!("[mesh] mesh listener spawn failed: {e:#}"),
-    }
+    drop(mesh::mesh_listener::spawn(pki_dir));
+    info!(
+        "[mesh] mesh listener armed on mesh-facing routes, port {}",
+        db::ports::mesh_port()
+    );
+    drop(mesh::join_listener::spawn(pki_dir));
+    drop(mesh::federation_transport::spawn_invite_listener(pki_dir));
 
     drop(mesh::cert_rotation::spawn());
     info!("[mesh] cert-rotation scheduler armed (daily)");
@@ -1348,8 +1387,12 @@ where
     F: FnOnce(axum::extract::Request) -> Fut,
     Fut: Future<Output = axum::response::Response>,
 {
-    if req.uri().path() == "/api" || req.uri().path().starts_with("/api/") {
+    let path = req.uri().path();
+    if path == "/api" || path.starts_with("/api/") {
         return StatusCode::NOT_FOUND.into_response();
+    }
+    if path == "/v1" || path.starts_with("/v1/") {
+        return middleware::unknown_path_status(&req).into_response();
     }
     next(req).await
 }
@@ -1380,7 +1423,7 @@ async fn static_handler(req: axum::extract::Request) -> axum::response::Response
     let Some(provider) = contract::web::resolve(req.uri().path()) else {
         return (
             StatusCode::NOT_FOUND,
-            [(axum::http::header::CONTENT_TYPE, "text/plain")],
+            [(axum::http::header::CONTENT_TYPE, ContentType::Text.as_str())],
             Body::from("no web UI plugin registered — install a web provider (e.g. peacock)"),
         )
             .into_response();
@@ -1391,7 +1434,11 @@ async fn static_handler(req: axum::extract::Request) -> axum::response::Response
         .headers()
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/html"));
+        .is_some_and(|v| {
+            v.trim_start()
+                .to_ascii_lowercase()
+                .starts_with(ContentType::Html.as_str())
+        });
     if is_html {
         resp.extensions_mut().insert(additions);
     }
@@ -1446,7 +1493,7 @@ fn render_web_response(wr: contract::web::WebResponse) -> axum::response::Respon
         builder = builder.header(k, v);
     }
     if !has_ct {
-        builder = builder.header(header::CONTENT_TYPE, "application/octet-stream");
+        builder = builder.header(header::CONTENT_TYPE, ContentType::OctetStream.as_str());
     }
     let body = utils::encoding::base64_decode(&wr.body_b64).unwrap_or_default();
     builder
@@ -1466,7 +1513,7 @@ async fn render_static(
     if provider.route().prefix == "/" && !ui_enabled() {
         return (
             StatusCode::NOT_FOUND,
-            [(header::CONTENT_TYPE, "text/plain")],
+            [(header::CONTENT_TYPE, ContentType::Text.as_str())],
             Body::from("web UI disabled — set settings.ui.enabled = 'true' and restart"),
         )
             .into_response();
@@ -1605,8 +1652,8 @@ async fn dev_proxy_handler(req: axum::extract::Request) -> axum::response::Respo
     resp
 }
 
-#[derive::orca_route(ANY, "/storybook", auth = Public, mount = Dev)]
-#[derive::orca_route(ANY, "/storybook/{*path}", auth = Public, mount = Dev)]
+#[orca::route(ANY, "/storybook", auth = Public, mount = Dev)]
+#[orca::route(ANY, "/storybook/{*path}", auth = Public, mount = Dev)]
 async fn storybook_proxy_handler(req: axum::extract::Request) -> axum::response::Response {
     proxy_to(
         req,
@@ -1734,109 +1781,6 @@ async fn proxy_ws(mut browser: ws::WebSocket, path: String, ws_origin: String) {
     drop(browser.close(None).await);
 }
 
-#[derive::orca_route(GET, "/api/subscribe/fleet-update", auth = Role(Admin))]
-async fn fleet_update_ws_handler(ws: ws::WebSocketUpgrade) -> axum::response::Response {
-    ws.on_upgrade(fleet_update_ws)
-}
-
-async fn fleet_update_ws(mut socket: ws::WebSocket) {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio::sync::broadcast::error::RecvError;
-    use tokio_tungstenite::tungstenite::Message;
-
-    let mut rx = mesh::subscribe::subscribe_fleet_update();
-    loop {
-        let event = tokio::select! {
-            ev = rx.recv() => ev,
-            incoming = socket.next() => match incoming {
-                None | Some(Err(_) | Ok(Message::Close(_))) => break,
-                _ => continue,
-            },
-        };
-        match event {
-            Ok(ev) => {
-                if socket.send(Message::Text(ev.payload.into())).await.is_err() {
-                    break;
-                }
-            }
-            Err(RecvError::Lagged(dropped)) => {
-                let gap = mesh::subscribe::FleetUpdateEvent::of(
-                    &mesh::subscribe::FleetUpdateFrame::Gap { dropped },
-                );
-                if socket
-                    .send(Message::Text(gap.payload.into()))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            Err(RecvError::Closed) => break,
-        }
-    }
-    drop(socket.close(None).await);
-}
-
-const ROSTER_PUSH_TICK: Duration = Duration::from_secs(2);
-
-#[derive::orca_route(GET, "/api/subscribe/systems", auth = Session)]
-async fn systems_ws_handler(
-    ws: ws::WebSocketUpgrade,
-    caller: Option<axum::Extension<contract::CallerIdentity>>,
-    unbound: Option<axum::Extension<dispatch::UnboundCaller>>,
-    config: Option<axum::Extension<Arc<contract::config::Config>>>,
-) -> axum::response::Response {
-    let Some(axum::Extension(cfg)) = config else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "config is not loaded").into_response();
-    };
-    let mut ctx = crate::mcp::build_tool_ctx(cfg);
-    ctx.set_local_transport(false);
-    ctx.set_second_factor(false);
-    if unbound.is_some() {
-        ctx.set_caller(None);
-        ctx.set_unbound(true);
-    }
-    if let Some(axum::Extension(c)) = caller {
-        ctx.set_verified_caller(Some(c.clone()));
-        ctx = ctx.with_auth(c);
-    }
-    ws.on_upgrade(move |socket| systems_ws(socket, ctx))
-}
-
-async fn systems_ws(mut socket: ws::WebSocket, ctx: contract::ToolCtx) {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message;
-
-    let mut tick = tokio::time::interval(ROSTER_PUSH_TICK);
-    let mut last = String::new();
-    loop {
-        tokio::select! {
-            _ = tick.tick() => {}
-            incoming = socket.next() => match incoming {
-                None | Some(Err(_) | Ok(Message::Close(_))) => break,
-                _ => continue,
-            },
-        }
-        let frame = match mesh::systems_roster(&ctx).await {
-            Ok(roster) => mesh::subscribe::SystemsFrame::Roster(roster),
-            Err(e) => mesh::subscribe::SystemsFrame::failed(&e),
-        };
-        let frame = serde_json::to_string(&frame).unwrap_or_default();
-        if frame.is_empty() || frame == last {
-            continue;
-        }
-        if socket
-            .send(Message::Text(frame.clone().into()))
-            .await
-            .is_err()
-        {
-            break;
-        }
-        last = frame;
-    }
-    drop(socket.close(None).await);
-}
-
 struct SocketFrames(
     futures_util::stream::SplitSink<ws::WebSocket, tokio_tungstenite::tungstenite::Message>,
 );
@@ -1882,12 +1826,14 @@ async fn watch_socket(socket: ws::WebSocket, call: dispatch::v1::WatchCall) {
             }
         }
     };
+    let role = call.role();
     let failed = tokio::select! {
         watched = call.run(&mut frames) => watched.err(),
         () = closed => None,
     };
     if let Some(error) = failed {
-        let frame = serde_json::to_vec(&contract::api::ApiError::from(&error)).unwrap_or_default();
+        let body = contract::api::ApiError::from(&error).for_role(role.as_deref());
+        let frame = serde_json::to_vec(&body).unwrap_or_default();
         tool_registry::resource::FrameSink::send(&mut frames, frame).await;
     }
     drop(frames.0.close().await);
@@ -1896,19 +1842,13 @@ async fn watch_socket(socket: ws::WebSocket, call: dispatch::v1::WatchCall) {
 const EXPECTED_ROUTES: &[(&str, HttpMethod)] = &[
     ("/api/health", HttpMethod::Get),
     ("/docs.json", HttpMethod::Get),
-    ("/api/catalog", HttpMethod::Get),
     ("/api/mcp/catalog", HttpMethod::Get),
-    ("/api/catalog/version", HttpMethod::Get),
     ("/api/mcp", HttpMethod::Post),
-    ("/api/subscribe/fleet-update", HttpMethod::Get),
-    ("/api/subscribe/systems", HttpMethod::Get),
     ("/docs", HttpMethod::Get),
     ("/docs/auth.js", HttpMethod::Get),
-    ("/api/auth/bootstrap", HttpMethod::Get),
     ("/api/hooks/config-source", HttpMethod::Post),
     ("/storybook", HttpMethod::Any),
     ("/storybook/{*path}", HttpMethod::Any),
-    ("/api/v1/{name}", HttpMethod::Post),
     ("/v1/openapi.json", HttpMethod::Get),
     ("/version.json", HttpMethod::Get),
     ("/binary", HttpMethod::Get),
@@ -1970,8 +1910,7 @@ fn assemble_router(
         &config.as_ref().map(|c| c.env.clone()).unwrap_or_default(),
     ));
 
-    let (api, spec) = openapi::openapi_router().split_for_parts();
-    openapi::install_spec(spec);
+    let (api, _) = openapi::openapi_router().split_for_parts();
     write_orca_spec_to_disk(specs_dir);
 
     verify_routes()?;
@@ -1986,18 +1925,14 @@ fn assemble_router(
         Ok(cfg) => {
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
             mesh::dispatcher::install(Arc::clone(&ctx));
-            api.nest(
-                RouteMount::Tools.prefix(),
-                dispatch::axum_router(Arc::clone(&ctx))?,
-            )
-            .merge(dispatch::v1::router(
+            api.merge(dispatch::v1::router(
                 ctx,
                 watch_upgrade,
                 middleware::reauthenticate,
             )?)
         }
         Err(e) => {
-            tracing::warn!("Config::load failed, /api/v1/* disabled: {e}");
+            tracing::warn!("Config::load failed, /v1/* disabled: {e}");
             api
         }
     };
@@ -2033,9 +1968,6 @@ fn assemble_router(
     };
     Ok(api
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
-        .layer(axum::Extension(Arc::new(
-            auth::throttle::InviteThrottle::default(),
-        )))
         .layer(axum::middleware::from_fn(middleware::require_tool_role))
         .layer(axum::middleware::from_fn(middleware::require_auth))
         .layer(axum::middleware::from_fn(middleware::log_requests))
@@ -2110,7 +2042,7 @@ mod tests {
     fn a_tools_call_without_a_meta_reads_as_absent() {
         let req = serde_json::json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "system.update", "arguments": {"scope": "fleet"}}
+            "params": {"name": "systems.patch", "arguments": {"scope": "fleet"}}
         });
         assert_eq!(progress_token_probe(&req), Some("absent"));
     }
@@ -2124,7 +2056,7 @@ mod tests {
         ] {
             let req = serde_json::json!({
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": {"name": "system.update", "_meta": {"progressToken": tok}}
+                "params": {"name": "systems.patch", "_meta": {"progressToken": tok}}
             });
             assert_eq!(progress_token_probe(&req), Some(want));
         }
@@ -2231,14 +2163,6 @@ mod tests {
         assert_eq!(json, r#"{"ok":true}"#);
     }
 
-    #[test]
-    fn bootstrap_status_serializes_available_flag() {
-        let yes = serde_json::to_string(&BootstrapStatus { available: true }).unwrap();
-        let no = serde_json::to_string(&BootstrapStatus { available: false }).unwrap();
-        assert_eq!(yes, r#"{"available":true}"#);
-        assert_eq!(no, r#"{"available":false}"#);
-    }
-
     #[tokio::test]
     async fn ping_handler_returns_ok_true_json() {
         let axum::Json(health) = ping_handler().await;
@@ -2288,7 +2212,7 @@ mod tests {
             .await
             .unwrap();
         let js = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(js.contains("/api/auth/web/signin"));
+        assert!(js.contains("/v1/sessions"));
         assert!(!js.contains("{{"));
     }
 
@@ -2389,17 +2313,17 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_catalog_handler_hides_tools_above_the_callers_role() {
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Tool {
             name: String,
         }
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Catalog {
             tools: Vec<Tool>,
         }
         let admin_tool = dispatch::names()
             .into_iter()
-            .find(|n| dispatch::tool_roles::required_role(n) == "admin")
+            .find(|n| dispatch::tool_roles::admission_role(n) == Some("admin"))
             .expect("an admin-gated tool is registered");
         let mut listed = Vec::new();
         for role in ["read", "admin"] {
@@ -2417,7 +2341,12 @@ mod tests {
                 .await
                 .unwrap();
             let body: Catalog = serde_json::from_slice(&bytes).unwrap();
-            listed.push(body.tools.iter().any(|t| t.name == admin_tool));
+            let mcp_name = tool_registry::resource::mcp_name(admin_tool);
+            listed.push(
+                body.tools
+                    .iter()
+                    .any(|t| t.name == admin_tool || t.name == mcp_name),
+            );
         }
         assert_eq!(listed, [false, true]);
     }
@@ -2431,34 +2360,6 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
-    }
-
-    #[tokio::test]
-    async fn bootstrap_status_available_for_loopback_with_no_tokens() {
-        let db_path = scratch_db_path("boot-loopback");
-        let addr: SocketAddr = "127.0.0.1:5555".parse().unwrap();
-        let cleanup = db_path.clone();
-        let axum::Json(status) = db::with_db_path(db_path, async move {
-            bootstrap_status_handler(axum::extract::ConnectInfo(addr)).await
-        })
-        .await;
-        let json = serde_json::to_string(&status).unwrap();
-        assert_eq!(json, r#"{"available":true}"#);
-        std::fs::remove_file(cleanup).ok();
-    }
-
-    #[tokio::test]
-    async fn bootstrap_status_unavailable_for_remote_peer() {
-        let db_path = scratch_db_path("boot-remote");
-        let addr: SocketAddr = "203.0.113.7:5555".parse().unwrap();
-        let cleanup = db_path.clone();
-        let axum::Json(status) = db::with_db_path(db_path, async move {
-            bootstrap_status_handler(axum::extract::ConnectInfo(addr)).await
-        })
-        .await;
-        let json = serde_json::to_string(&status).unwrap();
-        assert_eq!(json, r#"{"available":false}"#);
-        std::fs::remove_file(cleanup).ok();
     }
 
     #[tokio::test]
@@ -2477,7 +2378,7 @@ mod tests {
             .unwrap_or_default()
             .to_owned();
         assert!(
-            ct.starts_with("text/plain"),
+            ct.starts_with(ContentType::Text.as_str()),
             "unexpected content-type: {ct}"
         );
         let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
@@ -2514,7 +2415,7 @@ mod tests {
             .uri("/x")
             .header("host", "example.test")
             .header("connection", "keep-alive")
-            .header("content-type", "application/json")
+            .header(axum::http::header::CONTENT_TYPE, ContentType::Json.as_str())
             .header("x-correlation-id", "abc123")
             .body(axum::body::Body::from(r#"{"k":1}"#))
             .unwrap();
@@ -2547,7 +2448,7 @@ mod tests {
     fn the_declared_routes_are_exactly_the_expected_table() {
         verify_routes().unwrap();
         let mut declared: Vec<(String, &str)> = dispatch::routes::entries()
-            .map(|entry| (entry.served_path(), entry.method.as_str()))
+            .map(|entry| (entry.path.to_owned(), entry.method.as_str()))
             .collect();
         let mut expected: Vec<(String, &str)> = EXPECTED_ROUTES
             .iter()
@@ -2569,10 +2470,10 @@ mod tests {
                 entry.mount != RouteMount::DevServe
                     && ["/api/", "/v1/"]
                         .iter()
-                        .any(|prefix| entry.served_path().starts_with(prefix))
+                        .any(|prefix| entry.path.starts_with(prefix))
             });
             for entry in served {
-                let uri = entry.served_path().replace("{name}", "x");
+                let uri = entry.path;
                 let method = match entry.method {
                     HttpMethod::Post => "POST",
                     HttpMethod::Patch => "PATCH",
@@ -2581,7 +2482,7 @@ mod tests {
                 };
                 let req = axum::extract::Request::builder()
                     .method(method)
-                    .uri(&uri)
+                    .uri(uri)
                     .body(axum::body::Body::empty())
                     .unwrap();
                 let status = router.clone().oneshot(req).await.unwrap().status();
@@ -2706,7 +2607,7 @@ mod tests {
                         + 1;
                     WebResponse {
                         status: 200,
-                        headers: vec![("content-type".into(), "text/plain".into())],
+                        headers: vec![("content-type".into(), ContentType::Text.as_str().into())],
                         body_b64: utils::encoding::base64_encode(format!("v{n}").as_bytes()),
                     }
                 }
@@ -2812,7 +2713,7 @@ mod tests {
             None,
             MockBehavior::Fixed {
                 status: 200,
-                headers: vec![("content-type".into(), "text/html".into())],
+                headers: vec![("content-type".into(), ContentType::Html.as_str().into())],
                 body: b"<html><script>x()</script></html>".to_vec(),
             },
         );
@@ -2908,7 +2809,7 @@ mod tests {
         let no_ct = "/__csp_fixture_no_content_type__";
         for (name, path, ct) in [
             ("csp-html-charset", html, "Text/HTML; charset=utf-8"),
-            ("csp-css", css, "text/css"),
+            ("csp-css", css, ContentType::Css.as_str()),
             ("csp-no-ct", no_ct, ""),
         ] {
             let provider: Arc<dyn contract::web::WebProvider> = Arc::new(MockProvider {
@@ -2953,7 +2854,7 @@ mod tests {
             None,
             MockBehavior::Fixed {
                 status: 200,
-                headers: vec![("content-type".into(), "text/css".into())],
+                headers: vec![("content-type".into(), ContentType::Css.as_str().into())],
                 body: b"body{color:red}".to_vec(),
             },
         );
@@ -2965,7 +2866,7 @@ mod tests {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_owned();
-        assert_eq!(ct, "text/css");
+        assert_eq!(ct, ContentType::Css.as_str());
         let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
         assert_eq!(&bytes[..], b"body{color:red}");
     }
@@ -2992,7 +2893,7 @@ mod tests {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_owned();
-        assert_eq!(ct, "application/octet-stream");
+        assert_eq!(ct, ContentType::OctetStream.as_str());
     }
 
     #[tokio::test]
@@ -3045,14 +2946,14 @@ mod tests {
             None,
             MockBehavior::Fixed {
                 status: 200,
-                headers: vec![("content-type".into(), "application/json".into())],
+                headers: vec![("content-type".into(), ContentType::Json.as_str().into())],
                 body: b"{\"ok\":1}".to_vec(),
             },
         );
         let req = axum::extract::Request::builder()
             .method("POST")
             .uri(path)
-            .header("content-type", "application/json")
+            .header(axum::http::header::CONTENT_TYPE, ContentType::Json.as_str())
             .body(axum::body::Body::from(r#"{"in":true}"#))
             .unwrap();
         let resp = static_handler(req).await;

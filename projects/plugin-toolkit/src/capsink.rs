@@ -187,7 +187,10 @@ mod tests {
         HttpRequest {
             method: "POST".into(),
             url: "https://example.test/x".into(),
-            headers: vec![("accept".into(), "application/json".into())],
+            headers: vec![(
+                "accept".into(),
+                utils::mime::ContentType::Json.as_str().into(),
+            )],
             body: body.to_vec(),
             timeout_ms: None,
             insecure: false,

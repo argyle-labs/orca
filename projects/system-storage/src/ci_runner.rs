@@ -11,7 +11,7 @@ pub const MACOS_SLOT_SUBPATH: &str = "Library/Caches/orca-ci/target";
 
 pub const DEFAULT_CACHE_SUBPATH: &str = ".cache/actcache";
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     verbatim,
     description = "What a runner says about itself. Deliberately a subset of `.runner`: `token` and `uuid` are omitted because a health report is read by more eyes than a credential should be."
@@ -24,13 +24,13 @@ pub struct Registration {
     pub address: String,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct RunnerFile {
     id: i64,
     name: String,
-    #[serde(default)]
+    #[orca(default)]
     labels: Vec<String>,
-    #[serde(default)]
+    #[orca(default)]
     address: String,
 }
 
@@ -48,37 +48,33 @@ pub fn parse_registration(raw: &str) -> Result<Registration> {
     })
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 struct CacheSection {
-    #[serde(default)]
     enabled: Option<bool>,
-    #[serde(default)]
     dir: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 struct WorkdirSection {
-    #[serde(default)]
     workdir_parent: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 struct RunnerSection {
-    #[serde(default)]
+    #[orca(default)]
     envs: HashMap<String, String>,
-    #[serde(default)]
     env_file: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 struct ConfigFile {
-    #[serde(default)]
+    #[orca(default)]
     runner: RunnerSection,
-    #[serde(default)]
+    #[orca(default)]
     cache: CacheSection,
-    #[serde(default)]
+    #[orca(default)]
     container: WorkdirSection,
-    #[serde(default)]
+    #[orca(default)]
     host: WorkdirSection,
 }
 
@@ -188,7 +184,7 @@ pub fn config_dirs(orca_home: Option<&Path>) -> Vec<PathBuf> {
         .collect()
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     rename_all = "snake_case",
     description = "State of the cache directory — the signal that was missing."
@@ -261,7 +257,7 @@ pub fn is_installed(orca_home: Option<&Path>) -> bool {
         .any(|d| d.join(".runner").is_file())
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     description = "Everything orca can say about this host's runner."
 )]

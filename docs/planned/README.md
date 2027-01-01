@@ -4,9 +4,6 @@
 plans. `docs/` top-level is **current state only** (how orca works now). There is
 no `ROADMAP.md`; this directory replaces it.
 
-> Follow-up: split the sections below into per-project folders
-> (`docs/planned/<project>/`). Kept as one file for now.
-
 > **Sequencing:** [`build-order.md`](build-order.md) — the consolidated,
 > dependency-ordered build order across all programs (two parallel lanes:
 > Platform, and Identity→Media), grounding the phases below.
@@ -29,14 +26,14 @@ top-level so that tree stays current-state only):
   per-plugin logic that should move to core (todo backlog; nothing implemented).
 - [`icon-system-followups.md`](icon-system-followups.md) — next-phase icon work
   (metadata-surface exposure, repo social images, Unraid template wiring).
-- [`storage-serving-followups.md`](storage-serving-followups.md) — fix-forward
-  items from the 2026-08-27 SMB cutover incident (unRAID SMB-user reboot
+- [`storage-serving-followups.md`](storage-serving-followups.md) — storage serving-side
+  items (unRAID SMB-user reboot
   durability, daemon-side mount privilege, convergence gaps, mesh-pairing bug).
 
 ---
 
 Canonical sequencing for orca development, grounded in the actual tree.
-Every "shipped" claim cites a file path or a live `#[orca_tool]` verb;
+Every "shipped" claim cites a file path or a live `/v1` resource;
 every "missing" claim names what does not yet exist. When code and this
 file disagree, the code wins — fix this file.
 
@@ -47,10 +44,10 @@ file disagree, the code wins — fix this file.
 A composable tool for unified communication over REST, MCP, and CLI to
 manage a fleet of machines from a single pane of glass: **one orca-core
 binary** on every host in a mesh (augmented by composable, out-of-process
-plugins), **one config repo** as source of truth, and **one tool surface**
-exposed across three surfaces — CLI, REST, and MCP. Every operation is an `#[orca_tool]`
-(`projects/derive` + `projects/dispatch` + `projects/contract`) that
-dispatches identically on all three. The web UI is not in this repo — it
+plugins), **one config repo** as source of truth, and **one API**
+exposed across three surfaces — CLI, REST, and MCP. Every operation is a verb
+on a typed `/v1` resource ([API v1](../api-v1.md)) that dispatches identically
+on all three; plugins only implement seams. The web UI is not in this repo — it
 is the out-of-process [`peacock`](https://github.com/argyle-labs/peacock)
 plugin, which owns the root route via the render-at-path seam
 (`projects/contract/src/web.rs`). The **generic** model layer — the
@@ -102,31 +99,30 @@ target, not the vestige:
 
 ## Phase 0 — Shipped
 
-Grounded end-to-end in tree. The live tool surface spans domains
-(`agent auth config db files host inventory model namespace network notify
-pki plugin schedule schema secrets service spec storage system web`);
-run `orca --help` for the build-current list.
+Grounded end-to-end in tree. The live API is the `/v1` resources in the
+[REST reference](../api/index.md); operations not on it yet are in
+[`../dev/api-cutover-gaps/`](../dev/api-cutover-gaps/README.md).
 
 | Capability | Location |
 |---|---|
-| One-binary CLI / REST / MCP tool surface via `#[orca_tool]` | `projects/{derive,dispatch,contract}` |
-| **Managed Unit** — universal CRUD surface unifying VMs, containers, services, media behind one verb set | `projects/contract/src/unit.rs` + `projects/dispatch/src/unit_surface.rs` |
-| Install / delete / self-update (`system.{install,delete,update,serve_release,build,kill}`); channels stable/beta (dev is a state, not a channel), mesh-relay, pinned versions | `projects/system/src/{install.rs,update.rs,commands.rs}` |
-| In-process scheduler (cron tick, periodic primitive, runs table; `schedule.{list,run,status}`) | `projects/system/src/{scheduler.rs,periodic.rs}` |
-| Host identity / status / system_info collectors (`host.info`, `system.detail`) | `projects/system/src/{host.rs,host_identity.rs,host_status.rs}` |
+| One-binary CLI / REST / MCP surface via `#[orca::object(resource = ...)]` | `projects/{orca-macros-impl,dispatch,tool-registry}` |
+| **Managed Unit** — the seam unifying VMs, containers, services, media as `workloads` | `projects/contract/src/unit.rs` |
+| Install / self-update (`orca system install`, `systems/{id}/update`); channels stable/beta (dev is a state, not a channel), mesh-relay, pinned versions | `projects/system/src/{install.rs,update.rs,commands.rs}` |
+| In-process scheduler (cron tick, periodic primitive, runs table; `systems/{id}/schedules`) | `projects/system/src/{scheduler.rs,periodic.rs}` |
+| Host identity / status collectors (`systems`, `systems/{id}/status`) | `projects/system/src/{host.rs,host_identity.rs,host_status.rs}` |
 | Daemon (HTTP 12000 / HTTPS 12443 / mesh 12002, dual-bind, runtime log levels) | `projects/system-lifecycle/src/daemon.rs` |
-| Config store (SQLite, history, schemas, owner-routing; `config.*`, `schema.*`) | `projects/db/src/config_store.rs` + `projects/db/migrations/` |
-| Mesh: mTLS, mDNS discovery, peer pairing, dispatch, cert rotation (`system.mesh.*`) | `projects/mesh/src` |
-| Secrets store (encrypted SQLite; `secrets.*`) + auth (`auth.*`) + PKI (`pki.*`) | `projects/auth/src/{secrets.rs,pki.rs}` |
-| Namespaces — per-user shareable workspaces (`namespace.*`) | `projects/namespace` |
-| Files surface (`files.{list,read,update,delete,stat,search,tree}`) | `projects/files` |
-| Notifications — unified typed event dispatcher (`notify.send`) | `projects/notifications` |
-| Spec registry (OpenAPI + GraphQL, namespace-assignable; `spec.*`) + parsers | `projects/spec` + `projects/openapi` + `projects/graphql` |
-| Inventory / topology view (`inventory.*`, `network.topology_view`) — drift-detecting, never applies | `projects/orca-inventory` + `projects/system/src/topology/` |
-| Generic model layer — `ModelBackend` trait + `build_backend()` factory + `model.*` registry surface (concrete backends move to plugins) | `projects/model` |
+| Config store (SQLite, history, schemas, owner-routing) | `projects/db/src/config_store.rs` + `projects/db/migrations/` |
+| Mesh: mTLS, mDNS discovery, peer pairing, dispatch, cert rotation (`orca mesh`, `systems`) | `projects/mesh/src` |
+| Secrets store (encrypted SQLite; `secrets`) + auth (`users`, `sessions`) + PKI (`certs`) | `projects/auth/src/{secrets.rs,pki.rs}` |
+| Namespaces — per-user shareable workspaces | `projects/namespace` |
+| Files (`workloads/{id}/files`) | `projects/files` |
+| Notifications — unified typed event dispatcher (`alerts`) | `projects/notifications` |
+| Spec registry (OpenAPI + GraphQL, namespace-assignable) + parsers | `projects/spec` + `projects/openapi` + `projects/graphql` |
+| Inventory / topology (`workloads`) — drift-detecting, never applies | `projects/orca-inventory` + `projects/system/src/topology/` |
+| Generic model layer — `ModelBackend` trait + `build_backend()` factory + `models` resource (concrete backends move to plugins) | `projects/model` |
 | Container reconciler (Docker/LXC via CLI — **auto-start only**, not config reconcile) | `projects/containers/src/reconciler.rs` |
-| Storage client (`storage.{list,shares,mount,unmount,recover}`) — NFS/SMB **client** side | `projects/system-storage/src/storage_tools.rs` |
-| Service backup/restore/deploy/status (`service.*`) | `projects/system-services/src/service_tools.rs` + `projects/service` |
+| Storage client (`shares`) — NFS/SMB **client** side | `projects/system-storage/src/storage_tools.rs` |
+| Service backup/restore/deploy/status | `projects/system-services/src/service_tools.rs` + `projects/service` |
 | Interactive REPL + background agent jobs + session logs | `projects/conversation` |
 
 ### Plugin system — shipped
@@ -135,8 +131,8 @@ run `orca --help` for the build-current list.
 |---|---|
 | Out-of-process subprocess plugins (JSON frames over UDS, capability-delegated) | `projects/plugin-proto` + `projects/plugin-loader/src/{supervisor.rs,capability.rs}` |
 | Capability delegation — plugins call back to daemon for `http.request` / `db.op` / `secret.op`, keeping reqwest/rusqlite in the daemon | `projects/plugin-loader/src/capability.rs` |
-| Plugin authoring gateway (single dep: `plugin-toolkit`; `#[orca_tool]` + `serve`) | `projects/plugin-toolkit` + `projects/plugin-toolkit-build` + `projects/macro-runtime` |
-| Manifest / MCP plugins (`orca-plugin.toml` → external MCP server; `plugin.*`) | `projects/runtime` (crate `plugins`) + `db::plugin_manifest` |
+| Plugin authoring gateway (single dep: `plugin-toolkit`; seam facets + `serve`) | `projects/plugin-toolkit` + `projects/plugin-toolkit-build` + `projects/orca` |
+| Manifest / MCP plugins (`orca-plugin.toml` → external MCP server; `plugins`) | `projects/runtime` (crate `plugins`) + `db::plugin_manifest` |
 | First-party plugins as standalone repos (proxmox, docker, dockge, unraid, nfs, smb, plex, jellyfin, arr, ollama, lmstudio, mcp, ntfy, homeassistant, peacock) | `argyle-labs/*` |
 
 > Thin-by-architecture is complete through Phase C (PRs #18–#45): the plugin
@@ -170,9 +166,8 @@ the shipped `start`/`stop`), provided by the proxmox plugin.
 **Exit** — `reconcile` is a no-op on every Proxmox CT; `pct start` via
 orca succeeds only when the inner service comes up healthy; zero diverged
 keys for 7 consecutive days; the hand-maintained `lxcs/*.sh` scripts retired
-under the parity rule. **Driver:** a 2026-06-01 media-host restore — silent
-repo↔live drift, manual `sed` to re-point binds, plex came up
-enabled-but-inactive.
+under the parity rule. **Why:** repo↔live drift is silent today, and a restored guest can come up
+with stale binds and its service enabled but inactive.
 
 ### 1.2 Host update lifecycle — packages + drivers + reboot
 
@@ -180,9 +175,7 @@ enabled-but-inactive.
 package updates for `apt`/`apk`/`brew` (`commands.rs:879`). Update channels are
 **stable + beta** only (dev is a *state*, not a channel — `DevMode` in `Config`;
 `None` marker ≡ stable). Unraid self-update persists the binary to appdata and
-converges to USB at boot; the full plugin-management surface exists on the
-`argyle-labs/unraid` plugin (`unraid.install_plugin` / `plugins` /
-`plugin_install_operations`).
+converges to USB at boot.
 
 **Missing** — package drivers for `dnf`/`pacman`/`pkg`/`opkg`; declarative
 `updates.toml` (schedule / security-apply / hold / reboot-window); GPU +
@@ -213,29 +206,26 @@ gate wired into the reconcile (1.1) and reboot (1.2) paths.
 ### 1.5 Storage — server side
 
 **Have** — client side is shipped (§Phase 0 `storage.*`, nfs/smb plugins). The
-mesh-wide **share/mount desired-state model landed** (rc.47, orca #187): two
+mesh-wide **share/mount desired-state model** has two
 replicated entities — Share (defined once, mesh-wide) and Mount (per-host desired
 placement) — plus a convergence loop that materializes each host's own mounts.
-Surface is `storage.share.*` / `storage.mount.*`, wired via
-`#[endpoint_resource]` in `projects/system/src/{shares,mounts}.rs` (the mount
-imperatives fold onto `storage.mount.update{action=apply|unmount|recover}` and
-capacity onto `storage.detail{view=usage}` in `storage_tools.rs`); the
+Surface is the `shares` resource: mounts are its `placements` and exports its
+`exported` flag, both set with `PATCH /v1/shares/{id}`; the
 convergence + native-mount apply path lives in
 `projects/system/src/{mount_converge,mount_exec}.rs`. Design record:
 [`design/nfs-share-model.md`](../design/nfs-share-model.md).
 
 **Missing** — NFS export + SMB share reconcilers (the *serving* side), Avahi/WSD
 advertise, gateway-mode detection, runtime health + failover across a share's
-ordered sources. **Driver:** a 2026-08-27 `data` NFS→SMB cutover — a host reboot
-corrupted samba's `orca`→unix mapping (tcon `rc -13` fleet-wide), the daemon
-could not mount without a `sudo -n` allowance, and the mounts were hand-run and
-non-durable. Concrete items:
+ordered sources. **Why:** an unRAID reboot can break samba's `orca`→unix mapping, and the
+daemon cannot mount without a `sudo -n` allowance. Concrete items:
 [`storage-serving-followups.md`](storage-serving-followups.md).
 
 ### 1.6 Backup — native-API-first + PBS
 
-**Have** — `service.backup` / `service.restore` via `BackupArtifact`
-(`service_tools.rs:151`); per-service native endpoints via OpenAPI.
+**Have** — service backup and restore via `BackupArtifact`
+(`projects/system-services/src/service_tools.rs`); running one has no `/v1`
+operation yet ([gaps](../dev/api-cutover-gaps/README.md#activities)).
 
 **Missing** — PBS plugin, native-first per-service verbs on the canonical
 surface, restore-drill harness, offsite destination.
@@ -250,7 +240,7 @@ diff+apply. Greenfield.
 **Have** — `uninstall` is an in-process helper (`cmd_uninstall_report`),
 `pair` is a CLI helper (`cmd_mesh_pair`) — neither is a tool surface yet.
 
-**Missing** — `system.doctor`, `system.uninstall` as first-class tools,
+**Missing** — doctor and uninstall as `/v1` operations,
 and a host-decommission flow (drain → deregister → wipe secrets/certs).
 
 ### 1.9 Agent surface + plugin-supplied agents and backends
@@ -271,8 +261,8 @@ presentation (emoji, dispatch tagline) is read from each agent's own
 frontmatter — core names zero agents. The audit-default agent is config-driven.
 
 **Blocks on** — **LLM backends as plugins** (the `projects/model` retirement
-above), and the `orca agents` CLI surface shape above. The plugin-supplied-roster
-half has landed; the LLM-backend-as-plugin half has not.
+above), and the `orca agents` CLI surface shape above. The plugin-supplied roster
+exists; LLM backends as plugins do not.
 
 ---
 

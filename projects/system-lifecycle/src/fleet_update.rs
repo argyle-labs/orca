@@ -1,15 +1,13 @@
 use std::time::Duration;
 
-use anyhow::{Context, Result};
-use derive_tool::orca_tool;
+use anyhow::Result;
 
 use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 use mesh::fleet_targets::{Target, fleet_targets};
 use mesh::subscribe::{self, FleetUpdateEvent, FleetUpdateFrame};
 pub use system::fleet::{FleetPluginResult, FleetSystemResult, FleetUpdateOutput, UpdateRowStatus};
-use system_plugins::plugin_manager::{
-    PluginListArgs, PluginLoadStatus, PluginUpdateArgs, PluginUpdateOutput,
-};
+use system_plugins::plugin_manager::{PluginLoadStatus, PluginUpdateArgs, PluginUpdateOutput};
+use system_plugins::plugins::{PluginList, PluginUpdate, every_plugin, update_of, update_outcome};
 
 const HEALTH_GATE_POLL: Duration = Duration::from_secs(5);
 fn run_record_path(started: &utils::time::Timestamp) -> Option<std::path::PathBuf> {
@@ -89,8 +87,8 @@ fn lock_is_stale(started: &str, now: &utils::time::Timestamp) -> bool {
         > i64::try_from(FLEET_LOCK_TTL.as_secs()).unwrap_or(i64::MAX)
 }
 
-#[derive::orca_struct(no_schema, default, verbatim, no_clone, no_debug)]
-#[serde(default)]
+#[orca::object(no_schema, default, verbatim, no_clone, no_debug)]
+#[orca(default)]
 struct LockRecord {
     host: String,
     pid: Option<u32>,
@@ -258,7 +256,7 @@ pub async fn health_gate(
             self_only: true,
             ..Default::default()
         };
-        match dispatch_at::<crate::commands::SystemUpdate>(t, probe, &probe_ctx).await {
+        match crate::commands::update_at(t, probe, &probe_ctx).await {
             Ok(SystemUpdateResult::Update(out)) if gate_converged(&out, target) => {
                 streak += 1;
                 if streak >= timing.stable {
@@ -324,9 +322,7 @@ async fn run_system(t: &Target, leg: Leg<'_>, ctx: &contract::ToolCtx) -> FleetS
         row.reason = Some(ASLEEP_SKIPPED.into());
         return row;
     }
-    match dispatch_at::<crate::commands::SystemUpdate>(t, leg_args(leg), &leg_ctx(ctx, execute))
-        .await
-    {
+    match crate::commands::update_at(t, leg_args(leg), &leg_ctx(ctx, execute)).await {
         Ok(SystemUpdateResult::Update(out)) => {
             row.current = Some(out.current_version.clone());
             row.target.clone_from(&out.latest);
@@ -422,13 +418,7 @@ async fn run_plugins(
     if !t.is_local && db::reachability::is_asleep(&t.peer_id) {
         return;
     }
-    let list = match dispatch_at::<system_plugins::plugin_manager::PluginList>(
-        t,
-        PluginListArgs::default(),
-        ctx,
-    )
-    .await
-    {
+    let list = match dispatch_at::<PluginList>(t, every_plugin(), ctx).await {
         Ok(l) => l,
         Err(e) => {
             out.errors
@@ -438,7 +428,7 @@ async fn run_plugins(
     };
 
     let (installed, pinned): (Vec<_>, Vec<_>) = list
-        .plugins
+        .items
         .into_iter()
         .filter(|p| {
             matches!(
@@ -467,29 +457,57 @@ async fn run_plugins(
 
     if mode.execute {
         for p in installed {
-            let row = probe_or_apply(t, &p.name, p.installed_version.clone(), mode, ctx).await;
+            let row = probe_or_apply(
+                t,
+                PluginLeg {
+                    id: &p.id,
+                    name: &p.name,
+                    installed: p.installed_version.clone(),
+                },
+                mode,
+                ctx,
+            )
+            .await;
             out.plugins.push(row);
         }
         return;
     }
-    let probes = installed
-        .iter()
-        .map(|p| probe_or_apply(t, &p.name, p.installed_version.clone(), mode, ctx));
+    let probes = installed.iter().map(|p| {
+        probe_or_apply(
+            t,
+            PluginLeg {
+                id: &p.id,
+                name: &p.name,
+                installed: p.installed_version.clone(),
+            },
+            mode,
+            ctx,
+        )
+    });
     out.plugins.extend(futures::future::join_all(probes).await);
+}
+
+struct PluginLeg<'a> {
+    id: &'a utils::id::Id,
+    name: &'a str,
+    installed: Option<String>,
 }
 
 async fn probe_or_apply(
     t: &Target,
-    name: &str,
-    installed: Option<String>,
+    leg: PluginLeg<'_>,
     mode: RollMode<'_>,
     ctx: &contract::ToolCtx,
 ) -> FleetPluginResult {
+    let PluginLeg {
+        id,
+        name,
+        installed,
+    } = leg;
     let args = PluginUpdateArgs {
         unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
         expected_digests: Vec::new(),
-        name: Some(name.to_owned()),
-        id: None,
+        system: None,
         all_systems: None,
         version: mode.version.map(str::to_owned),
         prereleases: system_plugins::plugin_fetch::Prereleases::included(mode.prerelease),
@@ -510,12 +528,9 @@ async fn probe_or_apply(
         row.reason = Some(PREDATES_INSTALL_RECORDS.to_owned());
         return row;
     }
-    match dispatch_at::<system_plugins::plugin_manager::PluginUpdate>(
-        t,
-        args,
-        &leg_ctx(ctx, mode.execute),
-    )
-    .await
+    match dispatch_at::<PluginUpdate>(t, update_of(id, args), &leg_ctx(ctx, mode.execute))
+        .await
+        .and_then(update_outcome)
     {
         Ok(out) => {
             (row.status, row.reason, row.applied) = plugin_row_outcome(&out);
@@ -973,6 +988,24 @@ impl system::fleet::PluginFleetUpdateHook for MeshPluginFleetUpdateHook {
         let targets = plugin_targets(fleet_targets()?, &req.scope)?;
         plugin_fleet_update(&targets, &req, ctx).await
     }
+
+    fn fleet_pin(&self, plugin: &str) -> Result<Option<String>> {
+        Ok(crate::plugin_pin::HeldPlugins::load()?
+            .of(plugin, crate::update_pin::FLEET_SCOPE)
+            .map(str::to_owned))
+    }
+
+    async fn set_fleet_pin(
+        &self,
+        plugin: &str,
+        version: Option<&str>,
+        ctx: &contract::ToolCtx,
+    ) -> Result<()> {
+        match version {
+            Some(version) => crate::plugin_pin::set_plugin_pin(plugin, version, None, ctx).await,
+            None => crate::plugin_pin::clear_plugin_pin(plugin, None),
+        }
+    }
 }
 
 fn plugin_targets(
@@ -1018,84 +1051,6 @@ async fn plugin_fleet_update(
     Ok(system::fleet::PluginFleetOutput {
         rows: out.plugins,
         errors: out.errors,
-    })
-}
-
-fn newest_record_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| {
-            n.starts_with("fleet-update-")
-                && std::path::Path::new(n)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        })
-        .collect();
-    names.sort();
-    names.pop().map(|n| dir.join(n))
-}
-
-#[derive::orca_struct(omit_empty, default, no_clone)]
-pub struct FleetUpdateStatusOutput {
-    #[orca(description = "The roll itself, exactly as the run record has it.")]
-    pub run: Option<FleetUpdateOutput>,
-    #[orca(description = "Absolute path of the record this came from.")]
-    pub run_record: Option<String>,
-    #[orca(
-        description = "Seconds since the record was last written. A roll updates it after every host, so a small age means one is probably still running and a large one means this is the last completed roll. Stated as an age rather than \"running: true/false\" because a controller killed mid-roll leaves a record that nothing will ever finish, and claiming it is live would be a guess."
-    )]
-    pub record_age_secs: Option<u64>,
-    #[orca(description = "Why there is nothing to report, when there is nothing.")]
-    pub note: Option<String>,
-}
-
-#[derive::orca_struct(args, copy)]
-#[orca(default)]
-pub struct FleetUpdateStatusArgs {}
-
-#[orca_tool(
-    id = "571ac827-75cf-7dd5-986c-1df54473e9c2",
-    domain = "system",
-    verb = "update.status",
-    description = "Report the outcome of the most recent fleet roll on this host.\n\nA fleet roll takes longer than an MCP client's idle timeout, so the client aborts and the operator is left genuinely unsure what applied — the call reported failure while having done real, partial work (#626). The roll already writes a run record after EVERY host; nothing could read it back, so recovering the outcome meant SSH and a JSON file by hand.\n\nRead-only: it reports what a roll recorded, and never starts or resumes one."
-)]
-fn fleet_update_status(
-    _args: FleetUpdateStatusArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<FleetUpdateStatusOutput> {
-    let Some(dir) =
-        contract::config::paths::orca_home().map(|h| h.join(contract::config::APP_LOGS_SUBDIR))
-    else {
-        return Ok(FleetUpdateStatusOutput {
-            note: Some("no orca home on this host, so no run records are kept".into()),
-            ..Default::default()
-        });
-    };
-    let Some(path) = newest_record_in(&dir) else {
-        return Ok(FleetUpdateStatusOutput {
-            note: Some(format!(
-                "no fleet-update run record under {}",
-                dir.display()
-            )),
-            ..Default::default()
-        });
-    };
-    let raw = std::fs::read_to_string(&path)
-        .with_context(|| format!("read run record {}", path.display()))?;
-    let run: FleetUpdateOutput = serde_json::from_str(&raw)
-        .with_context(|| format!("parse run record {}", path.display()))?;
-    let record_age_secs = std::fs::metadata(&path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .map(|d| d.as_secs());
-    Ok(FleetUpdateStatusOutput {
-        run: Some(run),
-        run_record: Some(path.display().to_string()),
-        record_age_secs,
-        note: None,
     })
 }
 
@@ -1272,8 +1227,11 @@ mod tests {
             contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
         let row = probe_or_apply(
             &target,
-            "bazarr",
-            Some("0".into()),
+            PluginLeg {
+                id: &utils::id::Id::mint(),
+                name: "bazarr",
+                installed: Some("0".into()),
+            },
             RollMode {
                 execute: true,
                 prerelease: false,
@@ -1409,20 +1367,11 @@ mod tests {
     async fn an_unpinned_roll_skips_and_lists_a_pinned_system() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let (rolling, out) = db::with_db_path(tmp.path().join("orca.db"), async {
-            let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
-                tmp.path(),
-            )));
             db::pool::Db::process()
                 .write(|c| db::settings::set(c, db::config_store::LOCAL_SYSTEM_ID_SETTING, PINNED))
                 .expect("seed local id");
-            crate::update_pin::update_pin_set(
-                crate::update_pin::UpdatePinSetArgs {
-                    version: "1.2.3".into(),
-                    id: Some(PINNED.parse().expect("system id")),
-                },
-                &ctx,
-            )
-            .expect("pin set");
+            crate::update_pin::set_pin("1.2.3", Some(&PINNED.parse().expect("system id")))
+                .expect("pin set");
             let mut run = FleetRun {
                 out: FleetUpdateOutput::default(),
                 record: None,
@@ -1445,9 +1394,9 @@ mod tests {
         use contract::{OrcaTool, OrcaToolDef};
         use std::sync::Arc;
 
-        #[derive::orca_struct(verbatim, no_clone, no_debug)]
+        #[orca::object(verbatim, no_clone, no_debug)]
         struct A;
-        #[derive::orca_struct(verbatim, no_clone, partial_eq)]
+        #[orca::object(verbatim, no_clone, partial_eq)]
         struct Out {
             ran_local: bool,
         }
@@ -1489,46 +1438,34 @@ mod tests {
     }
 
     #[test]
-    fn declares_no_empty_domain_update_tool() {
+    fn the_systems_update_action_is_registered() {
         assert!(
-            dispatch::cli::ops().all(|o| !o.domain.is_empty()),
-            "no op may register with an empty domain"
+            dispatch::cli::ops().any(|o| o.domain == "systems.update" && o.verb == "create"),
+            "systems/{{id}}/update must register its CLI op"
         );
+        assert!(dispatch::required_role("systems.update.create").is_some());
     }
 
     #[test]
-    fn bare_orca_update_is_a_cli_alias_for_system_update() {
-        let root = dispatch::cli::build_root(clap::Command::new("orca"));
-        let m = root
-            .clone()
-            .try_get_matches_from(["orca", "update"])
-            .expect("`orca update` must parse");
-        let (name, sub) = m.subcommand().expect("update subcommand present");
-        assert_eq!(name, "update");
-        assert_eq!(sub.get_one::<String>("id"), None);
-        assert!(
-            root.clone()
-                .try_get_matches_from(["orca", "update", "--scope", "fleet"])
-                .is_err(),
-            "`--scope` must no longer parse"
-        );
-        assert!(
-            root.clone()
-                .try_get_matches_from(["orca", "update", "--execute"])
-                .is_err(),
-            "`--execute` must no longer parse"
-        );
-        let m = root
-            .try_get_matches_from(["orca", "update", "--fleet-option", "prerelease"])
-            .expect("`orca update --fleet-option` must parse");
-        let (_, sub) = m.subcommand().unwrap();
-        assert!(
-            sub.get_many::<crate::commands::FleetOption>("fleet_options")
-                .is_some_and(|mut o| o.any(|f| *f == crate::commands::FleetOption::Prerelease))
-        );
+    fn systems_update_create_takes_a_one_shot_version() {
+        let matches = dispatch::cli::build_root(clap::Command::new("orca"))
+            .try_get_matches_from([
+                "orca",
+                "systems",
+                "update",
+                "create",
+                "--id",
+                "0190a1b2-0000-7000-8000-000000000001",
+                "--version",
+                "1.2.3",
+            ])
+            .unwrap();
+        let (_, systems) = matches.subcommand().unwrap();
+        let (_, update) = systems.subcommand().unwrap();
+        let (_, create) = update.subcommand().unwrap();
         assert_eq!(
-            dispatch::cli::alias_target("update"),
-            Some(("system", "update"))
+            create.get_one::<String>("version").map(String::as_str),
+            Some("1.2.3")
         );
     }
 
@@ -1982,55 +1919,5 @@ mod tests {
     #[test]
     fn no_gate_skew_when_nothing_was_applied() {
         assert!(gate_skew_note("0.2.1-rc.7", &[]).is_none());
-    }
-
-    #[test]
-    fn the_newest_record_is_the_one_reported() {
-        let dir = tempfile::tempdir().unwrap();
-        for name in [
-            "fleet-update-2026-09-26T04-05-54Z.json",
-            "fleet-update-2026-09-29T02-53-40Z.json",
-            "fleet-update-2026-09-27T19-43-21Z.json",
-        ] {
-            std::fs::write(dir.path().join(name), "{}").unwrap();
-        }
-        let got = newest_record_in(dir.path()).unwrap();
-        assert!(
-            got.ends_with("fleet-update-2026-09-29T02-53-40Z.json"),
-            "got: {}",
-            got.display()
-        );
-    }
-
-    #[test]
-    fn unrelated_files_in_the_log_dir_are_not_run_records() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("daemon.log"), "x").unwrap();
-        std::fs::write(dir.path().join("fleet-update-notes.txt"), "x").unwrap();
-        assert!(newest_record_in(dir.path()).is_none());
-    }
-
-    #[test]
-    fn an_empty_log_dir_reports_nothing_rather_than_failing() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(newest_record_in(dir.path()).is_none());
-    }
-
-    #[test]
-    fn a_persisted_roll_reads_back_as_status() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("fleet-update-2026-09-29T02-53-40Z.json");
-        let out = FleetUpdateOutput {
-            dry_run: false,
-            notes: vec!["kolvo: applied 0.2.1-rc.8".into()],
-            ..Default::default()
-        };
-        persist(&out, Some(&path));
-
-        let found = newest_record_in(dir.path()).expect("record found");
-        let raw = std::fs::read_to_string(&found).unwrap();
-        let back: FleetUpdateOutput = serde_json::from_str(&raw).unwrap();
-        assert!(!back.dry_run);
-        assert_eq!(back.notes, vec!["kolvo: applied 0.2.1-rc.8".to_owned()]);
     }
 }

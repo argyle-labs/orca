@@ -1,5 +1,0 @@
-reclaim.apply
-reclaim.monitor
-reclaim.plan
-reclaim.policy.show
-reclaim.policy.upsert

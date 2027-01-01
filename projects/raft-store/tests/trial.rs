@@ -611,6 +611,9 @@ impl NodeProcess {
             "raft-node"
         )?));
         command
+            .env("HOME", root)
+            .env("ORCA_HOME", root.join(".orca"))
+            .env_remove("ORCA_DB_PATH")
             .arg(id.to_string())
             .arg("127.0.0.1:0")
             .arg(dir)
@@ -648,6 +651,11 @@ impl NodeProcess {
     async fn initialize(&mut self, voters: &str) -> Result<()> {
         let mut stdin = self.child.stdin.take().context("raft-node stdin")?;
         stdin.write_all(format!("{voters}\n").as_bytes()).await?;
+        Ok(())
+    }
+
+    async fn stop(mut self) -> Result<()> {
+        self.child.kill().await?;
         Ok(())
     }
 
@@ -761,6 +769,9 @@ async fn process_cluster_resource_use_and_sigkill_failover() -> Result<()> {
         killed_at.elapsed()
     ))?;
     let status = killed.child.wait().await?;
+    for node in nodes {
+        node.stop().await?;
+    }
     report(&format!("killed leader exited with {status}"))
 }
 

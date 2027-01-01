@@ -2,13 +2,12 @@ use crate::sessions::context::ProjectContext;
 use crate::sessions::session::Session;
 use anyhow::Result;
 use contract::ToolCtx;
-use derive_tool::orca_tool;
 use model::buffer_sink;
 use model::resolve::{self, Resolution};
 use serde_json::json;
 use utils::sync::LockExt;
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -22,7 +21,7 @@ pub enum AgentCreateAction {
     Run,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct AgentRunArgs {
     #[arg(long, value_enum, default_value = "run")]
     #[orca(
@@ -43,10 +42,10 @@ pub struct AgentRunArgs {
     pub prompt: String,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct AgentRunOutput {
     #[orca(
-        description = "Raw text returned by the local/server run, OR a JSON envelope `{action:\"delegate_to_claude_code\", agent, agent_prompt, task}` the caller must execute itself."
+        description = "Raw text returned by the local/server run, OR a JSON envelope `{action:\"delegate_to_agent_host\", agent, agent_prompt, task}` the caller must execute itself."
     )]
     pub output: String,
     #[orca(
@@ -55,13 +54,7 @@ pub struct AgentRunOutput {
     pub delegated: bool,
 }
 
-#[orca_tool(
-    id = "47999857-3a9e-73fc-8d8a-0ca818922e0b",
-    domain = "agent",
-    verb = "create",
-    description = "Delegate a task to an orca agent. The model used is resolved via the `model.*` registry — per-agent pin (`agent.<name>.model_id` setting) wins, otherwise the global `is_default` model row. Prefer deterministic tools (read_doc, search_docs, list_services, etc.) over this — only use when the task genuinely needs language model reasoning. `action=run` (the default and only action) executes the agent."
-)]
-async fn agent_run(args: AgentRunArgs, ctx: &ToolCtx) -> Result<AgentRunOutput> {
+pub async fn agent_run(args: AgentRunArgs, ctx: &ToolCtx) -> Result<AgentRunOutput> {
     let AgentCreateAction::Run = args.action;
     let config = &*ctx.config;
     let agent = args.agent.as_str();
@@ -83,14 +76,14 @@ async fn agent_run(args: AgentRunArgs, ctx: &ToolCtx) -> Result<AgentRunOutput> 
                 delegated: false,
             })
         }
-        Resolution::ServerClaude(m) => {
+        Resolution::Server(m) => {
             let out = run_session(&full_prompt, config, Some(m)).await?;
             Ok(AgentRunOutput {
                 output: out,
                 delegated: false,
             })
         }
-        Resolution::DelegateToClaudeCode => Ok(AgentRunOutput {
+        Resolution::DelegateToAgentHost => Ok(AgentRunOutput {
             output: delegate_envelope(agent, prompt, config)?,
             delegated: true,
         }),
@@ -119,7 +112,7 @@ fn delegate_envelope(
     let agent_prompt = agents::resolve::load_agent_prompt(agent, config)
         .ok_or_else(|| anyhow::anyhow!("agent not found: {agent}"))?;
     let envelope = json!({
-        "action": "delegate_to_claude_code",
+        "action": "delegate_to_agent_host",
         "agent": agent,
         "agent_prompt": agent_prompt,
         "task": prompt,

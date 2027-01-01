@@ -30,7 +30,7 @@ fn announce(
     writeln!(out, "[orca dev serve]   GET /binary         — binary bytes")?;
     writeln!(
         out,
-        "[orca dev serve] On each peer: orca update --source http://<host-i-ip>:{port}"
+        "[orca dev serve] Peers with dev source http://<host-i-ip>:{port} pull each new build"
     )
 }
 
@@ -88,7 +88,7 @@ impl Srv {
     }
 }
 
-#[derive::orca_route(GET, "/version.json", auth = Public, mount = DevServe, state = Srv)]
+#[orca::route("/version.json", auth = Public, mount = DevServe)]
 async fn version_handler(State(srv): State<Srv>) -> impl IntoResponse {
     if let Err(e) = srv.ensure_fresh().await {
         (
@@ -102,7 +102,7 @@ async fn version_handler(State(srv): State<Srv>) -> impl IntoResponse {
     }
 }
 
-#[derive::orca_route(GET, "/binary", auth = Public, mount = DevServe, state = Srv)]
+#[orca::route("/binary", auth = Public, mount = DevServe)]
 async fn binary_handler(State(srv): State<Srv>) -> impl IntoResponse {
     if let Err(e) = srv.ensure_fresh().await {
         (
@@ -113,7 +113,10 @@ async fn binary_handler(State(srv): State<Srv>) -> impl IntoResponse {
     } else {
         let bytes = srv.cache.read().await.bytes.clone();
         (
-            [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+            [(
+                axum::http::header::CONTENT_TYPE,
+                utils::mime::ContentType::OctetStream.as_str(),
+            )],
             bytes,
         )
             .into_response()

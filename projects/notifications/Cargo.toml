@@ -12,12 +12,12 @@ path = "src/lib.rs"
 [features]
 default = ["config", "store"]
 config = ["dep:toml"]
-store = ["dep:tls", "dep:db", "dep:rusqlite", "dep:mail-send", "dep:smtp-proto", "dep:gethostname", "dep:rustls-platform-verifier", "dep:tokio-rustls"]
+store = ["dep:tls", "dep:db", "dep:mail-send", "dep:smtp-proto", "dep:gethostname", "dep:rustls-platform-verifier", "dep:tokio-rustls"]
 
 [dependencies]
-macro-runtime = { workspace = true }
+orca = { workspace = true }
 db = { workspace = true, optional = true }
-rusqlite = { workspace = true, optional = true }
+contract = { workspace = true }
 utils = { workspace = true, features = ["reactor"] }
 tls = { workspace = true, optional = true }
 serde = { workspace = true }
@@ -33,11 +33,11 @@ rustls-platform-verifier = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 tracing = { workspace = true }
 
-derive = { workspace = true }
 
 clap = { workspace = true }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 db = { workspace = true, default-features = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["macros"] }
 

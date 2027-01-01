@@ -212,15 +212,18 @@ fn test_agent_prompt_loads_from_filesystem() {
 #[test]
 fn test_model_parse() {
     let specs = vec![
-        ("claude-sonnet-4-6", true),
-        ("claude:claude-opus-4-6", true),
+        ("backend:remote:big", true),
         ("lmstudio:qwen3", false),
         ("some-local-model", false),
     ];
 
-    for (spec, is_claude) in specs {
-        let is_claude_result = spec.starts_with("claude-") || spec.starts_with("claude:");
-        assert_eq!(is_claude_result, is_claude, "failed for: {spec}");
+    for (spec, is_backend) in specs {
+        let parsed = contract::config::Model::parse(spec);
+        assert_eq!(
+            matches!(parsed, contract::config::Model::Backend { .. }),
+            is_backend,
+            "failed for: {spec}"
+        );
     }
 }
 
@@ -265,7 +268,7 @@ fn collect_typeless(node: &JsonRpcValue, path: &str, out: &mut Vec<String>) {
 
 fn force_link_registry_crates() {
     assert!(size_of::<spec::SpecUpdateArgs>() < usize::MAX);
-    assert!(size_of::<plugins::plugins::PluginUpdateArgs>() < usize::MAX);
+    assert!(size_of::<system_plugins::plugin_manager::PluginUpdateArgs>() < usize::MAX);
 }
 
 #[test]
@@ -290,47 +293,5 @@ fn mcp_tools_list_has_no_typeless_properties() {
         "MCP tools/list has {} typeless input-schema properties (would fail the whole list): {:#?}",
         offenders.len(),
         offenders
-    );
-}
-
-#[test]
-fn previously_broken_value_properties_are_now_typed() {
-    force_link_registry_crates();
-    let defs = dispatch::mcp_definitions();
-
-    let mut found_variables = false;
-    let mut found_data_value = false;
-
-    for tool in &defs {
-        let Some(props) = tool["inputSchema"]["properties"].as_object() else {
-            continue;
-        };
-        for target in ["variables", "dataValue"] {
-            if let Some(prop) = props.get(target) {
-                assert!(
-                    resolves_to_type(prop),
-                    "tool {} property `{target}` is still typeless: {prop}",
-                    tool["name"]
-                );
-                assert_eq!(
-                    prop["type"], "object",
-                    "`{target}` should be an open object"
-                );
-                match target {
-                    "variables" => found_variables = true,
-                    "dataValue" => found_data_value = true,
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    assert!(
-        found_variables,
-        "no tool exposed a `variables` property — inventory not linked?"
-    );
-    assert!(
-        found_data_value,
-        "no tool exposed a `dataValue` property — inventory not linked?"
     );
 }

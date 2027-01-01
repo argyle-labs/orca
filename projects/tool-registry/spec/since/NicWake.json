@@ -1,0 +1,7 @@
+{
+  "NicWake.deviceWakeup": "0.2.28",
+  "NicWake.error": "0.2.28",
+  "NicWake.iface": "0.2.28",
+  "NicWake.supportsWakeOn": "0.2.28",
+  "NicWake.wakeOn": "0.2.28"
+}

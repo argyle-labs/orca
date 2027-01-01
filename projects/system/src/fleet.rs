@@ -1,4 +1,4 @@
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     default,
@@ -23,12 +23,12 @@ pub enum UpdateRowStatus {
     Unknown,
 }
 
-#[derive::orca_struct(default)]
+#[orca::object(default)]
 pub struct FleetSystemResult {
     #[orca(description = "Display hostname of the host.")]
     pub host: String,
     #[orca(
-        description = "The system's id; empty for the local host.\n\nSystems are addressed by this id, and orca resolves routes to reach them. It is the same value `system.health` reports as `machineId`, and it is stored in `mesh_peers.peer_id` pending that table's rename to `systems`."
+        description = "The system's id; empty for the local host.\n\nSystems are addressed by this id, and orca resolves routes to reach them. It is stored in `mesh_peers.peer_id` pending that table's rename to `systems`."
     )]
     pub id: String,
     #[orca(description = "Current daemon version probed on the host.")]
@@ -45,7 +45,7 @@ pub struct FleetSystemResult {
     pub reason: Option<String>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default)]
 pub struct FleetPluginResult {
     #[orca(description = "Display hostname of the host.")]
     pub host: String,
@@ -67,7 +67,7 @@ pub struct FleetPluginResult {
     pub reason: Option<String>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default)]
 pub struct FleetUpdateOutput {
     #[orca(description = "True when nothing was applied (a `dryRun`/`--dry-run` preview).")]
     pub dry_run: bool,
@@ -86,6 +86,71 @@ pub struct FleetUpdateOutput {
         description = "Absolute path of the run record this fan-out writes after every host. Surfaced as a field, not only as a note, because it is the ONLY way a caller recovers the outcome of an applying roll: the last act of the roll restarts the local daemon and severs the caller's connection (#625). `None` when no orca home was resolvable."
     )]
     pub run_record: Option<String>,
+}
+
+#[orca::object(
+    eq,
+    description = "The last fleet roll this system ran, read from its run record."
+)]
+pub struct RollStatus {
+    #[orca(description = "Absolute path of the run record.")]
+    pub record: String,
+    #[orca(
+        description = "Seconds since the record was last written; a roll rewrites it after every host, so a small age means one is probably still running."
+    )]
+    pub age_secs: u64,
+    pub dry_run: bool,
+    pub updated: u32,
+    pub failed: u32,
+    #[orca(description = "Systems the roll left alone because they are pinned or asleep.")]
+    pub skipped: u32,
+}
+
+fn newest_record_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| {
+            n.starts_with("fleet-update-")
+                && std::path::Path::new(n)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        })
+        .collect();
+    names.sort();
+    names.pop().map(|n| dir.join(n))
+}
+
+fn count(run: &FleetUpdateOutput, wanted: &[UpdateRowStatus]) -> u32 {
+    u32::try_from(
+        run.systems
+            .iter()
+            .filter(|s| wanted.contains(&s.status))
+            .count(),
+    )
+    .unwrap_or(u32::MAX)
+}
+
+#[must_use]
+pub fn last_roll() -> Option<RollStatus> {
+    let dir = contract::config::paths::orca_home()?.join(contract::config::APP_LOGS_SUBDIR);
+    let path = newest_record_in(&dir)?;
+    let run: FleetUpdateOutput =
+        serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+    let age_secs = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map_or(0, |d| d.as_secs());
+    Some(RollStatus {
+        record: path.display().to_string(),
+        age_secs,
+        dry_run: run.dry_run,
+        updated: count(&run, &[UpdateRowStatus::Updated]),
+        failed: count(&run, &[UpdateRowStatus::Failed, UpdateRowStatus::Blocked]),
+        skipped: count(&run, &[UpdateRowStatus::Pinned, UpdateRowStatus::Asleep]),
+    })
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -137,7 +202,7 @@ pub struct PluginFleetRequest {
     pub prerelease: bool,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 pub struct PluginFleetOutput {
     #[orca(description = "One row per (system, plugin), in the order the systems were visited.")]
     pub rows: Vec<FleetPluginResult>,
@@ -152,6 +217,15 @@ pub trait PluginFleetUpdateHook: Send + Sync {
         req: PluginFleetRequest,
         ctx: &contract::ToolCtx,
     ) -> anyhow::Result<PluginFleetOutput>;
+
+    fn fleet_pin(&self, plugin: &str) -> anyhow::Result<Option<String>>;
+
+    async fn set_fleet_pin(
+        &self,
+        plugin: &str,
+        version: Option<&str>,
+        ctx: &contract::ToolCtx,
+    ) -> anyhow::Result<()>;
 }
 
 pub trait ProvideFleetUpdate {
@@ -162,12 +236,11 @@ pub fn register_fleet_update(ctx: &mut contract::ToolCtx, p: &impl ProvideFleetU
     ctx.register_service(p.fleet_update());
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     default,
     verbatim,
-    no_clone,
-    description = "Result of a `system.update` call.\n\nEvery field carries `#[serde(default)]` so a controller running rc.N can decode a response from a peer running rc.N-1 even when the older peer omits a field that was added later. Without this, a single missing field would fail the entire decode and the controller would report failure for a call that actually applied successfully on the peer. See [[project-update-path-fix-plan-2026-06-01]] fix #1."
+    description = "Result of a `systems.update.create` call.\n\nEvery field carries `#[serde(default)]` so a controller running rc.N can decode a response from a peer running rc.N-1 even when the older peer omits a field that was added later. Without this, a single missing field would fail the entire decode and the controller would report failure for a call that actually applied successfully on the peer. See [[project-update-path-fix-plan-2026-06-01]] fix #1.",
 )]
 #[orca(default)]
 pub struct SystemUpdateOutput {
@@ -218,8 +291,7 @@ pub struct SystemUpdateOutput {
     pub fetch_blocked_reason: Option<String>,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(default, verbatim)]
+#[orca::object(aliases = camel, default, verbatim)]
 #[orca(default)]
 pub struct PendingRestart {
     pub target: String,

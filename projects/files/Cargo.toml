@@ -10,10 +10,8 @@ name = "files"
 path = "src/lib.rs"
 
 [dependencies]
-macro-runtime = { workspace = true }
+orca = { workspace = true }
 contract = { workspace = true }
-derive = { workspace = true }
-derive-tool = { workspace = true }
 db = { workspace = true, default-features = true }
 utils = { workspace = true }
 toml = { workspace = true }
@@ -28,7 +26,6 @@ tracing = { workspace = true }
 rusqlite = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
-clap = { workspace = true }
 
 rust-embed = { workspace = true }
 

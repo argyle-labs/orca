@@ -153,15 +153,16 @@ fn with_refusal_hint(err: anyhow::Error, ctx: &ToolCtx) -> anyhow::Error {
 }
 
 pub fn parse_named_args<A: serde::de::DeserializeOwned>(tool: &str, args: Value) -> Result<A> {
+    utils::field_path::clear_flattened();
     serde_path_to_error::deserialize(args).map_err(|e| {
-        let field = e.path().to_string();
+        let field =
+            utils::field_path::join(&e.path().to_string(), utils::field_path::take_flattened());
         let hint = camel_case_hint(&e.inner().to_string()).unwrap_or_default();
         let err = contract::OrcaError::invalid(format!("invalid args for {tool}: {e}{hint}"))
             .with_code(contract::ErrorCode::ArgsInvalid);
-        if field == "." {
-            err.into()
-        } else {
-            err.with_field(field).into()
+        match field {
+            Some(field) => err.with_field(field).into(),
+            None => err.into(),
         }
     })
 }
@@ -195,7 +196,14 @@ pub fn camel_case(key: &str) -> String {
 pub fn test_ctx() -> ToolCtx {
     use contract::config::Config;
     use std::path::PathBuf;
-    ToolCtx::new(std::sync::Arc::new(Config::under(&PathBuf::from("/tmp"))))
+    let mut ctx = ToolCtx::new(std::sync::Arc::new(Config::under(&PathBuf::from("/tmp"))));
+    ctx.set_caller(Some(contract::CallerIdentity {
+        user_id: "u_test".into(),
+        username: "test".into(),
+        role: "super-admin".into(),
+        can_mutate: true,
+    }));
+    ctx
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -213,6 +221,7 @@ pub trait ErasedTool: Send + Sync {
     fn remote_ok(&self) -> bool;
     fn required_role(&self) -> &'static str;
     fn data_mutation(&self) -> bool;
+    fn requires_step_up(&self) -> bool;
     fn requires_second_factor(&self) -> bool;
     fn sensitive(&self) -> bool;
     fn core_planned(&self) -> bool;
@@ -221,6 +230,7 @@ pub trait ErasedTool: Send + Sync {
     fn dry_run_neutralizes(&self) -> bool;
     fn reaches(&self) -> &'static [&'static str];
     fn tool_calls(&self) -> &'static [&'static str];
+    fn was(&self) -> &'static [&'static str];
     fn owner_scope(&self) -> Option<&'static str>;
     fn authorize(&self, args: &Value, ctx: &ToolCtx) -> Result<()>;
     fn tool_callable(&self) -> bool;
@@ -234,44 +244,20 @@ pub trait ErasedTool: Send + Sync {
 pub struct ToolWrapper<T>(pub PhantomData<fn() -> T>);
 
 fn authorize_call<T: OrcaTool>(args: &Value, ctx: &ToolCtx) -> Result<()> {
-    if ctx.has_no_role() && T::REQUIRED_ROLE != "any" {
-        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
-            T::NAME,
-            &format!(
-                "requires role '{}'; a token with no resolvable user has no role",
-                T::REQUIRED_ROLE
-            ),
-        ))
-        .into());
-    }
-    if let Some(caller) = ctx.relay_caller()
-        && !crate::authorize(
-            crate::CallerGrant::new(&caller.role, caller.can_mutate),
-            crate::ToolRequirement::new(T::REQUIRED_ROLE, T::DATA_MUTATION),
+    let owner =
+        T::OWNER_SCOPE.map(|scope| move |caller: &_| owner_check::<T>(scope, caller, args, ctx));
+    let needs = crate::CallNeeds {
+        factors: crate::Needs::of::<T>(),
+        owner: owner.as_ref().map(|check| {
+            let check: crate::OwnerCheck<'_> = check;
+            check
+        }),
+        ..crate::CallNeeds::role(
+            contract::roles::RoleName::parse(T::REQUIRED_ROLE)?,
+            T::DATA_MUTATION,
         )
-    {
-        let Some(scope) = T::OWNER_SCOPE else {
-            return Err(contract::OrcaError::forbidden(contract::refusal::deny(
-                T::NAME,
-                &format!(
-                    "requires role '{}'; caller '{}' has '{}'",
-                    T::REQUIRED_ROLE,
-                    caller.username,
-                    caller.role
-                ),
-            ))
-            .into());
-        };
-        owner_check::<T>(scope, &caller, args, ctx)?;
-    }
-    if crate::second_factor_missing(T::REQUIRES_SECOND_FACTOR, ctx) {
-        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
-            T::NAME,
-            "requires a verified second factor",
-        ))
-        .into());
-    }
-    Ok(())
+    };
+    crate::authorize_call(T::NAME, needs, &crate::CallerView::of(ctx))
 }
 
 fn owner_check<T: OrcaTool>(
@@ -347,6 +333,10 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
         T::DATA_MUTATION
     }
 
+    fn requires_step_up(&self) -> bool {
+        T::REQUIRES_STEP_UP
+    }
+
     fn requires_second_factor(&self) -> bool {
         T::REQUIRES_SECOND_FACTOR
     }
@@ -373,6 +363,10 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
 
     fn tool_calls(&self) -> &'static [&'static str] {
         T::TOOL_CALLS
+    }
+
+    fn was(&self) -> &'static [&'static str] {
+        T::WAS
     }
 
     fn owner_scope(&self) -> Option<&'static str> {
@@ -585,6 +579,8 @@ fn tool_flags(t: &dyn ErasedTool) -> Vec<plugin_abi::ToolFlag> {
         (t.tool_callable(), ToolFlag::ToolCallable),
         (t.remote_admin(), ToolFlag::RemoteAdmin),
         (t.sensitive(), ToolFlag::Sensitive),
+        (t.requires_step_up(), ToolFlag::StepUp),
+        (t.requires_second_factor(), ToolFlag::SecondFactor),
     ]
     .into_iter()
     .filter_map(|(on, flag)| on.then_some(flag))
@@ -670,14 +666,14 @@ mod tests {
     use serde::Serialize;
     use std::sync::Arc;
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[orca_macros::object(verbatim, no_clone, no_debug)]
     struct Args {
         n: i64,
     }
 
     #[test]
     fn untyped_value_property_is_coerced_to_open_object() {
-        #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
+        #[orca_macros::object(deserialize_only, verbatim, no_clone, no_debug)]
         struct OpaqueArgs {
             variables: Option<Value>,
             name: String,
@@ -774,7 +770,7 @@ mod tests {
         assert_eq!(node, Value::String("scalar".into()));
     }
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[orca_macros::object(verbatim, no_clone, no_debug)]
     struct Out {
         doubled: i64,
     }
@@ -800,7 +796,7 @@ mod tests {
         }
     }
 
-    #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
+    #[orca_macros::object(deserialize_only, verbatim, no_clone, no_debug)]
     #[schemars(
         description = "Output whose serializer always errors — exercises the serialize- failure branch in `run_json`. We hand-roll Serialize to fail and derive everything else from a unit struct wrapper."
     )]
@@ -906,6 +902,14 @@ mod tests {
 
         let mut owner = ctx();
         owner.set_caller(None);
+        assert!(
+            gated
+                .run_json(serde_json::json!({"n": 1}), &owner)
+                .await
+                .is_err(),
+            "no verified caller fails closed"
+        );
+        owner.set_owner_cli(true);
         let v = gated
             .run_json(serde_json::json!({"n": 1}), &owner)
             .await
@@ -943,13 +947,13 @@ mod tests {
 
     #[test]
     fn accepted_keys_follow_flatten_refs_and_options() {
-        #[derive::orca_struct(deserialize_only, no_clone, no_debug, rename_all = "camelCase")]
+        #[orca_macros::object(deserialize_only, no_clone, no_debug, rename_all = "camelCase")]
         struct Inner {
             host_id: String,
         }
-        #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
+        #[orca_macros::object(deserialize_only, verbatim, no_clone, no_debug)]
         struct Outer {
-            #[serde(flatten)]
+            #[orca(flatten)]
             inner: Inner,
             nested: Option<Inner>,
         }
@@ -978,10 +982,10 @@ mod tests {
 
     #[test]
     fn open_args_accept_any_key() {
-        #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
+        #[orca_macros::object(deserialize_only, verbatim, no_clone, no_debug)]
         struct WithMap {
             n: i64,
-            #[serde(flatten)]
+            #[orca(flatten)]
             rest: std::collections::HashMap<String, Value>,
         }
         assert!(keys_of(&schemars::schema_for!(WithMap).to_value()).is_none());
@@ -993,7 +997,7 @@ mod tests {
         assert_eq!(parsed.rest.get("extra"), Some(&Value::Bool(true)));
     }
 
-    #[derive::orca_struct(deserialize_only, args, no_clone, no_debug, no_default)]
+    #[orca_macros::object(deserialize_only, args, no_clone, no_debug, no_default)]
     struct StrictArgs {
         #[arg(long)]
         #[orca(description = "Mirrors.")]
@@ -1011,6 +1015,32 @@ mod tests {
         };
         assert!(err.contains("unknown field `registry_mirrors`"), "{err}");
         assert!(err.contains("did you mean `registryMirrors`?"), "{err}");
+    }
+
+    #[orca_macros::object(deserialize_only, args, no_clone, no_debug, no_default)]
+    struct CountKey {
+        #[arg(long)]
+        count: u32,
+    }
+
+    #[orca_macros::object(deserialize_only, args, no_clone, no_debug, no_default)]
+    struct FlattenedArgs {
+        #[command(flatten)]
+        #[orca(flatten)]
+        key: CountKey,
+        #[arg(long)]
+        label: Option<String>,
+    }
+
+    #[test]
+    fn a_refused_flattened_arg_names_its_field() {
+        let err = parse_named_args::<FlattenedArgs>("t", serde_json::json!({"count": "many"}))
+            .err()
+            .expect("a string count must be refused");
+        let refusal = err
+            .downcast_ref::<contract::OrcaError>()
+            .expect("an OrcaError");
+        assert_eq!(refusal.field.as_deref(), Some("count"));
     }
 
     #[test]
@@ -1125,13 +1155,13 @@ mod tests {
         RAN_TARGETS.lock().unwrap().iter().any(|t| t == target)
     }
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[orca_macros::object(verbatim, no_clone, no_debug)]
     #[orca(deny_unknown)]
     struct GatedArgs {
         target: String,
     }
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[orca_macros::object(verbatim, no_clone, no_debug)]
     struct GatedOut {
         applied: String,
     }
@@ -1161,10 +1191,10 @@ mod tests {
         ToolWrapper(PhantomData)
     }
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[orca_macros::object(verbatim, no_clone, no_debug)]
     struct FlattenArgs {
         target: String,
-        #[serde(flatten)]
+        #[orca(flatten)]
         rest: std::collections::HashMap<String, Value>,
     }
 
@@ -1550,7 +1580,7 @@ mod tests {
         }
     }
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[orca_macros::object(verbatim, no_clone, no_debug)]
     struct AwareOut {
         saw_dry_run: bool,
     }

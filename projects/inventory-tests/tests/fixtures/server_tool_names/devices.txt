@@ -1,0 +1,4 @@
+devices.bulk_patch
+devices.get
+devices.list
+devices.patch

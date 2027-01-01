@@ -1,4 +1,0 @@
-disk.cleanup
-disk.guard.config.upsert
-disk.logs.audit
-disk.logs.repair

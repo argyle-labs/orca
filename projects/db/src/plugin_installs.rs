@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 pub const LOCAL_SYSTEM: &str = "local";
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct PluginInstallRow {
     pub system_id: String,
     pub plugin_id: String,

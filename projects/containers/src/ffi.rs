@@ -1,4 +1,4 @@
-use container_runtime::RuntimeAdapterOp;
+use container_runtime::RuntimeAdapterSeam;
 
 use crate::register_entry;
 
@@ -16,7 +16,7 @@ contract::seam::inventory::submit! {
     contract::seam::SeamDomain::bound(
         DOMAIN,
         |binding: contract::seam::SeamBinding<'_>| {
-            register_entry(Some(binding.def.name.clone()), RuntimeAdapterOp::proxy(&binding)?);
+            register_entry(Some(binding.def.name.clone()), RuntimeAdapterSeam::proxy(&binding)?);
             Ok(())
         },
         crate::deregister_adapter,
@@ -28,7 +28,7 @@ mod tests {
     use std::sync::Arc;
 
     use container_runtime::seam_proxy::changes_containers;
-    use container_runtime::{RuntimeAdapter, RuntimeAdapterOp};
+    use container_runtime::{RuntimeAdapter, RuntimeAdapterSeam};
     use contract::seam::{InvokeThunk, ResolvedIds, SeamBinding};
     use plugin_abi::BackendDef;
 
@@ -48,7 +48,7 @@ mod tests {
             kind: "docker".to_owned(),
             ..Default::default()
         };
-        RuntimeAdapterOp::proxy(&SeamBinding {
+        RuntimeAdapterSeam::proxy(&SeamBinding {
             software: "",
             def: &def,
             invoke,
@@ -65,7 +65,7 @@ mod tests {
             kind: "odd".to_owned(),
             ..Default::default()
         };
-        let err = RuntimeAdapterOp::proxy(&SeamBinding {
+        let err = RuntimeAdapterSeam::proxy(&SeamBinding {
             software: "",
             def: &def,
             invoke: Arc::new(|_, _, _| Ok(serde_json::Value::Null)),

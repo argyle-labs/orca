@@ -1,16 +1,21 @@
 pub mod accounts;
 pub mod api_tokens;
 pub mod auth;
+pub mod bootstrap;
+pub mod certs;
 pub mod client_addr;
 pub mod credential_generation;
 pub mod invites;
 pub mod native_signin;
-pub mod oauth;
-pub mod oauth_store;
-pub mod pki;
+pub mod passkeys;
+pub mod profiles;
+pub mod recovery_codes;
+pub mod second_factor;
 pub mod secret_refs;
 pub mod secrets;
 pub mod sessions;
+pub mod signin;
+pub mod users;
 
 pub mod login;
 pub mod loopback_token;

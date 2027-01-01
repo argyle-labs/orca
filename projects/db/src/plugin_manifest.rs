@@ -6,60 +6,56 @@ use crate::PluginSearchTool;
 
 const MANIFEST_DOC: DocName = DocName("orca-plugin.toml");
 
-#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
+#[orca::object(omit_empty, no_schema, eq, verbatim)]
 pub struct NavLink {
     pub href: String,
     pub label: String,
-    #[serde(default)]
     pub section: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
+#[orca::object(deserialize_only, no_schema, verbatim)]
 pub struct Manifest {
     pub plugin: PluginSection,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
+#[orca::object(deserialize_only, no_schema, verbatim)]
 pub struct PluginSection {
     pub id: String,
     pub version: String,
     pub tier: String,
-    #[serde(default)]
     pub context_injection: Option<String>,
-    #[serde(default)]
     pub mcp: Option<McpSection>,
-    #[serde(default)]
+    #[orca(default)]
     pub commands: HashMap<String, String>,
-    #[serde(default)]
+    #[orca(default)]
     pub nav_links: Vec<NavLink>,
-    #[serde(default)]
+    #[orca(default)]
     pub search_tools: Vec<PluginSearchTool>,
-    #[serde(default)]
     pub specs: Option<SpecsSection>,
-    #[serde(default, rename = "uses")]
+    #[orca(default, rename = "uses")]
     pub uses: Vec<UsesSection>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim)]
+#[orca::object(deserialize_only, no_schema, default, verbatim)]
 pub struct McpSection {
-    #[serde(default)]
+    #[orca(default)]
     pub command: String,
-    #[serde(default)]
+    #[orca(default)]
     pub args: Vec<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub env: HashMap<String, String>,
     pub token_env: Option<String>,
     pub url: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub urls: Vec<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim)]
+#[orca::object(deserialize_only, no_schema, default, verbatim)]
 pub struct SpecsSection {
     pub dir: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
+#[orca::object(deserialize_only, no_schema, verbatim)]
 pub struct UsesSection {
     pub path: String,
     pub id: Option<String>,

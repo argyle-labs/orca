@@ -1,0 +1,15 @@
+{
+  "OrcaSession.challenge": "0.2.28",
+  "OrcaSession.client": "0.2.28",
+  "OrcaSession.clientVerified": "0.2.28",
+  "OrcaSession.expiresAt": "0.2.27",
+  "OrcaSession.insecure": "0.2.28",
+  "OrcaSession.kind": "0.2.28",
+  "OrcaSession.profile": "0.2.28",
+  "OrcaSession.redirect": "0.2.28",
+  "OrcaSession.role": "0.2.27",
+  "OrcaSession.secondFactorEnrollment": "0.2.28",
+  "OrcaSession.token": "0.2.28",
+  "OrcaSession.userId": "0.2.27",
+  "OrcaSession.username": "0.2.27"
+}

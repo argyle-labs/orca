@@ -1,0 +1,12 @@
+{
+  "ShareChanges.backend": "0.2.27",
+  "ShareChanges.credential": "0.2.27",
+  "ShareChanges.enabled": "0.2.27",
+  "ShareChanges.exported": "0.2.27",
+  "ShareChanges.fstype": "0.2.27",
+  "ShareChanges.options": "0.2.27",
+  "ShareChanges.repair": "0.2.27",
+  "ShareChanges.replication": "0.2.27",
+  "ShareChanges.routes": "0.2.27",
+  "ShareChanges.syncTargets": "0.2.27"
+}

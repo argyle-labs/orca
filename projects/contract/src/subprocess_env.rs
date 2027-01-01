@@ -4,7 +4,7 @@ use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "One environment variable a provider exposes to spawned subprocesses."
@@ -14,11 +14,15 @@ pub struct EnvVar {
     pub value: String,
 }
 
-#[derive::orca_seam(domain = "subprocess_env", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    description = "Adds environment variables to the subprocesses orca runs.",
+    domain = "subprocess_env",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 pub trait EnvProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
-    #[orca_seam(map_err = env_failed)]
+    #[orca(map_err = env_failed)]
     fn env(&self) -> Result<Vec<EnvVar>>;
 }
 
@@ -84,7 +88,7 @@ pub fn dispatch_op(
     _args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        EnvProviderOp::ENV => {
+        EnvProviderSeam::ENV => {
             let vars = provider.env().map_err(op_failed)?;
             encode_reply(&vars)
         }

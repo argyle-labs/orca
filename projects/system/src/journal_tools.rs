@@ -1,4 +1,3 @@
-use derive_tool::orca_tool;
 use plugin_toolkit::process::{Command, Output};
 use std::time::Duration;
 
@@ -13,7 +12,7 @@ const JOURNALCTL_BUDGET: Duration = Duration::from_secs(10);
 const UNREADABLE: &str = "the system journal is not readable by orca on this host";
 const NO_JOURNAL: &str = "this host has no systemd journal (journalctl is not installed)";
 
-#[derive::orca_struct(args, copy, eq, rename_all = "lowercase")]
+#[orca::object(args, copy, eq, rename_all = "lowercase")]
 pub enum Priority {
     Emerg,
     Alert,
@@ -26,19 +25,6 @@ pub enum Priority {
 }
 
 impl Priority {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Emerg => "emerg",
-            Self::Alert => "alert",
-            Self::Crit => "crit",
-            Self::Err => "err",
-            Self::Warning => "warning",
-            Self::Notice => "notice",
-            Self::Info => "info",
-            Self::Debug => "debug",
-        }
-    }
-
     fn from_level(level: &str) -> Option<Self> {
         Some(match level {
             "0" => Self::Emerg,
@@ -54,7 +40,7 @@ impl Priority {
     }
 }
 
-#[derive::orca_struct(args)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct JournalReadArgs {
     #[arg(long)]
@@ -83,17 +69,17 @@ pub struct JournalReadArgs {
     pub kernel: bool,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct JournalEntry {
-    #[orca(description = "Microseconds since the Unix epoch.")]
-    pub realtime_usec: u64,
+    #[orca(optional)]
+    pub realtime: Option<utils::time::Timestamp>,
     pub priority: Option<Priority>,
     pub unit: Option<String>,
     pub identifier: Option<String>,
     pub message: String,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 pub struct JournalReadOutput {
     #[orca(description = "Oldest first.")]
     pub entries: Vec<JournalEntry>,
@@ -161,22 +147,22 @@ pub fn journalctl_args(args: &JournalReadArgs) -> anyhow::Result<Vec<String>> {
     Ok(flags)
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ExportRecord {
-    #[serde(rename = "__REALTIME_TIMESTAMP")]
+    #[orca(rename = "__REALTIME_TIMESTAMP")]
     realtime: Option<String>,
-    #[serde(rename = "PRIORITY")]
+    #[orca(rename = "PRIORITY")]
     priority: Option<String>,
-    #[serde(rename = "_SYSTEMD_UNIT")]
+    #[orca(rename = "_SYSTEMD_UNIT")]
     unit: Option<String>,
-    #[serde(rename = "SYSLOG_IDENTIFIER")]
+    #[orca(rename = "SYSLOG_IDENTIFIER")]
     identifier: Option<String>,
-    #[serde(rename = "MESSAGE")]
+    #[orca(rename = "MESSAGE")]
     message: Option<ExportMessage>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
-#[serde(untagged)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca(untagged)]
 enum ExportMessage {
     Text(String),
     Bytes(Vec<u8>),
@@ -220,10 +206,10 @@ pub fn parse_export(stdout: &[u8], cap: usize) -> Vec<JournalEntry> {
         .lines()
         .filter_map(|line| serde_json::from_str::<ExportRecord>(line).ok())
         .map(|record| JournalEntry {
-            realtime_usec: record
+            realtime: record
                 .realtime
                 .and_then(|t| t.parse().ok())
-                .unwrap_or_default(),
+                .and_then(utils::time::Timestamp::from_unix_micros),
             priority: record.priority.as_deref().and_then(Priority::from_level),
             unit: record.unit,
             identifier: record.identifier,
@@ -287,20 +273,6 @@ async fn run_journalctl(
     into_output(&output, cap)
 }
 
-#[orca_tool(
-    id = "0a094309-eb39-7e5d-8eda-18dacab568dc",
-    domain = "system.journal",
-    verb = "read",
-    role = "admin",
-    description = "Read this host's systemd journal (or a peer's via `--peer`), filtered by unit, time window, priority, and a message pattern. Returns at most 1000 entries, oldest first, with secrets redacted."
-)]
-async fn system_journal_read(
-    args: JournalReadArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<JournalReadOutput> {
-    read(&args).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,26 +292,6 @@ mod tests {
             stdout: stdout.as_bytes().to_vec(),
             stderr: stderr.as_bytes().to_vec(),
         }
-    }
-
-    #[test]
-    fn journal_read_requires_the_admin_role() {
-        assert_eq!(
-            dispatch::required_role("system.journal.read"),
-            Some("admin")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_read_caller_is_refused_without_naming_the_role() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = crate::test_caller::ctx_as(dir.path(), "read");
-        let err = dispatch::dispatch("system.journal.read", serde_json::json!({}), &ctx)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("permission denied"), "{err}");
-        assert!(!err.contains("admin"), "{err}");
     }
 
     #[test]
@@ -449,7 +401,10 @@ mod tests {
         );
         let entries = parse_export(stdout.as_bytes(), MAX_LINES);
         assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0].realtime_usec, 1_764_800_000_000_000);
+        assert_eq!(
+            entries[0].realtime,
+            utils::time::Timestamp::from_unix_micros(1_764_800_000_000_000)
+        );
         assert_eq!(entries[0].priority, Some(Priority::Info));
         assert_eq!(entries[0].unit.as_deref(), Some("systemd-logind.service"));
         assert_eq!(entries[0].message, "The system will suspend now!");

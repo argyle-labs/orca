@@ -4,7 +4,7 @@ use utils::sync::LockExt;
 use anyhow::Result;
 
 use crate::BoxFuture;
-use crate::network::{NetworkSegment, ProviderSeam, WifiBroadcast};
+use crate::network::{ItemProvider, NetworkSegment, WifiBroadcast};
 
 #[derive(Debug, Default)]
 pub struct FakeNetworks {
@@ -34,11 +34,11 @@ impl FakeNetworks {
     }
 }
 
-impl ProviderSeam for FakeNetworks {
+impl ItemProvider for FakeNetworks {
     type Item = NetworkSegment;
     type Write = NetworkSegment;
 
-    fn provider(&self) -> &str {
+    fn name(&self) -> &str {
         self.name
     }
 

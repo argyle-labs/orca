@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(eq, description = "Which runner to ask a forge about.")]
+#[orca_macros::object(eq, description = "Which runner to ask a forge about.")]
 pub struct RunnerStatusRequest {
     #[orca(
         description = "Forge endpoint the runner is registered with, as the forge plugin names it."
@@ -21,7 +21,7 @@ pub struct RunnerStatusRequest {
     pub address: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -36,18 +36,22 @@ pub enum RunnerActivity {
     Offline,
 }
 
-#[derive::orca_struct(copy, eq)]
+#[orca_macros::object(copy, eq)]
 pub struct RunnerStatus {
     pub runner_id: i64,
     pub activity: RunnerActivity,
 }
 
-#[derive::orca_seam(domain = "runner_host", register = register_runner_host, deregister = deregister_runner_host)]
+#[orca_macros::seam(
+    description = "Reports what a forge says a CI runner is doing.",
+    domain = "runner_host",
+    register = register_runner_host,
+    deregister = deregister_runner_host,
+)]
 pub trait RunnerHost: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
-    #[orca_seam(map_err = status_unreported)]
+    #[orca(map_err = status_unreported)]
     fn runner_status(&self, request: RunnerStatusRequest) -> BoxFuture<'_, Result<RunnerStatus>>;
 }
 
@@ -115,7 +119,7 @@ pub async fn dispatch_op(
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
-    if op != RunnerHostOp::RUNNER_STATUS {
+    if op != RunnerHostSeam::RUNNER_STATUS {
         return Err(op_error(format!("unknown runner_host op: {op}")));
     }
     let req: RunnerStatusRequest =
@@ -151,7 +155,7 @@ mod tests {
     async fn runner_status_round_trips_through_the_op_wire() {
         let reply = dispatch_op(
             &Busy("rh-status-wire"),
-            RunnerHostOp::RUNNER_STATUS,
+            RunnerHostSeam::RUNNER_STATUS,
             serde_json::json!({ "endpoint": "forge", "runnerId": 7, "address": "https://forge.example" }),
         )
         .await

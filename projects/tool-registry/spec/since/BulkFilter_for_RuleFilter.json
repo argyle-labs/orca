@@ -1,6 +1,7 @@
 {
   "BulkFilter_for_RuleFilter.all": "0.2.25",
   "BulkFilter_for_RuleFilter.health": "0.2.25",
+  "BulkFilter_for_RuleFilter.involves": "0.2.28",
   "BulkFilter_for_RuleFilter.kind": "0.2.25",
   "BulkFilter_for_RuleFilter.name": "0.2.25",
   "BulkFilter_for_RuleFilter.peer": "0.2.25"

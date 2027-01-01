@@ -1,0 +1,6 @@
+{
+  "LogAction_set-engine-log-defaults.action": "0.2.28",
+  "LogAction_set-engine-log-defaults.maxFiles": "0.2.28",
+  "LogAction_set-engine-log-defaults.maxSizeMb": "0.2.28",
+  "LogAction_set-engine-log-defaults.runtime": "0.2.28"
+}

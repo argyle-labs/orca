@@ -1,7 +1,0 @@
-files.delete
-files.list
-files.read
-files.search
-files.stat
-files.tree
-files.update

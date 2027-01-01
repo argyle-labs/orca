@@ -11,10 +11,8 @@ path = "src/lib.rs"
 
 [dependencies]
 clap = { workspace = true }
-macro-runtime = { workspace = true }
+orca = { workspace = true }
 contract = { workspace = true, default-features = true }
-derive = { workspace = true }
-derive-tool = { workspace = true }
 
 utils = { workspace = true, features = ["reactor"] }
 net = { workspace = true }

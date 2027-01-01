@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::common::{PluginConfig, ReleaseChannel, Repo, RouteAddress, SecretRefDecl, Slug};
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct App {
     pub name: Slug,
@@ -15,7 +15,7 @@ pub struct App {
     pub max_workloads: Option<u32>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "`apps/<app>/app.toml`: an app that ships its own plugin, and the only environments it may have."
@@ -25,7 +25,7 @@ pub struct AppFile {
     pub app: App,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     partial_eq,
     rename_all = "snake_case",
     description = "Where an environment deploys: a deploy provider plugin and its own settings, typed by that provider's schema."
@@ -36,33 +36,33 @@ pub struct EnvironmentTarget {
     pub settings: PluginConfig,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct EnvironmentPolicy {
     #[orca(default)]
     pub never_on: Vec<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct DataMirror {
     pub from: String,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct DatabaseSource {
     pub workload: String,
     pub backup: String,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct MediaSource {
     pub dataset: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "The data an environment owns: its database and the backup that seeds copies, its media dataset, and the cron schedule environments mirroring it refresh on."
@@ -77,7 +77,7 @@ pub struct OwnedData {
     pub refresh: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "An environment's data: `{ from = \"<env>\" }` mirrors another environment's data, or a table declares the data it owns."
@@ -88,7 +88,7 @@ pub enum EnvironmentData {
     Owned(OwnedData),
 }
 
-#[derive::orca_struct(partial_eq, rename_all = "snake_case")]
+#[orca_macros::object(partial_eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Environment {
     pub name: Slug,
@@ -107,7 +107,7 @@ pub struct Environment {
     pub data: Option<EnvironmentData>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     partial_eq,
     rename_all = "snake_case",
     description = "`apps/<app>/environments/<name>.toml`: one environment of an app."

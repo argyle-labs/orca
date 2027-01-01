@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use anyhow::{Context, anyhow};
-use derive_tool::orca_tool;
 use sha2::{Digest, Sha256};
 
 use crate::registry::HookDef;
@@ -56,99 +55,6 @@ pub fn approve(origin: &str, hash: &str) -> anyhow::Result<()> {
     utils::json::write_pretty(&path, &approvals)
         .with_context(|| format!("write {}", path.display()))?;
     Ok(())
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct HookEntry {
-    pub origin: String,
-    pub hash: String,
-    pub event: crate::registry::HookEvent,
-    pub matcher: String,
-    pub command: String,
-    pub approved: bool,
-}
-
-#[derive::orca_struct(args, copy, verbatim)]
-#[orca(default)]
-pub struct ListHooksArgs {}
-
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct ListHooksOutput {
-    pub hooks: Vec<HookEntry>,
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct ApproveHookArgs {
-    #[arg(long)]
-    #[orca(description = "Registering plugin (the hook's `origin`).")]
-    #[arg(help = "Registering plugin (the hook's `origin`)")]
-    pub origin: String,
-    #[arg(long)]
-    #[orca(description = "Hook hash as shown by `agent_hook list`.")]
-    #[arg(help = "Hook hash as shown by `agent_hook list`")]
-    pub hash: String,
-}
-
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct ApproveHookOutput {
-    pub origin: String,
-    pub hash: String,
-    pub command: String,
-}
-
-#[orca_tool(
-    id = "51f9026e-b681-7a4a-9143-b7f185447403",
-    domain = "agent_hook",
-    verb = "list",
-    description = "List every plugin-contributed hook with its hash and approval state. Unapproved hooks are never materialized into Claude settings."
-)]
-pub fn list_hooks(
-    _args: ListHooksArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ListHooksOutput> {
-    let approvals = load();
-    let hooks = crate::registry::all_hooks()
-        .into_iter()
-        .map(|h| HookEntry {
-            approved: is_approved(&approvals, &h),
-            hash: hook_hash(&h),
-            origin: h.origin,
-            event: h.event,
-            matcher: h.matcher,
-            command: h.command,
-        })
-        .collect();
-    Ok(ListHooksOutput { hooks })
-}
-
-#[orca_tool(
-    id = "350f372b-93af-7ec7-a3bb-2c46d97d2e60",
-    domain = "agent_hook",
-    verb = "approve",
-    role = "admin",
-    core_planned = true,
-    description = "Approve a plugin hook so it is materialized into Claude settings. Must name a currently registered `(origin, hash)` pair."
-)]
-fn approve_hook(
-    args: ApproveHookArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ApproveHookOutput> {
-    let hook = crate::registry::all_hooks()
-        .into_iter()
-        .find(|h| h.origin == args.origin && hook_hash(h) == args.hash)
-        .ok_or_else(|| {
-            anyhow!(
-                "no registered hook from '{}' with hash '{}'",
-                args.origin,
-                args.hash
-            )
-        })?;
-    approve(&args.origin, &args.hash)?;
-    Ok(ApproveHookOutput {
-        origin: args.origin,
-        hash: args.hash,
-        command: hook.command,
-    })
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "Request a tunnel session for `client_pubkey`."
@@ -26,7 +26,7 @@ pub struct SessionReq {
     pub client_pubkey: String,
 }
 
-#[derive::orca_struct(verbatim, description = "Settings issued for one tunnel session.")]
+#[orca_macros::object(verbatim, description = "Settings issued for one tunnel session.")]
 pub struct Session {
     pub endpoint_host: String,
     pub endpoint_port: u16,
@@ -46,7 +46,7 @@ pub struct Session {
     pub expires_at: Option<u64>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "Request a forwarded port on the server a [`Session`] landed on."
 )]
@@ -55,7 +55,7 @@ pub struct PortForwardReq {
     pub server_vip: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     verbatim,
     description = "A forwarded port and how often it must be refreshed to stay open."
@@ -67,7 +67,7 @@ pub struct PortForward {
     pub refresh_secs: u32,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "Arguments to open a session, routed to the named provider."
 )]
@@ -76,7 +76,7 @@ pub struct SessionArgs {
     pub session: SessionReq,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "Arguments to request a forwarded port, routed to the named provider."
 )]
@@ -85,9 +85,13 @@ pub struct PortForwardArgs {
     pub port_forward: PortForwardReq,
 }
 
-#[derive::orca_seam(domain = "vpn", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    description = "Opens VPN sessions and port forwards.",
+    domain = "vpn",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 pub trait VpnProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn session(&self, req: SessionReq) -> BoxFuture<'_, Result<Session>>;
@@ -145,14 +149,14 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        VpnProviderOp::SESSION => {
+        VpnProviderSeam::SESSION => {
             let out = provider
                 .session(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        VpnProviderOp::PORT_FORWARD => {
+        VpnProviderSeam::PORT_FORWARD => {
             let out = provider
                 .port_forward(decode_args(op, args)?)
                 .await
@@ -287,7 +291,7 @@ mod tests {
     #[tokio::test]
     async fn subprocess_errors_and_bad_json_are_rendered() {
         let invoke: InvokeThunk = Arc::new(|op: &str, _args, _call| match op {
-            VpnProviderOp::SESSION => Err(serde_json::json!("auth rejected")),
+            VpnProviderSeam::SESSION => Err(serde_json::json!("auth rejected")),
             _ => Err(serde_json::json!({"code": 7})),
         });
         register_from_def("tprov-rt-err".into(), invoke).unwrap();
@@ -331,7 +335,7 @@ mod tests {
         assert_eq!(err, serde_json::json!("unknown vpn op: teardown"));
         let err = dispatch_op(
             &FakeVpn,
-            VpnProviderOp::PORT_FORWARD,
+            VpnProviderSeam::PORT_FORWARD,
             serde_json::json!({"server_cn": 1}),
         )
         .await

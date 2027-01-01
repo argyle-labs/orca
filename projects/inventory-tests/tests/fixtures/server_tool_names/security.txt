@@ -1,3 +1,0 @@
-security.findings.detail
-security.findings.list
-security.scan

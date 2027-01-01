@@ -1,12 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use utils::json::JsonRpcValue;
 use utils::sync::LockExt;
 
 use crate::install_guard::{self, InstallOrigin};
 use contract::RemoteExec;
 use contract::config::{Config, OrcaEnv};
-use plugin_toolkit::prelude::{Context, Result, ToolCtx, bail, orca_tool};
+use plugin_toolkit::prelude::{Context, Result, ToolCtx, bail};
 use plugin_toolkit::serde_json;
 
 static INSTALLED_PLUGINS_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -15,7 +14,7 @@ pub async fn installed_plugins_changed() {
     INSTALLED_PLUGINS_CHANGED.notified().await;
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct CatalogEntry {
     pub name: String,
     pub target_software: String,
@@ -471,6 +470,51 @@ fn commit_install_records(
         .inspect_err(|_| plugin_loader::discard_staged_tool_call_pins(dest))
 }
 
+pub(crate) fn uninstall(software: &str, ctx: &ToolCtx) -> Result<()> {
+    let installed = Some(install_dir_in(&ctx.config.app_dir).join(install_filename(software)))
+        .filter(|path| path.is_file());
+    let unloaded = plugin_loader::unload_plugin(software) > 0;
+    if installed.is_none() && !unloaded {
+        bail!("plugin '{software}' is not installed or loaded");
+    }
+    db::pool::Db::process()
+        .write(|conn| purge_plugin_data(conn, software))
+        .with_context(|| {
+            format!("failed to purge data for plugin '{software}'; binary left in place, delete it again")
+        })?;
+    if let Some(path) = installed {
+        std::fs::remove_file(&path).with_context(|| {
+            format!(
+                "purged data for plugin '{software}' but failed to remove {}; delete it again",
+                path.display()
+            )
+        })?;
+        if let Some(dir) = path.parent() {
+            let sig = dir.join(signature_filename(software));
+            if let Err(e) = std::fs::remove_file(&sig)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %sig.display(), error = %e, "could not remove plugin signature");
+            }
+        }
+    }
+    rescan_installed(&install_dir_in(&ctx.config.app_dir));
+    tracing::info!(plugin = %software, unloaded, "uninstalled plugin");
+    INSTALLED_PLUGINS_CHANGED.notify_one();
+    Ok(())
+}
+
+fn purge_plugin_data(conn: &db::Conn, software: &str) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    if db::plugin_tables::validate_principal(software).is_ok() {
+        db::plugin_tables::drop_namespace(&tx, software)?;
+    }
+    secrets::revoke_holder(&tx, software)?;
+    db::plugin_installs::delete(&tx, db::plugin_installs::LOCAL_SYSTEM, software)?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn rollback_install(
     incumbent: Option<&Path>,
     dest: &Path,
@@ -716,7 +760,7 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
     }
 }
 
-#[derive::orca_struct(copy, eq, description = "Why an installed plugin did not load.")]
+#[orca::object(copy, eq, description = "Why an installed plugin did not load.")]
 pub enum PluginLoadFailure {
     #[orca(description = "The plugin registered a backend under a name it does not own.")]
     BackendNameRefused,
@@ -743,22 +787,20 @@ impl PluginLoadFailure {
                 plugin_loader::HandshakeReason::CrashedOnStart => Self::CrashedOnStart,
             })
     }
-}
 
-impl std::fmt::Display for PluginLoadFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+    const fn summary(self) -> &'static str {
+        match self {
             Self::BackendNameRefused => "backend name not allowed",
             Self::ProtocolMismatch => "protocol mismatch",
             Self::IdMismatch => "plugin id mismatch",
             Self::SchemaInvalid => "invalid schema declaration",
             Self::CrashedOnStart => "plugin exited before completing the handshake",
             Self::SpawnFailed => "plugin could not be started",
-        })
+        }
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "The last load failure of an installed plugin on this system."
 )]
@@ -779,7 +821,7 @@ impl PluginLoadError {
 
 impl std::fmt::Display for PluginLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.reason, self.message)
+        write!(f, "{}: {}", self.reason.summary(), self.message)
     }
 }
 
@@ -814,6 +856,8 @@ pub fn load_failures_snapshot() -> LoadFailures {
 
 const LOAD_FAILED_CODE: &str = "plugin.load_failed";
 
+pub(crate) const UPDATE_TOOL: &str = "plugins.updates.create";
+
 fn load_failure_steps(software: &str) -> contract::ManualSteps {
     contract::ManualSteps::new(format!(
         "{software} is installed but this orca could not load it"
@@ -822,24 +866,22 @@ fn load_failure_steps(software: &str) -> contract::ManualSteps {
         "Reinstall the plugin",
         format!("Fetch a release of {software} built for this orca."),
     )
-    .command(format!("orca plugin update {software}"))
+    .command(format!(
+        "orca plugins updates create --id <the id `orca plugins list --name {software}` shows>"
+    ))
     .step(
         "Restart orca",
         "The plugin install dir is loaded when the daemon starts.",
     )
     .step(
         "Confirm it loaded",
-        format!("plugin.detail reports {software} as loaded."),
+        format!("`orca plugins list --name {software}` reports it loaded."),
     )
-    .command(format!("orca plugin detail {software}"))
+    .command(format!("orca plugins list --name {software}"))
     .unblocks(format!("{software}'s tools on this system"))
 }
 
-fn load_remedy(
-    software: &str,
-    sideloaded: bool,
-    error: Option<&PluginLoadError>,
-) -> contract::Remedy {
+fn load_remedy(software: &str, error: Option<&PluginLoadError>) -> contract::Remedy {
     let cause = error.map_or_else(
         || "installed on disk but not loaded since orca started".to_owned(),
         |e| format!("installed, failed to load: {e}"),
@@ -849,14 +891,6 @@ fn load_remedy(
         format!("{software} is installed but not loaded"),
     )
     .cause(cause);
-    let remedy = if sideloaded {
-        remedy
-    } else {
-        remedy.action(contract::Remediation::Automatic {
-            tool: "plugin.update".to_owned(),
-            args: contract::JsonAny(serde_json::json!({ "name": software })),
-        })
-    };
     remedy.action(load_failure_steps(software))
 }
 
@@ -864,7 +898,7 @@ fn note_load_failure(path: &Path, software: &str, e: &anyhow::Error) {
     let error = PluginLoadError::of(e);
     tracing::warn!(
         path = %path.display(),
-        reason = %error.reason,
+        reason = error.reason.summary(),
         error = %error.message,
         "skipping failed subprocess plugin on startup"
     );
@@ -888,7 +922,7 @@ fn raise_plugin_finding(software: &str, code: &str, detail: &str, steps: &contra
             &conn,
             db::action_items::Raise {
                 dedup_key: &dedup_key,
-                tool: "plugin.update",
+                tool: UPDATE_TOOL,
                 code: Some(code),
                 detail,
                 steps,
@@ -901,10 +935,11 @@ fn raise_plugin_finding(software: &str, code: &str, detail: &str, steps: &contra
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
+    args,
     copy,
     eq,
-    description = "Per-plugin load status reported by `plugin.list`."
+    description = "Whether a plugin is installed and loaded here."
 )]
 pub enum PluginLoadStatus {
     #[orca(description = "Present on disk and currently loaded in-process.")]
@@ -915,9 +950,11 @@ pub enum PluginLoadStatus {
         description = "Installed on disk but not loaded — usually a failed compat gate, or installed after startup with no live registration yet."
     )]
     InstalledNotLoaded,
+    #[orca(description = "Registered from an `orca-plugin.toml` manifest.")]
+    Manifest,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     verbatim,
     description = "A tool a loaded plugin contributes; `id` is its committed UUIDv7 when the plugin declares one."
@@ -940,8 +977,8 @@ fn tool_refs(live: Option<&plugin_loader::LoadedPluginInfo>) -> Vec<PluginToolRe
     .unwrap_or_default()
 }
 
-#[derive::orca_struct(
-    description = "Full per-plugin record returned by `plugin.detail` — the heavy shape, incl. the plugin's full `tools` list and compat ranges. `plugin.list` returns the thin [`PluginListRow`] instead; call `plugin.detail <name>` for this."
+#[orca::object(
+    description = "Full per-plugin record: the plugin's full `tools` list and compat ranges. `plugins` rows are built from it."
 )]
 pub struct PluginDetailOutput {
     #[orca(description = "Plugin / target-software name.")]
@@ -978,130 +1015,7 @@ pub struct PluginDetailOutput {
     pub remedy: Option<contract::Remedy>,
 }
 
-#[derive::orca_struct(
-    description = "One thin row in `plugin.list`: identity + status + a tool COUNT (never the full tool array — that lives on `plugin.detail`, keeping list thin + fast)."
-)]
-pub struct PluginListRow {
-    #[orca(description = "Plugin / target-software name.")]
-    pub name: String,
-    #[orca(description = "Catalog metadata, when this name is a known first-party plugin.")]
-    pub catalog: Option<CatalogEntry>,
-    #[orca(description = "Loaded semver, when live in-process.")]
-    pub installed_version: Option<String>,
-    #[orca(
-        description = "Number of tools this plugin contributes when loaded (0 otherwise). The tool NAMES are on `plugin.detail`."
-    )]
-    pub tool_count: usize,
-    #[orca(
-        description = "Whether the plugin is a known first-party catalog entry, sideloaded, or merely planned."
-    )]
-    pub status: PluginLoadStatus,
-    #[orca(
-        description = "True when this plugin is not in the catalog (a sideloaded third party)."
-    )]
-    pub sideloaded: bool,
-    #[orca(
-        optional,
-        description = "Why an installed plugin failed to load, when it was tried."
-    )]
-    pub load_error: Option<PluginLoadError>,
-    #[orca(
-        optional,
-        description = "Cause and fixes for an installed plugin that is not loaded."
-    )]
-    pub remedy: Option<contract::Remedy>,
-}
-
-impl PluginListRow {
-    fn from_detail(d: &PluginDetailOutput) -> Self {
-        Self {
-            name: d.name.clone(),
-            catalog: d.catalog.clone(),
-            installed_version: d.installed_version.clone(),
-            tool_count: d.tools.len(),
-            status: d.status,
-            sideloaded: d.sideloaded,
-            load_error: d.load_error.clone(),
-            remedy: d.remedy.clone(),
-        }
-    }
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct PluginListArgs {
-    #[arg(long)]
-    #[orca(description = "Max plugins to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct PluginListOutput {
-    #[orca(
-        description = "Thin rows for this page (catalog joined with installed + loaded state)."
-    )]
-    pub plugins: Vec<PluginListRow>,
-    #[orca(
-        skip_if_none,
-        description = "Opaque cursor for the next page, or absent on the last page."
-    )]
-    pub next_cursor: Option<String>,
-    #[orca(
-        skip_if_none,
-        description = "Total plugins across all pages (catalog is small + fully known)."
-    )]
-    pub total: Option<u64>,
-}
-
-#[orca_tool(
-    id = "8ce5360c-ab9d-7d84-9677-e472c4859035",
-    domain = "plugin",
-    verb = "list",
-    description = "List the first-party catalog joined with installed + loaded plugins — THIN + paginated. Each row carries a `tool_count`; call `plugin.detail <name>` for a plugin's full tool list and compat ranges."
-)]
-async fn plugin_list(args: PluginListArgs, ctx: &ToolCtx) -> PluginListOutput {
-    let details = current_plugin_rows(ctx).await;
-    let rows: Vec<PluginListRow> = details.iter().map(PluginListRow::from_detail).collect();
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(rows, &params);
-    PluginListOutput {
-        plugins: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-    }
-}
-
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct PluginDetailArgs {
-    #[orca(description = "Plugin / target-software name to inspect.")]
-    #[arg(help = "Plugin / target-software name to inspect")]
-    pub name: String,
-}
-
-#[orca_tool(
-    id = "7e678b5b-76bb-70ad-af32-a8ff63e7aef8",
-    domain = "plugin",
-    verb = "detail",
-    description = "Full detail for ONE plugin — the heavy shape (full tool list + compat ranges). The fan-out companion to the thin `plugin.list`."
-)]
-async fn plugin_detail(args: PluginDetailArgs, ctx: &ToolCtx) -> Result<PluginDetailOutput> {
-    let name = args.name;
-    current_plugin_rows(ctx)
-        .await
-        .into_iter()
-        .find(|d| d.name == name)
-        .with_context(|| format!("no such plugin: {name}"))
-}
-
-async fn current_plugin_rows(ctx: &ToolCtx) -> Vec<PluginDetailOutput> {
+pub(crate) async fn current_plugin_rows(ctx: &ToolCtx) -> Vec<PluginDetailOutput> {
     local_plugin_rows(&catalog_current(ctx).await, ctx)
 }
 
@@ -1118,14 +1032,13 @@ fn local_plugin_rows(catalog: &[CatalogEntry], ctx: &ToolCtx) -> Vec<PluginDetai
 fn not_loaded_detail(
     software: &str,
     status: PluginLoadStatus,
-    sideloaded: bool,
     failures: &LoadFailures,
 ) -> (Option<PluginLoadError>, Option<contract::Remedy>) {
     if status != PluginLoadStatus::InstalledNotLoaded {
         return (None, None);
     }
     let error = failures.get(software).cloned();
-    let remedy = load_remedy(software, sideloaded, error.as_ref());
+    let remedy = load_remedy(software, error.as_ref());
     (error, Some(remedy))
 }
 
@@ -1152,8 +1065,7 @@ fn build_plugin_list_rows(
             (false, true) => PluginLoadStatus::InstalledNotLoaded,
             (false, false) => PluginLoadStatus::NotInstalled,
         };
-        let (load_error, remedy) =
-            not_loaded_detail(&entry.target_software, status, false, failures);
+        let (load_error, remedy) = not_loaded_detail(&entry.target_software, status, failures);
         rows.push(PluginDetailOutput {
             name: entry.name.clone(),
             catalog: Some(entry.clone()),
@@ -1184,7 +1096,7 @@ fn build_plugin_list_rows(
         } else {
             PluginLoadStatus::InstalledNotLoaded
         };
-        let (load_error, remedy) = not_loaded_detail(&software, status, true, failures);
+        let (load_error, remedy) = not_loaded_detail(&software, status, failures);
         rows.push(PluginDetailOutput {
             name: software.clone(),
             catalog: None,
@@ -1278,256 +1190,7 @@ fn installed_software_in(dir: &Path) -> Vec<String> {
     }
 }
 
-#[derive::orca_struct(
-    args,
-    copy,
-    eq,
-    rename_all = "snake_case",
-    description = "The `plugin.create` action."
-)]
-pub enum PluginCreateAction {
-    #[orca(description = "Install a plugin (sideload `--file` or catalog `--name`).")]
-    Install,
-    #[orca(description = "Invoke a loaded plugin verb by name (the generic mesh seam).")]
-    Invoke,
-}
-
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct PluginCreateArgs {
-    #[arg(long, value_enum)]
-    #[orca(description = "Which create action to run: `install` or `invoke`.")]
-    #[arg(help = "Which create action to run: `install` or `invoke`")]
-    pub action: PluginCreateAction,
-    #[arg(long)]
-    #[orca(
-        default,
-        description = "`install`: absolute path to an executable plugin to **sideload**. Needs `name`; without it the file is only probed."
-    )]
-    #[arg(
-        help = "`install`: absolute path to an executable plugin to **sideload**. Needs `name`; without it the file is only probed."
-    )]
-    pub file: Option<String>,
-    #[arg(long)]
-    #[orca(
-        default,
-        description = "`install`: the plugin's name — the catalog entry to fetch (alone), or the name a `file` sideload must declare in its handshake."
-    )]
-    #[arg(
-        help = "`install`: the plugin's name — the catalog entry to fetch (alone), or the name a `file` sideload must declare in its handshake"
-    )]
-    pub name: Option<String>,
-    #[arg(long)]
-    #[orca(
-        default,
-        description = "`install` with `--name`: explicit plugin version/tag. Omit for newest."
-    )]
-    #[arg(help = "`install` with `--name`: explicit plugin version/tag. Omit for newest.")]
-    pub version: Option<String>,
-    #[arg(long, value_enum, default_value_t)]
-    #[orca(
-        default,
-        description = "`install` with `--name` and no `--version`: include pre-release tags."
-    )]
-    #[arg(help = "`install` with `--name` and no `--version`: include pre-release tags")]
-    pub prereleases: crate::plugin_fetch::Prereleases,
-    #[arg(long, default_value_t = false)]
-    #[orca(
-        default,
-        description = "`install` with `--file`: allow overwriting an already-installed plugin with the same name."
-    )]
-    #[arg(
-        help = "`install` with `--file`: allow overwriting an already-installed plugin with the same name"
-    )]
-    pub replace: bool,
-    #[arg(long, value_enum, default_value_t)]
-    #[orca(
-        default,
-        description = "`install` with `--name`: accept a release published without a `.minisig` signature. Development builds only."
-    )]
-    #[arg(
-        help = "`install` with `--name`: accept a release published without a `.minisig` signature. Development builds only."
-    )]
-    pub unsigned: crate::plugin_fetch::Unsigned,
-    #[arg(long)]
-    #[orca(
-        default,
-        description = "`invoke`: fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`."
-    )]
-    #[arg(
-        help = "`invoke`: fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`."
-    )]
-    pub tool: Option<String>,
-    #[orca(
-        default,
-        description = "`invoke`: argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`)."
-    )]
-    #[arg(long, default_value = "{}", value_parser = parse_json_object)]
-    #[arg(
-        help = "`invoke`: argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`)."
-    )]
-    pub args: JsonRpcValue,
-}
-
-#[derive::orca_struct(
-    verbatim,
-    no_clone,
-    description = "`plugin.create` payload — one variant per `action`."
-)]
-#[orca(untagged)]
-pub enum PluginCreateOutput {
-    Install(PluginInstallOutput),
-    Invoke(PluginInvokeOutput),
-    Plan(Box<contract::plan::ExecutionPlan>),
-}
-
-fn mark_invoke_dry_run(args: &mut JsonRpcValue) {
-    if let Some(obj) = args.as_object_mut() {
-        obj.insert(
-            contract::plan::DRY_RUN_FIELD.to_owned(),
-            JsonRpcValue::Bool(true),
-        );
-    }
-}
-
-fn neutralize_plugin_create(args: &mut PluginCreateArgs) {
-    mark_invoke_dry_run(&mut args.args);
-}
-
-#[orca_tool(
-    id = "18542d87-6fff-78a8-aab9-af965a7d2699",
-    domain = "plugin",
-    verb = "create",
-    core_planned = false,
-    dry_run_aware = true,
-    dry_run_neutralize = neutralize_plugin_create,
-    description = "Create a plugin artifact. `action=install` sideloads (`--file`) or catalog-installs (`--name`) a plugin, registering its tools live. `action=invoke` runs a loaded plugin verb by name — the static `remote_ok` core seam that makes any peer's dynamically-loaded plugin verbs reachable over the mesh: call it with `peer: <host>` and the universal peer-dispatch stanza relays it to the peer, which dispatches the named verb through its own loaded-plugin registry. Discover verb names with `plugin.detail`/`plugin.list`. `dryRun` returns an ExecutionPlan for `install` and forwards `dryRun` to the invoked verb."
-)]
-async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCreateOutput> {
-    match args.action {
-        PluginCreateAction::Install if ctx.dry_run() => {
-            let inputs = serde_json::to_value(&args)?;
-            Ok(PluginCreateOutput::Plan(Box::new(
-                contract::plan::ExecutionPlan::generic("plugin.create", inputs.into()),
-            )))
-        }
-        PluginCreateAction::Install => {
-            let install = PluginInstallArgs {
-                file: args.file,
-                name: args.name,
-                version: args.version,
-                prereleases: args.prereleases,
-                replace: args.replace,
-                unsigned: args.unsigned,
-            };
-            Ok(PluginCreateOutput::Install(
-                plugin_install(install, ctx).await?,
-            ))
-        }
-        PluginCreateAction::Invoke => {
-            let tool = args
-                .tool
-                .ok_or_else(|| anyhow::anyhow!("`tool` is required for action=invoke"))?;
-            let mut invoke = PluginInvokeArgs {
-                tool,
-                args: args.args,
-            };
-            if ctx.dry_run() {
-                mark_invoke_dry_run(&mut invoke.args);
-            }
-            Ok(PluginCreateOutput::Invoke(
-                plugin_invoke(invoke, ctx).await?,
-            ))
-        }
-    }
-}
-
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct PluginInvokeArgs {
-    #[orca(
-        description = "Fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`."
-    )]
-    #[arg(help = "Fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`.")]
-    pub tool: String,
-    #[orca(
-        default,
-        description = "Argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`); defaults to `{}`."
-    )]
-    #[arg(long, default_value = "{}", value_parser = parse_json_object)]
-    #[arg(
-        help = "Argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`); defaults to `{}`."
-    )]
-    pub args: JsonRpcValue,
-}
-
-fn parse_json_object(s: &str) -> std::result::Result<JsonRpcValue, String> {
-    let v: JsonRpcValue = serde_json::from_str(s).map_err(|e| format!("invalid JSON: {e}"))?;
-    if !v.is_object() {
-        return Err("expected a JSON object".to_owned());
-    }
-    Ok(v)
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct PluginInvokeOutput {
-    #[orca(description = "The verb that was invoked.")]
-    pub tool: String,
-    #[orca(description = "The plugin verb's return value, verbatim.")]
-    pub result: JsonRpcValue,
-}
-
-async fn plugin_invoke(args: PluginInvokeArgs, ctx: &ToolCtx) -> Result<PluginInvokeOutput> {
-    let owned = plugin_loader::loaded_tool_defs()
-        .iter()
-        .any(|d| d["name"] == args.tool.as_str());
-    if !owned {
-        bail!(
-            "no loaded plugin owns verb '{}' — run `plugin.list`/`plugin.detail` (optionally with `peer`) to see available verbs",
-            args.tool
-        );
-    }
-    let result = plugin_loader::dispatch(&args.tool, args.args, ctx).await?;
-    Ok(PluginInvokeOutput {
-        tool: args.tool,
-        result,
-    })
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct PluginInstallArgs {
-    #[arg(long)]
-    #[orca(
-        description = "Absolute path to an executable plugin to **sideload**. Needs `name`; without it the file is only probed. The plugin is spawned and handshaked before the file is accepted."
-    )]
-    pub file: Option<String>,
-    #[arg(long)]
-    #[orca(
-        description = "The plugin's name: the catalog entry to fetch (alone — downloads the GitHub release asset matching this daemon's target triple), or the name a `file` sideload must declare in its handshake."
-    )]
-    pub name: Option<String>,
-    #[arg(long)]
-    #[orca(
-        description = "With `--name`: explicit plugin version/tag to install (e.g. `0.1.1-rc.2`). Omit for the newest release."
-    )]
-    pub version: Option<String>,
-    #[arg(long, value_enum, default_value_t)]
-    #[orca(
-        description = "With `--name` and no `--version`: include pre-release (`-rc`) tags when picking the newest release. Off by default (stable only)."
-    )]
-    pub prereleases: crate::plugin_fetch::Prereleases,
-    #[arg(long, default_value_t = false)]
-    #[orca(
-        description = "With `--file`: allow overwriting an already-installed plugin with the same name."
-    )]
-    pub replace: bool,
-    #[arg(long, value_enum, default_value_t)]
-    #[orca(
-        description = "With `--name`: accept a release published without a `.minisig` signature. Development builds only."
-    )]
-    pub unsigned: crate::plugin_fetch::Unsigned,
-}
-
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PluginInstallOutput {
     #[orca(description = "The installed plugin's `target_software`.")]
     pub software: String,
@@ -1544,127 +1207,6 @@ pub struct PluginInstallOutput {
         description = "Whether the installed release carried a verified signature. An unsigned one is not trusted for privileged ops."
     )]
     pub signed: bool,
-}
-
-async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<PluginInstallOutput> {
-    if let (None, Some(name)) = (&args.file, &args.name) {
-        return install_from_catalog(
-            CatalogInstall {
-                name,
-                version: args.version.as_deref(),
-                prereleases: args.prereleases,
-                unsigned: args.unsigned,
-                pinned: &[],
-            },
-            ctx,
-        )
-        .await;
-    }
-
-    let Some(file) = &args.file else {
-        bail!(
-            "provide --file <path> to sideload an executable plugin, or --name <catalog-name> to install from GitHub"
-        );
-    };
-
-    let src = Path::new(file);
-    if !src.is_file() {
-        bail!("no such file: {file}");
-    }
-
-    #[cfg(not(unix))]
-    {
-        let _ = src;
-        bail!("subprocess plugins require unix");
-    }
-
-    #[cfg(unix)]
-    {
-        let Some(name) = args.name.as_deref() else {
-            let (declared, version) = plugin_loader::probe_plugin(src, &ctx.config.env)
-                .map_err(|e| handshake_failure(&format!("probing {file}"), &e))?;
-            bail!(
-                "sideload requires an explicit plugin name; nothing was installed. \
-                 {file} declares name '{declared}' version {version} (probed with no \
-                 capabilities). To install it: \
-                 orca plugin create --action install --file {file} --name {declared}"
-            );
-        };
-        let dir = install_dir_in(&ctx.config.app_dir);
-        check_sideload_name(&dir, name, args.replace)?;
-
-        let report = plugin_loader::spawn_plugin_for_install(src, name, &ctx.config.env)
-            .map_err(|e| handshake_failure(&format!("refusing to install {file}"), &e))?;
-        apply_plugin_schema(&report);
-
-        let dest = persist_sideload(&dir, src, &report.software)?;
-        make_executable(&dest)
-            .with_context(|| format!("failed to mark {} executable", dest.display()))?;
-        if let Err(e) = plugin_loader::write_tool_call_pins(&dest, &report.tool_calls) {
-            let restored = rollback_install(None, &dest, &report.software, &ctx.config.env);
-            return Err(e.context(format!(
-                "sideloaded {} but could not pin its tool_calls; rolled back ({restored})",
-                report.software
-            )));
-        }
-
-        if let Err(e) = crate::install_record::record_sideload(&report.software, &report.semver) {
-            tracing::warn!(plugin = %report.software, version = %report.semver, "could not record the sideloaded plugin version: {e:#}");
-        }
-        tracing::info!(
-            plugin = %report.software,
-            version = %report.semver,
-            path = %dest.display(),
-            "sideloaded plugin (handshake passed, registered live)"
-        );
-        rescan_installed_off_thread(dir).await;
-        INSTALLED_PLUGINS_CHANGED.notify_one();
-
-        Ok(PluginInstallOutput {
-            software: report.software,
-            version: report.semver,
-            tools: report.tools,
-            installed_path: dest.display().to_string(),
-            loaded_live: true,
-            signed: false,
-        })
-    }
-}
-
-fn persist_sideload(dir: &Path, src: &Path, software: &str) -> Result<PathBuf> {
-    files::ops::mkdir_p(dir)?;
-    let dest = dir.join(install_filename(software));
-    if src.canonicalize().ok() == dest.canonicalize().ok() {
-        return Ok(dest);
-    }
-    let tmp = dir.join(format!(".{}.incoming", install_filename(software)));
-    std::fs::copy(src, &tmp)
-        .with_context(|| format!("failed to copy plugin into {}", tmp.display()))?;
-    if let Err(e) = std::fs::rename(&tmp, &dest) {
-        remove_temp_artifact(&tmp);
-        return Err(anyhow::Error::new(e).context(format!(
-            "failed to install plugin binary to {}",
-            dest.display()
-        )));
-    }
-    Ok(dest)
-}
-
-fn check_sideload_name(dir: &Path, name: &str, replace: bool) -> Result<()> {
-    if !plugin_loader::is_valid_plugin_id(name) {
-        bail!(
-            "plugin name '{name}' must match ^[a-z][a-z0-9-]{{0,63}}$ without trailing or doubled `-`"
-        );
-    }
-    if plugin_loader::is_reserved_plugin_id(name) {
-        bail!("plugin name '{name}' is reserved for orca core; choose another name");
-    }
-    db::pool::with_pooled_or_open(|c| db::plugins::refuse_undotted_secret_collision(c, name))?;
-    let on_disk = dir.join(install_filename(name)).exists();
-    if !replace && (on_disk || plugin_loader::is_loaded(name)) {
-        bail!("plugin '{name}' is already installed; pass --replace to overwrite it");
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1692,7 +1234,10 @@ pub async fn install_from_catalog(
 
 fn announce_install(installed: &Result<PluginInstallOutput>, name: &str, origin: &InstallOrigin) {
     match installed {
-        Ok(_) => INSTALLED_PLUGINS_CHANGED.notify_one(),
+        Ok(_) => {
+            INSTALLED_PLUGINS_CHANGED.notify_one();
+            crate::plugins::changed();
+        }
         Err(e) => {
             tracing::warn!(plugin = %name, %origin, error = %format!("{e:#}"), "plugin install failed");
         }
@@ -1767,7 +1312,9 @@ async fn install_catalog_artifact(
         bail!("'{name}' is not a valid plugin name");
     }
     let entry = find_catalog_entry(catalog_resolved(ctx).await, name, true).with_context(|| {
-        format!("plugin '{name}' not found in the catalog (see `plugin.list` for known plugins)")
+        format!(
+            "plugin '{name}' not found in the catalog (see `orca plugins list` for known plugins)"
+        )
     })?;
     if !crate::plugin_discovery::is_allowed_plugin_id(&entry.target_software) {
         bail!(
@@ -1972,30 +1519,25 @@ async fn activate_candidate(
     })
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct PluginUpdateArgs {
-    #[orca(
-        optional,
-        description = "Catalog / target-software name of the plugin to update. Omit to update every installed plugin."
-    )]
-    pub name: Option<String>,
     #[orca(optional)]
     #[arg(long)]
-    #[orca(description = "System to update plugins on. Omit for this system.")]
-    pub id: Option<system::system_id::SystemId>,
+    #[orca(description = "System to update the plugin on. Omit for this system.")]
+    pub system: Option<system::system_id::SystemId>,
     #[orca(optional)]
     #[arg(long)]
     #[orca(description = "Update plugins on every system; each resolves its own versions.")]
     pub all_systems: Option<bool>,
     #[arg(long)]
     #[orca(
-        description = "Explicit version/tag to move to (e.g. `0.1.1-rc.2`). Omit for the newest release on the resolved channel (same semantics as `plugin.install`)."
+        description = "Explicit version/tag to move to (e.g. `0.1.1-rc.2`). Omit for the newest release on the resolved channel (same semantics as an install)."
     )]
     pub version: Option<String>,
     #[arg(long, value_enum, default_value_t)]
     #[orca(
-        description = "Include pre-release (`-rc`) tags when resolving the newest version. Off by default (stable only), mirroring `plugin.install`."
+        description = "Include pre-release (`-rc`) tags when resolving the newest version. Off by default (stable only)."
     )]
     pub prereleases: crate::plugin_fetch::Prereleases,
     #[arg(long, value_enum, default_value_t)]
@@ -2010,7 +1552,7 @@ pub struct PluginUpdateArgs {
     pub expected_digests: Vec<system::update::AssetDigest>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object]
 pub struct PluginUpdateOutput {
     #[orca(description = "The plugin's `target_software`.")]
     pub name: String,
@@ -2036,7 +1578,7 @@ pub struct PluginUpdateOutput {
     #[orca(
         default,
         skip_if = "Vec::is_empty",
-        description = "One row per (system, plugin) when no `name` was given, or `id` / `allSystems` was."
+        description = "One row per (system, plugin) when `system` or `allSystems` was given."
     )]
     pub rows: Vec<system::fleet::FleetPluginResult>,
     #[orca(
@@ -2151,19 +1693,20 @@ fn fleet_scope(args: &PluginUpdateArgs) -> Option<system::fleet::PluginFleetScop
     if args.all_systems == Some(true) {
         return Some(system::fleet::PluginFleetScope::AllSystems);
     }
-    args.id
+    args.system
         .as_ref()
         .map(|id| system::fleet::PluginFleetScope::System(id.to_string()))
 }
 
 async fn update_many(
+    name: &str,
     args: PluginUpdateArgs,
     scope: system::fleet::PluginFleetScope,
     ctx: &ToolCtx,
 ) -> Result<PluginUpdateOutput> {
-    if args.all_systems == Some(true) && args.id.is_some() {
+    if args.all_systems == Some(true) && args.system.is_some() {
         return Err(
-            contract::OrcaError::invalid("pass `--id` or `--all-systems`, not both")
+            contract::OrcaError::invalid("pass `--system` or `--all-systems`, not both")
                 .with_code(contract::ErrorCode::ArgsInvalid)
                 .into(),
         );
@@ -2182,7 +1725,7 @@ async fn update_many(
         None
     };
     let request = system::fleet::PluginFleetRequest {
-        name: args.name.clone(),
+        name: Some(name.to_owned()),
         version: args.version.clone(),
         scope,
         execute: !ctx.dry_run(),
@@ -2197,7 +1740,7 @@ async fn update_many(
         }
     }
     Ok(PluginUpdateOutput {
-        name: args.name.unwrap_or_default(),
+        name: name.to_owned(),
         installed_version: None,
         target_version: String::new(),
         update_available: out
@@ -2227,29 +1770,14 @@ fn fleet_note(rows: &[system::fleet::FleetPluginResult]) -> String {
     )
 }
 
-const fn neutralize_plugin_update(_args: &mut PluginUpdateArgs) {}
-
-#[orca_tool(
-    id = "70cc8d12-ff1c-7b7d-b877-6ed9ab64c208",
-    domain = "plugin",
-    verb = "update",
-    core_planned = false,
-    dry_run_aware = true,
-    dry_run_neutralize = neutralize_plugin_update,
-    description = "Update ONE installed plugin to the newest release (or a pinned `--version`). Installs by default; `dryRun` resolves installed→target and reports whether an update is available without touching disk. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses."
-)]
-async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUpdateOutput> {
-    if args.name.is_none() && args.version.is_some() {
-        return Err(
-            contract::OrcaError::invalid("`--version` needs a plugin `name`")
-                .with_code(contract::ErrorCode::ArgsInvalid)
-                .into(),
-        );
-    }
-    let scope = fleet_scope(&args);
-    match args.name.clone().filter(|_| scope.is_none()) {
-        Some(name) => update_one(&name, args, ctx).await,
-        None => update_many(args, scope.unwrap_or_default(), ctx).await,
+pub(crate) async fn plugin_update(
+    name: &str,
+    args: PluginUpdateArgs,
+    ctx: &ToolCtx,
+) -> Result<PluginUpdateOutput> {
+    match fleet_scope(&args) {
+        None => update_one(name, args, ctx).await,
+        Some(scope) => update_many(name, args, scope, ctx).await,
     }
 }
 
@@ -2360,12 +1888,12 @@ async fn update_one(
     })
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     args,
     verbatim,
     no_clone,
-    description = "Args for [`plugin_serve_asset`]."
+    description = "Args for [`plugin_serve_asset`].",
 )]
 pub struct PluginServeAssetArgs {
     #[arg(long)]
@@ -2391,12 +1919,12 @@ pub struct PluginServeAssetArgs {
     pub prerelease: bool,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     default,
     verbatim,
     no_clone,
-    description = "Result of [`plugin_serve_asset`]. `asset_b64` is base64-STANDARD of the raw plugin executable; `sha256` is the hex digest the holder verified (callers MUST re-verify after decode before installing)."
+    description = "Result of [`plugin_serve_asset`]. `asset_b64` is base64-STANDARD of the raw plugin executable; `sha256` is the hex digest the holder verified (callers MUST re-verify after decode before installing).",
 )]
 pub struct PluginServeAssetOutput {
     pub asset_b64: String,
@@ -2409,7 +1937,7 @@ pub struct PluginServeAssetOutput {
     pub minisig: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "38b2ecf7-9e53-7898-ba43-32ca7430878b",
     domain = "plugin",
     verb = "serve_asset",
@@ -2521,192 +2049,6 @@ async fn delegate_plugin_fetch(
 
 fn asset_label(name: &str, triple: &str) -> String {
     format!("{name}-<peer-served>-{triple}")
-}
-
-#[derive::orca_struct(
-    args,
-    copy,
-    eq,
-    default,
-    rename_all = "snake_case",
-    description = "The `plugin.delete` action."
-)]
-pub enum PluginDeleteAction {
-    #[default]
-    #[orca(description = "Remove a plugin: delete its executable and unregister its tools.")]
-    Uninstall,
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct PluginUninstallArgs {
-    #[arg(long, value_enum, default_value = "uninstall")]
-    #[orca(default)]
-    #[orca(description = "Which delete action to run. Defaults to `uninstall`.")]
-    pub action: PluginDeleteAction,
-    #[arg(long)]
-    #[orca(description = "`target_software` name of the plugin to remove, e.g. `\"jellyfin\"`.")]
-    pub name: String,
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct PluginUninstallOutput {
-    #[orca(description = "The plugin removed.")]
-    pub software: String,
-    #[orca(description = "True if a file was deleted from the install dir.")]
-    pub removed_from_disk: bool,
-    #[orca(description = "True if the plugin was unregistered from the live tool registry.")]
-    pub unloaded: bool,
-    #[orca(
-        default,
-        description = "Secret grants held by the plugin, now revoked."
-    )]
-    pub revoked_grants: Vec<String>,
-    #[orca(
-        default,
-        description = "The plugin's own `plug__<id>__*` tables, now dropped."
-    )]
-    pub dropped_tables: Vec<String>,
-}
-
-#[orca_tool(
-    id = "cc066324-da54-7e17-a089-c2c9d919cc0e",
-    domain = "plugin",
-    verb = "delete",
-    description = "Remove a plugin: delete its executable from the install dir and unregister its tools from the live registry. Idempotent — reports what it actually removed."
-)]
-fn plugin_uninstall(args: PluginUninstallArgs, ctx: &ToolCtx) -> Result<PluginUninstallOutput> {
-    let PluginUninstallArgs {
-        action: PluginDeleteAction::Uninstall,
-        name,
-    } = args;
-    let software = name.trim();
-    if software.is_empty() {
-        bail!("--name is required");
-    }
-
-    let installed = Some(install_dir_in(&ctx.config.app_dir).join(install_filename(software)))
-        .filter(|path| path.is_file());
-
-    let unloaded = plugin_loader::unload_plugin(software) > 0;
-
-    if installed.is_none() && !unloaded {
-        bail!("plugin '{software}' is not installed or loaded");
-    }
-
-    let (revoked_grants, dropped_tables) = db::pool::Db::process()
-        .write(|conn| purge_plugin_data(conn, software))
-        .with_context(|| {
-            format!("failed to purge data for plugin '{software}'; binary left in place, re-run uninstall")
-        })?;
-
-    let removed_from_disk = if let Some(path) = installed {
-        std::fs::remove_file(&path).with_context(|| {
-            format!(
-                "purged data for plugin '{software}' but failed to remove {}; re-run uninstall",
-                path.display()
-            )
-        })?;
-        if let Some(dir) = path.parent() {
-            let sig = dir.join(signature_filename(software));
-            if let Err(e) = std::fs::remove_file(&sig)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(path = %sig.display(), error = %e, "could not remove plugin signature");
-            }
-        }
-        true
-    } else {
-        false
-    };
-
-    rescan_installed(&install_dir_in(&ctx.config.app_dir));
-    tracing::info!(plugin = %software, removed_from_disk, unloaded, ?revoked_grants, ?dropped_tables, "uninstalled plugin");
-    INSTALLED_PLUGINS_CHANGED.notify_one();
-
-    Ok(PluginUninstallOutput {
-        software: software.to_owned(),
-        removed_from_disk,
-        unloaded,
-        revoked_grants,
-        dropped_tables,
-    })
-}
-
-fn purge_plugin_data(
-    conn: &rusqlite::Connection,
-    software: &str,
-) -> Result<(Vec<String>, Vec<String>)> {
-    let tx = conn.unchecked_transaction()?;
-    let dropped = if db::plugin_tables::validate_principal(software).is_ok() {
-        db::plugin_tables::drop_namespace(&tx, software)?
-    } else {
-        Vec::new()
-    };
-    let revoked = secrets::revoke_holder(&tx, software)?;
-    db::plugin_installs::delete(&tx, db::plugin_installs::LOCAL_SYSTEM, software)?;
-    tx.commit()?;
-    Ok((revoked, dropped))
-}
-
-#[derive::orca_struct(omit_empty, args, no_clone)]
-#[orca(default)]
-pub struct PluginFileFetchArgs {
-    #[arg(long)]
-    #[orca(
-        description = "Plugin name, resolved via the catalog (same lookup as every other `plugin.*` tool)."
-    )]
-    pub name: String,
-    #[arg(long, default_value = "compose.yml")]
-    #[orca(description = "File path within the repo root.")]
-    pub path: String,
-    #[orca(rename = "ref")]
-    #[arg(long = "ref")]
-    #[orca(description = "Explicit git ref/tag/branch. Omit for the repo's default branch.")]
-    pub ref_: Option<String>,
-}
-
-#[derive::orca_struct(omit_empty, default, no_clone)]
-pub struct PluginFileFetchOutput {
-    #[orca(description = "The file's content, decoded to UTF-8.")]
-    pub content: String,
-    #[orca(
-        description = "The ref that was requested; absent when the repo's default branch was used."
-    )]
-    pub ref_requested: Option<String>,
-    #[orca(
-        description = "Git blob sha of the file's content at the resolved ref, when the host reports one. This is the file's blob sha, not a commit sha."
-    )]
-    pub blob_sha: Option<String>,
-}
-
-#[orca_tool(
-    id = "0fa90759-6f38-7d69-b36f-791640de04b8",
-    domain = "plugin",
-    verb = "file_fetch",
-    description = "Fetch a single file's raw content from a plugin's repo at a ref — e.g. a `compose.yml` the install flow needs but that never ships as a release asset. Reads the repo's hosting API directly (GitHub or Gitea, whichever `release_source_api` resolves to), not a release."
-)]
-async fn plugin_file_fetch(
-    args: PluginFileFetchArgs,
-    ctx: &ToolCtx,
-) -> Result<PluginFileFetchOutput> {
-    let name = args.name.trim();
-    if name.is_empty() {
-        bail!("--name is required");
-    }
-    let path = args.path.trim();
-    if path.is_empty() {
-        bail!("--path is required");
-    }
-    let repo_url = catalog_repo_url(&catalog_resolved(ctx).await, name)?;
-    let fetched =
-        crate::plugin_fetch::fetch_file(&repo_url, path, args.ref_.as_deref(), &ctx.config.env)
-            .await?;
-    Ok(PluginFileFetchOutput {
-        content: fetched.content,
-        ref_requested: fetched.ref_requested,
-        blob_sha: fetched.blob_sha,
-    })
 }
 
 #[cfg(test)]
@@ -2920,11 +2262,11 @@ mod tests {
         let dest = dir.path().join("pinp");
         std::fs::write(&dest, b"new").unwrap();
         let mut old = plugin_loader::ToolCallPins::new();
-        old.insert("pinp.a".into(), ["deploy.list".to_owned()].into());
+        old.insert("pinp.a".into(), ["workloads.list".to_owned()].into());
         plugin_loader::write_tool_call_pins(&dest, &old).unwrap();
         std::fs::create_dir(dir.path().join(signature_filename("pinp"))).unwrap();
         let mut new = old.clone();
-        new.insert("pinp.b".into(), ["service.create".to_owned()].into());
+        new.insert("pinp.b".into(), ["workloads.create".to_owned()].into());
         assert!(commit_install_records(dir.path(), &dest, "pinp", Some("sig"), &new).is_err());
         assert_eq!(plugin_loader::read_tool_call_pins(&dest).unwrap(), old);
         assert!(!plugin_loader::staged_tool_call_pins_path(&dest).exists());
@@ -2936,7 +2278,7 @@ mod tests {
         let dest = dir.path().join("pinq");
         std::fs::write(&dest, b"new").unwrap();
         let mut pins = plugin_loader::ToolCallPins::new();
-        pins.insert("pinq.a".into(), ["service.create".to_owned()].into());
+        pins.insert("pinq.a".into(), ["workloads.create".to_owned()].into());
         commit_install_records(dir.path(), &dest, "pinq", Some("sig"), &pins).unwrap();
         assert_eq!(plugin_loader::read_tool_call_pins(&dest).unwrap(), pins);
         assert!(dir.path().join(signature_filename("pinq")).exists());
@@ -2950,10 +2292,10 @@ mod tests {
         std::fs::write(&backup, b"old").unwrap();
         std::fs::write(&dest, b"new").unwrap();
         let mut old = plugin_loader::ToolCallPins::new();
-        old.insert("pinr.a".into(), ["deploy.list".to_owned()].into());
+        old.insert("pinr.a".into(), ["workloads.list".to_owned()].into());
         plugin_loader::write_tool_call_pins(&dest, &old).unwrap();
         let mut new = old.clone();
-        new.insert("pinr.b".into(), ["service.create".to_owned()].into());
+        new.insert("pinr.b".into(), ["workloads.create".to_owned()].into());
         plugin_loader::stage_tool_call_pins(&dest, &new).unwrap();
         rollback_install(Some(&backup), &dest, "pinr", &OrcaEnv::default());
         assert_eq!(std::fs::read(&dest).unwrap(), b"old");
@@ -3056,27 +2398,6 @@ mod tests {
         assert_eq!(rows[1].status, PluginLoadStatus::InstalledNotLoaded);
         assert!(rows[1].installed_version.is_none());
         assert!(rows[1].tools.is_empty());
-    }
-
-    #[test]
-    fn parse_json_object_accepts_object_and_rejects_non_object() {
-        assert_eq!(
-            parse_json_object(r#"{"node":"node-13"}"#).unwrap(),
-            serde_json::json!({"node": "node-13"})
-        );
-        assert_eq!(parse_json_object("{}").unwrap(), serde_json::json!({}));
-        assert!(parse_json_object("[1,2]").is_err());
-        assert!(parse_json_object("\"x\"").is_err());
-        assert!(parse_json_object("not json").is_err());
-    }
-
-    #[test]
-    fn plugin_create_is_registered_remote_ok_and_admin() {
-        assert!(
-            dispatch::remote_ok_names().contains(&"plugin.create"),
-            "plugin.create must be in the remote_ok allowlist for mesh/exec"
-        );
-        assert_eq!(dispatch::required_role("plugin.create"), Some("admin"));
     }
 
     #[test]
@@ -3197,8 +2518,7 @@ mod tests {
                 .is_some_and(|c| c.starts_with("installed, failed to load: ")),
             "{remedy:?}"
         );
-        let row = PluginListRow::from_detail(&rows[0]);
-        let json = serde_json::to_value(&row).unwrap();
+        let json = serde_json::to_value(&rows[0]).unwrap();
         assert!(json["loadError"]["reason"].is_string(), "{json}");
 
         let conn = db::open_default().unwrap();
@@ -3248,10 +2568,13 @@ mod tests {
             &failures,
             &InstalledVersions::default(),
         );
-        let remedy = rows[0].remedy.as_ref().expect("remedy");
+        let id = utils::id::Id::mint();
+        let plugin = crate::plugins::Plugin::of(&rows[0], id.clone(), true, None);
+        let remedy = plugin.remedy.as_ref().expect("remedy");
         assert!(matches!(
             remedy.actions.first(),
-            Some(contract::Remediation::Automatic { tool, .. }) if tool == "plugin.update"
+            Some(contract::Remediation::Automatic { tool, args })
+                if tool == UPDATE_TOOL && args.0["id"] == serde_json::json!(id)
         ));
         let loaded_rows = build_plugin_list_rows(
             &[entry("plex", "available")],
@@ -3367,31 +2690,6 @@ mod tests {
     }
 
     #[test]
-    fn create_action_serializes_snake_case() {
-        assert_eq!(
-            serde_json::to_string(&PluginCreateAction::Install).unwrap(),
-            "\"install\""
-        );
-        assert_eq!(
-            serde_json::to_string(&PluginCreateAction::Invoke).unwrap(),
-            "\"invoke\""
-        );
-        let a: PluginCreateAction = serde_json::from_str("\"install\"").unwrap();
-        assert_eq!(a, PluginCreateAction::Install);
-    }
-
-    #[test]
-    fn delete_action_defaults_to_uninstall_and_serializes_snake_case() {
-        assert_eq!(PluginDeleteAction::default(), PluginDeleteAction::Uninstall);
-        assert_eq!(
-            serde_json::to_string(&PluginDeleteAction::Uninstall).unwrap(),
-            "\"uninstall\""
-        );
-        let a: PluginDeleteAction = serde_json::from_str("\"uninstall\"").unwrap();
-        assert_eq!(a, PluginDeleteAction::Uninstall);
-    }
-
-    #[test]
     fn list_row_projects_detail_to_thin_shape() {
         let detail = PluginDetailOutput {
             name: "jellyfin".to_owned(),
@@ -3405,38 +2703,13 @@ mod tests {
             load_error: None,
             remedy: None,
         };
-        let row = PluginListRow::from_detail(&detail);
+        let row = crate::plugins::Plugin::of(&detail, utils::id::Id::mint(), true, None);
         assert_eq!(row.name, "jellyfin");
         assert_eq!(row.installed_version.as_deref(), Some("9.9.9"));
         assert_eq!(row.tool_count, 2);
         assert_eq!(row.status, PluginLoadStatus::Loaded);
         assert!(!row.sideloaded);
-        assert!(row.catalog.is_some());
-    }
-
-    #[test]
-    fn list_output_omits_absent_paging_fields() {
-        let out = PluginListOutput {
-            plugins: Vec::new(),
-            next_cursor: None,
-            total: None,
-        };
-        let json = serde_json::to_string(&out).unwrap();
-        assert!(!json.contains("nextCursor"), "{json}");
-        assert!(!json.contains("total"), "{json}");
-        assert!(json.contains("\"plugins\":[]"), "{json}");
-    }
-
-    #[test]
-    fn list_output_includes_present_paging_fields() {
-        let out = PluginListOutput {
-            plugins: Vec::new(),
-            next_cursor: Some("abc".to_owned()),
-            total: Some(7),
-        };
-        let json = serde_json::to_string(&out).unwrap();
-        assert!(json.contains("\"nextCursor\":\"abc\""), "{json}");
-        assert!(json.contains("\"total\":7"), "{json}");
+        assert!(row.enabled);
     }
 
     #[test]
@@ -3489,210 +2762,6 @@ mod tests {
         ctx
     }
 
-    async fn sideload_refusal(tmp: &tempfile::TempDir, ctx: &ToolCtx, name: &str) -> String {
-        let bin = tmp.path().join("komga-main.bin");
-        std::fs::write(&bin, b"").unwrap();
-        let args = PluginInstallArgs {
-            file: Some(bin.display().to_string()),
-            name: Some(name.to_owned()),
-            ..Default::default()
-        };
-        format!("{:#}", plugin_install(args, ctx).await.unwrap_err())
-    }
-
-    #[tokio::test]
-    async fn sideload_refuses_reserved_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let err = sideload_refusal(&tmp, &ctx, "secrets").await;
-        assert!(err.contains("reserved"), "unexpected: {err}");
-    }
-
-    #[tokio::test]
-    async fn sideload_refuses_malformed_name_before_probe_or_copy() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        for name in [
-            "model.0190f2c4-7b1e-7c3a-9a8e-1d2c3b4a5f6e",
-            "../x",
-            "Komga",
-        ] {
-            let err = sideload_refusal(&tmp, &ctx, name).await;
-            assert!(err.contains("must match"), "{name}: {err}");
-        }
-        assert!(
-            !install_dir_in(tmp.path())
-                .join(install_filename("../x"))
-                .exists()
-        );
-        check_sideload_name(&install_dir_in(tmp.path()), "calibre-web", false)
-            .expect("hyphenated name is valid");
-    }
-
-    #[tokio::test]
-    async fn sideload_refuses_installed_name_without_replace() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let dir = install_dir_in(tmp.path());
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(install_filename("komga")), b"").unwrap();
-        let err = sideload_refusal(&tmp, &ctx, "komga").await;
-        assert!(
-            err.contains("already installed; pass --replace"),
-            "unexpected: {err}"
-        );
-        check_sideload_name(&install_dir_in(tmp.path()), "komga", true)
-            .expect("replace allows overwrite");
-        check_sideload_name(&install_dir_in(tmp.path()), "kavita", false)
-            .expect("a fresh name is allowed");
-    }
-
-    #[tokio::test]
-    async fn install_file_and_name_takes_the_sideload_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let args = PluginInstallArgs {
-            unsigned: crate::plugin_fetch::Unsigned::Refuse,
-            file: Some(tmp.path().join("missing").display().to_string()),
-            name: Some("jellyfin".to_owned()),
-            version: None,
-            prereleases: crate::plugin_fetch::Prereleases::Exclude,
-            replace: false,
-        };
-        let err = plugin_install(args, &ctx).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("no such file"),
-            "unexpected: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn install_requires_file_or_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let args = PluginInstallArgs::default();
-        let err = plugin_install(args, &ctx).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("provide --file"),
-            "unexpected: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn install_rejects_missing_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let missing = tmp.path().join("does-not-exist");
-        let args = PluginInstallArgs {
-            unsigned: crate::plugin_fetch::Unsigned::Refuse,
-            file: Some(missing.display().to_string()),
-            name: None,
-            version: None,
-            prereleases: crate::plugin_fetch::Prereleases::Exclude,
-            replace: false,
-        };
-        let err = plugin_install(args, &ctx).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("no such file"),
-            "unexpected: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn create_invoke_requires_tool() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let args = PluginCreateArgs {
-            unsigned: crate::plugin_fetch::Unsigned::Refuse,
-            action: PluginCreateAction::Invoke,
-            file: None,
-            name: None,
-            version: None,
-            prereleases: crate::plugin_fetch::Prereleases::Exclude,
-            replace: false,
-            tool: None,
-            args: serde_json::json!({}),
-        };
-        let err = plugin_create(args, &ctx).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("`tool` is required"),
-            "unexpected: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn invoke_unknown_verb_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let args = PluginInvokeArgs {
-            tool: "definitely-not-a-loaded-plugin.nope".to_owned(),
-            args: serde_json::json!({}),
-        };
-        let err = plugin_invoke(args, &ctx).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("no loaded plugin owns verb"),
-            "unexpected: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn uninstall_requires_nonempty_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let args = PluginUninstallArgs {
-            action: PluginDeleteAction::Uninstall,
-            name: "   ".to_owned(),
-        };
-        let err = plugin_uninstall(args, &ctx).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("--name is required"),
-            "unexpected: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn uninstall_reports_not_installed_for_unknown_plugin() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let args = PluginUninstallArgs {
-            action: PluginDeleteAction::Uninstall,
-            name: "no-such-plugin-xyz".to_owned(),
-        };
-        let err = plugin_uninstall(args, &ctx).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("not installed or loaded"),
-            "unexpected: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn uninstall_removes_on_disk_artifact() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let dir = install_dir_in(tmp.path());
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(install_filename("ghostplugin"));
-        std::fs::write(&path, b"x").unwrap();
-        make_executable(&path).unwrap();
-
-        let out = db::with_thread_db_path(&ctx.config.db_path, || {
-            plugin_uninstall(
-                PluginUninstallArgs {
-                    action: PluginDeleteAction::Uninstall,
-                    name: "ghostplugin".to_owned(),
-                },
-                &ctx,
-            )
-        })
-        .unwrap();
-        assert_eq!(out.software, "ghostplugin");
-        assert!(out.removed_from_disk);
-        assert!(!out.unloaded);
-        assert!(!path.exists(), "artifact should be deleted from disk");
-        assert_wakes_the_update_checker().await;
-    }
-
     async fn assert_wakes_the_update_checker() {
         tokio::time::timeout(
             std::time::Duration::from_secs(1),
@@ -3737,121 +2806,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn uninstall_trims_name_before_lookup() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let dir = install_dir_in(tmp.path());
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(install_filename("trimme"));
-        std::fs::write(&path, b"x").unwrap();
-        make_executable(&path).unwrap();
-
-        let out = db::with_thread_db_path(&ctx.config.db_path, || {
-            plugin_uninstall(
-                PluginUninstallArgs {
-                    action: PluginDeleteAction::Uninstall,
-                    name: "  trimme  ".to_owned(),
-                },
-                &ctx,
-            )
-        })
-        .unwrap();
-        assert_eq!(out.software, "trimme");
-        assert!(out.removed_from_disk);
-        assert!(!path.exists());
-    }
-
-    #[tokio::test]
-    async fn create_install_file_and_name_takes_the_sideload_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let args = PluginCreateArgs {
-            unsigned: crate::plugin_fetch::Unsigned::Refuse,
-            action: PluginCreateAction::Install,
-            file: Some(tmp.path().join("missing").display().to_string()),
-            name: Some("jellyfin".to_owned()),
-            version: None,
-            prereleases: crate::plugin_fetch::Prereleases::Exclude,
-            replace: false,
-            tool: None,
-            args: serde_json::json!({}),
-        };
-        let err = plugin_create(args, &ctx).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("no such file"),
-            "unexpected: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn create_install_requires_file_or_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let args = PluginCreateArgs {
-            unsigned: crate::plugin_fetch::Unsigned::Refuse,
-            action: PluginCreateAction::Install,
-            file: None,
-            name: None,
-            version: None,
-            prereleases: crate::plugin_fetch::Prereleases::Exclude,
-            replace: false,
-            tool: None,
-            args: serde_json::json!({}),
-        };
-        let err = plugin_create(args, &ctx).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("provide --file"),
-            "unexpected: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn create_install_rejects_missing_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let missing = tmp.path().join("nope-binary");
-        let args = PluginCreateArgs {
-            unsigned: crate::plugin_fetch::Unsigned::Refuse,
-            action: PluginCreateAction::Install,
-            file: Some(missing.display().to_string()),
-            name: None,
-            version: None,
-            prereleases: crate::plugin_fetch::Prereleases::Exclude,
-            replace: false,
-            tool: None,
-            args: serde_json::json!({}),
-        };
-        let err = plugin_create(args, &ctx).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("no such file"),
-            "unexpected: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn create_invoke_unknown_verb_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let args = PluginCreateArgs {
-            unsigned: crate::plugin_fetch::Unsigned::Refuse,
-            action: PluginCreateAction::Invoke,
-            file: None,
-            name: None,
-            version: None,
-            prereleases: crate::plugin_fetch::Prereleases::Exclude,
-            replace: false,
-            tool: Some("nope-plugin.nope".to_owned()),
-            args: serde_json::json!({}),
-        };
-        let err = plugin_create(args, &ctx).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("no loaded plugin owns verb"),
-            "unexpected: {err:#}"
-        );
-    }
-
     #[test]
     fn loaded_catalog_row_carries_compat_ranges() {
         let catalog = vec![entry("jellyfin", "available")];
@@ -3883,22 +2837,6 @@ mod tests {
     }
 
     #[test]
-    fn list_args_default_is_first_page_no_limit() {
-        let a = PluginListArgs::default();
-        assert!(a.limit.is_none());
-        assert!(a.cursor.is_none());
-    }
-
-    #[test]
-    fn install_args_default_is_all_none_stable() {
-        let a = PluginInstallArgs::default();
-        assert!(a.file.is_none());
-        assert!(a.name.is_none());
-        assert!(a.version.is_none());
-        assert_eq!(a.prereleases, crate::plugin_fetch::Prereleases::Exclude);
-    }
-
-    #[test]
     fn install_output_serializes_camel_case() {
         let out = PluginInstallOutput {
             software: "jellyfin".to_owned(),
@@ -3922,131 +2860,6 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_purge_touches_only_that_exact_id() {
-        let conn = db::testing::test_conn().unwrap();
-        secrets::upsert(&conn, "shared.token", "inline", "", None).unwrap();
-        for holder in ["foo", "foo_bar", "foox"] {
-            secrets::grant(&conn, holder, "shared.token", "admin").unwrap();
-            conn.execute_batch(&format!("CREATE TABLE plug__{holder}__items (id TEXT)"))
-                .unwrap();
-            db::plugin_installs::record_installed(
-                &conn,
-                db::plugin_installs::LOCAL_SYSTEM,
-                holder,
-                "0.1.0",
-                "release",
-            )
-            .unwrap();
-        }
-        let (revoked, dropped) = purge_plugin_data(&conn, "foo").unwrap();
-        let recorded: Vec<String> =
-            db::plugin_installs::list(&conn, db::plugin_installs::LOCAL_SYSTEM)
-                .unwrap()
-                .into_iter()
-                .map(|r| r.plugin_id)
-                .collect();
-        assert_eq!(recorded, vec!["foo_bar", "foox"]);
-        assert_eq!(revoked, vec!["shared.token"]);
-        assert_eq!(dropped, vec!["plug__foo__items"]);
-        let holders: Vec<String> = secrets::list_grants(&conn)
-            .unwrap()
-            .into_iter()
-            .map(|g| g.holder)
-            .collect();
-        assert_eq!(holders, vec!["foo_bar", "foox"]);
-        for t in ["plug__foo_bar__items", "plug__foox__items"] {
-            conn.query_row(&format!("SELECT COUNT(*) FROM \"{t}\""), [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap();
-        }
-        let (_, dropped) = purge_plugin_data(&conn, "foo-bar").unwrap();
-        assert_eq!(dropped, vec!["plug__foo_bar__items"]);
-        let (revoked, dropped) = purge_plugin_data(&conn, "my-plugin").unwrap();
-        assert!(revoked.is_empty() && dropped.is_empty());
-    }
-
-    #[test]
-    fn uninstall_purge_rolls_back_as_a_unit() {
-        let conn = db::testing::test_conn().unwrap();
-        secrets::upsert(&conn, "shared.token", "inline", "", None).unwrap();
-        secrets::grant(&conn, "foo", "shared.token", "admin").unwrap();
-        conn.execute_batch(
-            "CREATE TABLE plug__foo__a (id TEXT);
-             CREATE TABLE plug__foo__b (id TEXT);
-             CREATE TRIGGER fail_purge AFTER DELETE ON secret_grants BEGIN SELECT RAISE(ABORT, 'boom'); END;",
-        )
-        .unwrap();
-        assert!(purge_plugin_data(&conn, "foo").is_err());
-        assert_eq!(secrets::list_grants(&conn).unwrap().len(), 1);
-        for t in ["plug__foo__a", "plug__foo__b"] {
-            conn.query_row(&format!("SELECT COUNT(*) FROM \"{t}\""), [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap();
-        }
-        conn.execute_batch("DROP TRIGGER fail_purge").unwrap();
-        let (revoked, dropped) = purge_plugin_data(&conn, "foo").unwrap();
-        assert_eq!(revoked, vec!["shared.token"]);
-        assert_eq!(dropped, vec!["plug__foo__a", "plug__foo__b"]);
-        let (revoked, dropped) = purge_plugin_data(&conn, "foo").unwrap();
-        assert!(revoked.is_empty() && dropped.is_empty());
-    }
-
-    #[test]
-    fn uninstall_output_serializes_camel_case() {
-        let out = PluginUninstallOutput {
-            software: "plex".to_owned(),
-            removed_from_disk: true,
-            unloaded: false,
-            revoked_grants: Vec::new(),
-            dropped_tables: Vec::new(),
-        };
-        let json = serde_json::to_string(&out).unwrap();
-        assert!(json.contains("\"software\":\"plex\""), "{json}");
-        assert!(json.contains("\"removedFromDisk\":true"), "{json}");
-        assert!(json.contains("\"unloaded\":false"), "{json}");
-        assert!(!json.contains("removed_from_disk"), "{json}");
-    }
-
-    #[test]
-    fn invoke_output_serializes_tool_and_result() {
-        let out = PluginInvokeOutput {
-            tool: "proxmox.put_set_timezone".to_owned(),
-            result: serde_json::json!({"ok": true}),
-        };
-        let json = serde_json::to_string(&out).unwrap();
-        assert!(
-            json.contains("\"tool\":\"proxmox.put_set_timezone\""),
-            "{json}"
-        );
-        assert!(json.contains("\"result\":{\"ok\":true}"), "{json}");
-    }
-
-    #[test]
-    fn create_output_is_untagged_install_and_invoke() {
-        let install = PluginCreateOutput::Install(PluginInstallOutput {
-            software: "s".to_owned(),
-            version: "1".to_owned(),
-            tools: Vec::new(),
-            installed_path: "/p".to_owned(),
-            loaded_live: true,
-            signed: false,
-        });
-        let ijson = serde_json::to_string(&install).unwrap();
-        assert!(ijson.contains("\"software\":\"s\""), "{ijson}");
-        assert!(!ijson.contains("Install"), "no variant tag: {ijson}");
-
-        let invoke = PluginCreateOutput::Invoke(PluginInvokeOutput {
-            tool: "x.y".to_owned(),
-            result: serde_json::json!(null),
-        });
-        let vjson = serde_json::to_string(&invoke).unwrap();
-        assert!(vjson.contains("\"tool\":\"x.y\""), "{vjson}");
-        assert!(!vjson.contains("Invoke"), "no variant tag: {vjson}");
-    }
-
-    #[test]
     fn detail_output_serializes_camel_case_keys() {
         let d = PluginDetailOutput {
             name: "jellyfin".to_owned(),
@@ -4067,24 +2880,6 @@ mod tests {
         assert!(json.contains("\"status\":\"loaded\""), "{json}");
         assert!(json.contains("\"sideloaded\":true"), "{json}");
         assert!(!json.contains("installed_version"), "{json}");
-    }
-
-    #[test]
-    fn list_row_serializes_tool_count_not_tools() {
-        let row = PluginListRow {
-            name: "jellyfin".to_owned(),
-            catalog: None,
-            installed_version: None,
-            tool_count: 3,
-            status: PluginLoadStatus::NotInstalled,
-            sideloaded: false,
-            load_error: None,
-            remedy: None,
-        };
-        let json = serde_json::to_string(&row).unwrap();
-        assert!(json.contains("\"toolCount\":3"), "{json}");
-        assert!(json.contains("\"status\":\"notInstalled\""), "{json}");
-        assert!(!json.contains("\"tools\""), "{json}");
     }
 
     #[test]
@@ -4165,30 +2960,6 @@ mod tests {
     }
 
     #[test]
-    fn plugin_delete_is_registered_and_admin() {
-        assert_eq!(dispatch::required_role("plugin.delete"), Some("admin"));
-    }
-
-    #[test]
-    fn parse_json_object_rejects_scalar_json() {
-        for bad in ["1", "1.5", "true", "false", "null"] {
-            assert!(
-                parse_json_object(bad).is_err(),
-                "scalar {bad} must be rejected"
-            );
-        }
-    }
-
-    #[test]
-    fn parse_json_object_accepts_nested_object() {
-        let parsed = parse_json_object(r#"{"a":{"b":[1,2]}}"#).expect("nested object parses");
-        assert_eq!(
-            serde_json::to_string(&parsed).unwrap(),
-            r#"{"a":{"b":[1,2]}}"#
-        );
-    }
-
-    #[test]
     fn asset_label_frames_name_and_triple_with_peer_marker() {
         assert_eq!(asset_label("", ""), "-<peer-served>-");
         assert_eq!(
@@ -4220,30 +2991,6 @@ mod tests {
             expires: tokio::time::Instant::now() + CATALOG_TTL,
             entries,
         };
-    }
-
-    #[tokio::test]
-    async fn sideload_refuses_name_matching_undotted_secret() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let dbf = tempfile::NamedTempFile::new().unwrap();
-        db::with_db_path(dbf.path().to_path_buf(), async move {
-            db::open_default()
-                .unwrap()
-                .execute(
-                    "INSERT INTO secrets (name, backend) VALUES ('komga', 'env')",
-                    [],
-                )
-                .unwrap();
-            let err = sideload_refusal(&tmp, &ctx, "komga").await;
-            assert!(err.contains("undotted secret"), "unexpected: {err}");
-            assert!(
-                !install_dir_in(tmp.path())
-                    .join(install_filename("komga"))
-                    .exists()
-            );
-        })
-        .await;
     }
 
     #[tokio::test]
@@ -4356,135 +3103,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plugin_list_projects_cached_catalog_to_rows() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        seed_catalog(
-            &ctx,
-            vec![entry("alpha", "available"), entry("beta", "unreleased")],
-        );
-
-        let out = plugin_list(PluginListArgs::default(), &ctx).await;
-        let names: Vec<&str> = out.plugins.iter().map(|r| r.name.as_str()).collect();
-        assert!(names.contains(&"alpha"), "{names:?}");
-        assert!(names.contains(&"beta"), "{names:?}");
-        assert_eq!(out.total, Some(2));
-        assert!(out.next_cursor.is_none());
-        for row in &out.plugins {
-            assert_eq!(row.status, PluginLoadStatus::NotInstalled);
-            assert_eq!(row.tool_count, 0);
-            assert!(!row.sideloaded);
-        }
-    }
-
-    #[tokio::test]
-    async fn plugin_detail_finds_cached_entry() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        seed_catalog(&ctx, vec![entry("gamma", "planned")]);
-
-        let d = plugin_detail(
-            PluginDetailArgs {
-                name: "gamma".to_owned(),
-            },
-            &ctx,
-        )
-        .await
-        .unwrap();
-        assert_eq!(d.name, "gamma");
-        assert_eq!(d.status, PluginLoadStatus::NotInstalled);
-        assert!(d.catalog.is_some());
-        assert!(d.installed_version.is_none());
-        assert!(d.tools.is_empty());
-    }
-
-    #[tokio::test]
-    async fn plugin_detail_errors_for_unknown_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        seed_catalog(&ctx, vec![entry("gamma", "planned")]);
-
-        let err = plugin_detail(
-            PluginDetailArgs {
-                name: "no-such-plugin-xyz".to_owned(),
-            },
-            &ctx,
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            format!("{err:#}").contains("no such plugin"),
-            "unexpected: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn install_by_name_invalid_name_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        seed_catalog(&ctx, vec![entry("known", "available")]);
-
-        let err = plugin_install(
-            PluginInstallArgs {
-                unsigned: crate::plugin_fetch::Unsigned::Refuse,
-                file: None,
-                name: Some("Totally/Unknown".to_owned()),
-                version: None,
-                prereleases: crate::plugin_fetch::Prereleases::Exclude,
-                replace: false,
-            },
-            &ctx,
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            format!("{err:#}").contains("not a valid plugin name"),
-            "unexpected: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn install_by_name_is_release_derived_not_status_gated() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        seed_catalog(&ctx, vec![entry("wip", "unreleased")]);
-
-        let err = plugin_install(
-            PluginInstallArgs {
-                unsigned: crate::plugin_fetch::Unsigned::Refuse,
-                file: None,
-                name: Some("wip".to_owned()),
-                version: None,
-                prereleases: crate::plugin_fetch::Prereleases::Exclude,
-                replace: false,
-            },
-            &ctx,
-        )
-        .await
-        .unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(
-            !msg.contains("not installable from the catalog yet"),
-            "status should not gate install (release-derived): {msg}"
-        );
-        assert!(
-            msg.contains("wip"),
-            "install should proceed to resolve the release of 'wip': {msg}"
-        );
-    }
-
-    #[tokio::test]
     async fn update_is_release_derived_not_status_gated() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(&ctx, vec![entry("wip", "unreleased")]);
 
         let err = plugin_update(
+            "wip",
             PluginUpdateArgs {
                 unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 expected_digests: Vec::new(),
-                name: Some("wip".to_owned()),
-                id: None,
+                system: None,
                 all_systems: None,
                 version: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
@@ -4527,6 +3156,19 @@ mod tests {
                 errors: Vec::new(),
             })
         }
+
+        fn fleet_pin(&self, _plugin: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+
+        async fn set_fleet_pin(
+            &self,
+            _plugin: &str,
+            _version: Option<&str>,
+            _ctx: &ToolCtx,
+        ) -> Result<()> {
+            Ok(())
+        }
     }
 
     const ELDER: &str = "019f0000-0000-7000-8000-0000000000e1";
@@ -4539,33 +3181,18 @@ mod tests {
         ctx
     }
 
-    fn fleet_args(name: Option<&str>, version: Option<&str>) -> PluginUpdateArgs {
+    fn fleet_args() -> PluginUpdateArgs {
         PluginUpdateArgs {
-            name: name.map(str::to_owned),
-            id: Some(ELDER.parse().unwrap()),
-            version: version.map(str::to_owned),
+            system: Some(ELDER.parse().unwrap()),
             ..Default::default()
         }
-    }
-
-    #[tokio::test]
-    async fn a_version_without_a_plugin_name_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = fleet_ctx(&tmp);
-        let err = plugin_update(fleet_args(None, Some("0.1.9")), &ctx)
-            .await
-            .unwrap_err();
-        let code = err
-            .downcast_ref::<contract::OrcaError>()
-            .and_then(|e| e.code.as_deref());
-        assert_eq!(code, Some("args.invalid"), "{err:#}");
     }
 
     #[tokio::test]
     async fn fleet_rows_name_the_targeted_system_and_executed_follows_the_rows() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = fleet_ctx(&tmp);
-        let out = plugin_update(fleet_args(None, None), &ctx).await.unwrap();
+        let out = plugin_update("bazarr", fleet_args(), &ctx).await.unwrap();
         assert!(!out.executed, "nothing was updated");
         assert_eq!(out.rows.len(), 2);
         assert!(out.rows.iter().all(|r| r.id == ELDER), "{:?}", out.rows);
@@ -4578,11 +3205,11 @@ mod tests {
         seed_catalog(&ctx, vec![entry("known", "available")]);
 
         let out = plugin_update(
+            "sideloaded-xyz",
             PluginUpdateArgs {
                 unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 expected_digests: Vec::new(),
-                name: Some("sideloaded-xyz".to_owned()),
-                id: None,
+                system: None,
                 all_systems: None,
                 version: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
@@ -4608,11 +3235,11 @@ mod tests {
         seed_catalog(&ctx, vec![entry("released-xyz", "available")]);
 
         let err = plugin_update(
+            "released-xyz",
             PluginUpdateArgs {
                 unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 expected_digests: Vec::new(),
-                name: Some("released-xyz".to_owned()),
-                id: None,
+                system: None,
                 all_systems: None,
                 version: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
@@ -4813,45 +3440,6 @@ mod tests {
         });
     }
 
-    #[tokio::test]
-    async fn install_by_name_matches_on_target_software_alias() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        seed_catalog(
-            &ctx,
-            vec![CatalogEntry {
-                name: "friendly".to_owned(),
-                target_software: "svc-daemon".to_owned(),
-                repo_url: "https://github.com/argyle-labs/svc-daemon".to_owned(),
-                docs_url: "https://github.com/argyle-labs/svc-daemon#readme".to_owned(),
-                status: "planned".to_owned(),
-            }],
-        );
-
-        let err = plugin_install(
-            PluginInstallArgs {
-                unsigned: crate::plugin_fetch::Unsigned::Refuse,
-                file: None,
-                name: Some("svc-daemon".to_owned()),
-                version: None,
-                prereleases: crate::plugin_fetch::Prereleases::Exclude,
-                replace: false,
-            },
-            &ctx,
-        )
-        .await
-        .unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(
-            !msg.contains("not a valid plugin name"),
-            "alias should have matched the catalog entry: {msg}"
-        );
-        assert!(
-            msg.contains("svc-daemon"),
-            "install should proceed to fetch the aliased repo's release: {msg}"
-        );
-    }
-
     #[cfg(unix)]
     fn place_plugin(home: &Path, software: &str) -> PathBuf {
         let dir = install_dir_in(home);
@@ -4860,39 +3448,6 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
         make_executable(&path).unwrap();
         path
-    }
-
-    async fn lists_plugin(ctx: &ToolCtx, software: &str) -> bool {
-        current_plugin_rows(ctx)
-            .await
-            .iter()
-            .any(|row| row.name == software)
-    }
-
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn plugin_list_reflects_install_and_uninstall_from_its_cached_scan() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        seed_catalog(&ctx, Vec::new());
-        assert!(!lists_plugin(&ctx, "ghostplugin").await);
-
-        place_plugin(tmp.path(), "ghostplugin");
-        assert!(!lists_plugin(&ctx, "ghostplugin").await);
-        rescan_installed(&install_dir_in(tmp.path()));
-        assert!(lists_plugin(&ctx, "ghostplugin").await);
-
-        db::with_thread_db_path(&ctx.config.db_path, || {
-            plugin_uninstall(
-                PluginUninstallArgs {
-                    action: PluginDeleteAction::Uninstall,
-                    name: "ghostplugin".to_owned(),
-                },
-                &ctx,
-            )
-        })
-        .unwrap();
-        assert!(!lists_plugin(&ctx, "ghostplugin").await);
     }
 
     #[tokio::test]
@@ -5091,7 +3646,7 @@ mod tests {
 
         samples.sort();
         let p95 = samples[CALLS * 95 / 100];
-        println!("plugin.list p95 = {p95:?}");
+        println!("plugins.list p95 = {p95:?}");
         assert_eq!(
             PLUGIN_LIST_IO.load(std::sync::atomic::Ordering::Relaxed),
             warmed_io

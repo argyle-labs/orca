@@ -1,17 +1,17 @@
 use net::http::Client;
 use std::time::Duration;
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct ModelList {
     data: Vec<ModelEntry>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct ModelEntry {
     id: String,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone)]
 struct CompletionRequest<'a> {
     model: &'a str,
     messages: [ChatMessage<'a>; 1],
@@ -20,29 +20,29 @@ struct CompletionRequest<'a> {
     temperature: f32,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone)]
 struct ChatMessage<'a> {
     role: &'a str,
     content: &'a str,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct CompletionResponse {
     choices: Vec<CompletionChoice>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct CompletionChoice {
     message: CompletionMessage,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct CompletionMessage {
     content: String,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca::object(no_schema, eq, verbatim)]
+#[orca(deny_unknown_fields)]
 pub struct RerankHit {
     pub root: String,
     pub path: String,
@@ -186,7 +186,7 @@ pub async fn complete(llm: &LocalLlm, prompt: &str, timeout_ms: u64) -> Option<S
 
     let resp = client
         .post(llm.completions_url())
-        .header("content-type", "application/json")
+        .header("content-type", utils::mime::ContentType::Json.as_str())
         .json(&body)
         .timeout(Duration::from_millis(timeout_ms))
         .send()

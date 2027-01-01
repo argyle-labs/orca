@@ -41,7 +41,7 @@ pub(super) async fn open_chat_stream(
     endpoint
         .client
         .post(&url)
-        .header("content-type", "application/json")
+        .header("content-type", utils::mime::ContentType::Json.as_str())
         .json(&body)
         .send_stream()
         .await
@@ -70,7 +70,7 @@ fn chat_request<'a>(
     }
 }
 
-#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
 pub(super) struct ChatRequest<'a, M, T> {
     pub model: &'a str,
     pub messages: M,
@@ -81,8 +81,8 @@ pub(super) struct ChatRequest<'a, M, T> {
     pub tool_choice: Option<&'static str>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
-#[serde(untagged)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca(untagged)]
 pub(super) enum Lenient<T> {
     Valid(T),
     Invalid(serde::de::IgnoredAny),
@@ -111,14 +111,14 @@ where
     Ok(Lenient::<T>::deserialize(deserializer)?.valid())
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca(default)]
 pub(super) struct ModelList {
     pub data: Lenient<Vec<Lenient<ModelEntry>>>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca(default)]
 pub(super) struct ModelEntry {
     pub id: Lenient<String>,
 }
@@ -134,65 +134,65 @@ impl ModelList {
     }
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca(default)]
 pub(super) struct ChatChunk {
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub choices: Option<Vec<Choice>>,
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub usage: Option<TokenUsage>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca(default)]
 pub(super) struct TokenUsage {
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub prompt_tokens: Option<u64>,
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub completion_tokens: Option<u64>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca(default)]
 pub(super) struct Choice {
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub delta: Option<Delta>,
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub finish_reason: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca(default)]
 pub(super) struct Delta {
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub content: Option<String>,
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub reasoning: Option<String>,
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub thinking: Option<String>,
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub reasoning_content: Option<String>,
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub tool_calls: Option<Vec<ToolCallDelta>>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca(default)]
 pub(super) struct ToolCallDelta {
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub index: Option<usize>,
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub id: Option<String>,
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub function: Option<FunctionDelta>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca(default)]
 pub(super) struct FunctionDelta {
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub name: Option<String>,
-    #[serde(deserialize_with = "lenient")]
+    #[orca(deserialize_with = "lenient")]
     pub arguments: Option<String>,
 }
 

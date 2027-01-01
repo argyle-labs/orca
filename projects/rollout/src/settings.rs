@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
+use auth::second_factor::SecondFactorPolicy;
 use config_source::repo::{self, ConfigRepo, ConfigRepoUpsertArgs};
 use contract::api::{Mutation, NoFilter, NoSortKey, Singleton, parse_json};
 use contract::channel::Channel;
@@ -20,13 +21,17 @@ const CHANNEL: &str = "settings.channel";
 const AUTO_UPDATE: &str = "settings.auto_update";
 const LOCAL_ONLY_ROLE: RoleName = RoleName::SuperAdmin;
 const SECRET_SETTINGS_ROLE: RoleName = RoleName::Admin;
+const SECOND_FACTOR_SETTINGS_ROLE: RoleName = RoleName::SuperAdmin;
 
 fn is_iana_timezone(name: &str) -> bool {
     Tz::parse(name).is_some()
 }
 
-#[derive::orca_struct(
-    description = "The global settings of this mesh, one document. A system or workload can override `timezone` or `channel` on its own record."
+#[orca::object(
+    description = "The global settings of this mesh, one document. A system or workload can override `timezone` or `channel` on its own record.",
+    resource = "settings",
+    singleton,
+    verbs(get, patch)
 )]
 pub struct Settings {
     #[orca(
@@ -56,9 +61,26 @@ pub struct Settings {
         description = "Per secrets source, the scope prefixes a ref must match before it is read; each is '/'-separated segments. Omitted below `admin`."
     )]
     pub allowed_refs: BTreeMap<String, Vec<String>>,
+    #[orca(
+        default,
+        description = "Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` sign-in believes; empty trusts no proxy. Omitted below `admin`."
+    )]
+    pub trusted_proxies: String,
+    #[orca(default)]
+    pub second_factor_policy: SecondFactorPolicy,
+    #[orca(
+        optional,
+        description = "The WebAuthn relying party id, not a public suffix; set with `webauthnOrigin`. `null` works only from a loopback client on a loopback host."
+    )]
+    pub webauthn_rp_id: Option<String>,
+    #[orca(
+        optional,
+        description = "Comma-separated WebAuthn origins; set with `webauthnRpId`. `null` works only from a loopback client on a loopback host."
+    )]
+    pub webauthn_origin: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     default,
     description = "The settings fields to set; every omitted field is left as it is."
@@ -91,9 +113,34 @@ pub struct SettingsChanges {
         description = "Allowed ref prefixes per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system."
     )]
     pub allowed_refs: Option<BTreeMap<String, Vec<String>>>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Proxy addresses or CIDR ranges, comma-separated, each no wider than /8 (IPv4) or /32 (IPv6); replaces the list. Needs `admin`."
+    )]
+    pub trusted_proxies: Option<String>,
+    #[arg(long)]
+    #[orca(
+        default,
+        description = "Allow a trusted proxy outside private, loopback or link-local space."
+    )]
+    pub allow_public_proxies: bool,
+    #[arg(long, value_enum)]
+    #[orca(optional, description = "Needs `super-admin`.")]
+    pub second_factor_policy: Option<SecondFactorPolicy>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "The WebAuthn relying party id; empty clears it. Needs `super-admin`."
+    )]
+    pub webauthn_rp_id: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Comma-separated WebAuthn origins, each https (or http on loopback) under the relying party id; empty clears it. Needs `super-admin`."
+    )]
+    pub webauthn_origin: Option<String>,
 }
-
-tool_registry::orca_resource!(singleton Settings = "settings", [get, patch]);
 
 inventory::submit! {
     InheritedSettingsSource { load: workload_defaults }
@@ -133,6 +180,42 @@ impl Resource for Settings {
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             validate(&changes)?;
+            if changes.trusted_proxies.is_some() && !sees_secret_settings(ctx) {
+                return Err(contract::refusal::denied(
+                    Self::TOOLS.patch.name,
+                    &format!(
+                        "setting trusted proxies needs `{}`",
+                        SECRET_SETTINGS_ROLE.as_str()
+                    ),
+                )
+                .into());
+            }
+            if changes.second_factor_policy.is_some()
+                && !caller_is(ctx, SECOND_FACTOR_SETTINGS_ROLE)
+            {
+                return Err(contract::refusal::denied(
+                    Self::TOOLS.patch.name,
+                    &format!(
+                        "setting the second-factor policy needs `{}`",
+                        SECOND_FACTOR_SETTINGS_ROLE.as_str()
+                    ),
+                )
+                .into());
+            }
+            if (changes.webauthn_rp_id.is_some() || changes.webauthn_origin.is_some())
+                && !ctx
+                    .relay_caller()
+                    .is_some_and(|c| contract::roles::satisfies(&c.role, LOCAL_ONLY_ROLE.as_str()))
+            {
+                return Err(contract::refusal::denied(
+                    Self::TOOLS.patch.name,
+                    &format!(
+                        "setting the WebAuthn relying party needs `{}`",
+                        LOCAL_ONLY_ROLE.as_str()
+                    ),
+                )
+                .into());
+            }
             if changes.allowed_refs.is_some() {
                 authorize_local_super_admin(ctx, "setting allowed refs")?;
             }
@@ -147,6 +230,7 @@ impl Resource for Settings {
             if ctx.dry_run() {
                 let current = db::pool::Db::process().read_async(load).await?;
                 let next = current.clone().with(&changes, repo);
+                validate_relying_party(&next)?;
                 let plan = ExecutionPlan::generic(
                     Self::TOOLS.patch.name,
                     serde_json::to_value(&changes)?.into(),
@@ -180,11 +264,25 @@ async fn apply(
                 rusqlite::TransactionBehavior::Immediate,
             )?;
             let next = load(&tx)?.with(&changes, repo.clone());
+            validate_relying_party(&next)?;
             save(&tx, &next, repo.as_ref(), &actor)?;
             tx.commit()?;
             Ok(next)
         })
         .await
+}
+
+fn validate_relying_party(next: &Settings) -> Result<()> {
+    if next.webauthn_rp_id.is_none() && next.webauthn_origin.is_none() {
+        return Ok(());
+    }
+    auth::passkeys::resolve(
+        next.webauthn_rp_id.clone(),
+        next.webauthn_origin.clone(),
+        None,
+    )
+    .map(drop)
+    .map_err(|e| OrcaError::invalid_field("webauthnRpId", e.to_string()))
 }
 
 fn validate(changes: &SettingsChanges) -> Result<()> {
@@ -209,6 +307,16 @@ fn validate(changes: &SettingsChanges) -> Result<()> {
                     OrcaError::invalid_field(format!("allowedRefs.{source}"), problem.to_string())
                 })
         })?;
+    if let Some(proxies) = &changes.trusted_proxies {
+        let parsed = auth::client_addr::TrustedProxies::parse(proxies)
+            .map_err(|e| OrcaError::invalid_field("trustedProxies", e.to_string()))?;
+        if parsed.covers_public_space() && !changes.allow_public_proxies {
+            return Err(OrcaError::invalid_field(
+                "trustedProxies",
+                "an entry covers public address space; set `allowPublicProxies` to trust it",
+            ));
+        }
+    }
     let Some(sources) = &changes.release_sources else {
         return Ok(());
     };
@@ -230,18 +338,22 @@ fn authorize_local_super_admin(ctx: &ToolCtx, what: &str) -> Result<()> {
         .relay_caller()
         .is_some_and(|c| contract::roles::satisfies(&c.role, LOCAL_ONLY_ROLE.as_str()));
     if !allowed || !ctx.local_transport() || ctx.relayed() || ctx.peer().is_some() {
-        return Err(OrcaError::forbidden(contract::refusal::deny(
+        return Err(contract::refusal::denied(
             Settings::TOOLS.patch.name,
             &format!("{what} needs `{}` on this system", LOCAL_ONLY_ROLE.as_str()),
-        ))
+        )
         .into());
     }
     Ok(())
 }
 
-fn sees_secret_settings(ctx: &ToolCtx) -> bool {
+fn caller_is(ctx: &ToolCtx, role: RoleName) -> bool {
     ctx.relay_caller()
-        .is_some_and(|c| contract::roles::satisfies(&c.role, SECRET_SETTINGS_ROLE.as_str()))
+        .is_some_and(|c| contract::roles::satisfies(&c.role, role.as_str()))
+}
+
+fn sees_secret_settings(ctx: &ToolCtx) -> bool {
+    caller_is(ctx, SECRET_SETTINGS_ROLE)
 }
 
 fn config_repo(args: ConfigRepoUpsertArgs) -> Result<ConfigRepo> {
@@ -262,6 +374,7 @@ impl Settings {
                 .collect();
         } else {
             self.allowed_refs.clear();
+            self.trusted_proxies.clear();
         }
         self
     }
@@ -284,6 +397,18 @@ impl Settings {
         }
         for (source, entries) in changes.allowed_refs.iter().flatten() {
             self.allowed_refs.insert(source.clone(), entries.clone());
+        }
+        if let Some(proxies) = &changes.trusted_proxies {
+            self.trusted_proxies = normalized_proxies(proxies);
+        }
+        if let Some(policy) = changes.second_factor_policy {
+            self.second_factor_policy = policy;
+        }
+        if let Some(rp_id) = &changes.webauthn_rp_id {
+            self.webauthn_rp_id = Some(rp_id.trim().to_owned()).filter(|v| !v.is_empty());
+        }
+        if let Some(origin) = &changes.webauthn_origin {
+            self.webauthn_origin = Some(normalized_proxies(origin)).filter(|v| !v.is_empty());
         }
         self
     }
@@ -312,6 +437,26 @@ impl Settings {
                 json(&self.allowed_refs),
                 json(&next.allowed_refs),
             ),
+            (
+                "trustedProxies",
+                json(&self.trusted_proxies),
+                json(&next.trusted_proxies),
+            ),
+            (
+                "secondFactorPolicy",
+                json(&self.second_factor_policy),
+                json(&next.second_factor_policy),
+            ),
+            (
+                "webauthnRpId",
+                json(&self.webauthn_rp_id),
+                json(&next.webauthn_rp_id),
+            ),
+            (
+                "webauthnOrigin",
+                json(&self.webauthn_origin),
+                json(&next.webauthn_origin),
+            ),
         ];
         fields
             .into_iter()
@@ -322,6 +467,15 @@ impl Settings {
             })
             .collect()
     }
+}
+
+fn normalized_proxies(value: &str) -> String {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn json<T: serde::Serialize>(value: &T) -> String {
@@ -352,6 +506,11 @@ fn load(conn: &Connection) -> Result<Settings> {
                 secrets::allowed_refs::load(conn, &source).map(|entries| (source, entries))
             })
             .collect::<Result<_>>()?,
+        trusted_proxies: db::settings::get(conn, auth::client_addr::TRUSTED_PROXIES_SETTING)?
+            .unwrap_or_default(),
+        second_factor_policy: SecondFactorPolicy::load(conn),
+        webauthn_rp_id: db::settings::get(conn, auth::passkeys::RP_ID_SETTING)?,
+        webauthn_origin: db::settings::get(conn, auth::passkeys::ORIGIN_SETTING)?,
     })
 }
 
@@ -363,6 +522,36 @@ fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &s
     next.allowed_refs
         .iter()
         .try_for_each(|(source, entries)| secrets::allowed_refs::store(conn, source, entries))?;
+    let old_proxies =
+        db::settings::get(conn, auth::client_addr::TRUSTED_PROXIES_SETTING)?.unwrap_or_default();
+    if old_proxies != next.trusted_proxies {
+        db::settings::set(
+            conn,
+            auth::client_addr::TRUSTED_PROXIES_SETTING,
+            &next.trusted_proxies,
+        )?;
+        tracing::info!(target: "audit", caller = %actor, old = %old_proxies, new = %next.trusted_proxies, "trusted proxies update");
+    }
+    let old_policy = SecondFactorPolicy::load(conn);
+    if old_policy != next.second_factor_policy {
+        db::settings::set(
+            conn,
+            auth::second_factor::POLICY_SETTING,
+            &json(&next.second_factor_policy),
+        )?;
+        tracing::info!(target: "audit", caller = %actor, old = ?old_policy, new = ?next.second_factor_policy, "second-factor policy update");
+    }
+    for (key, value) in [
+        (auth::passkeys::RP_ID_SETTING, &next.webauthn_rp_id),
+        (auth::passkeys::ORIGIN_SETTING, &next.webauthn_origin),
+    ] {
+        match value {
+            Some(value) => db::settings::set(conn, key, value)?,
+            None => {
+                db::settings::delete(conn, key)?;
+            }
+        }
+    }
     repo.map_or(Ok(()), |repo| repo::replace(conn, repo, actor))
 }
 
@@ -477,7 +666,31 @@ mod tests {
             config_repo: None,
             secret_sources: Vec::new(),
             allowed_refs: BTreeMap::from([("onepassword".to_owned(), vec!["orca".to_owned()])]),
+            trusted_proxies: String::new(),
+            second_factor_policy: SecondFactorPolicy::default(),
+            webauthn_rp_id: None,
+            webauthn_origin: None,
         }
+    }
+
+    #[test]
+    fn the_effective_relying_party_is_validated() {
+        let with = |rp_id: Option<&str>, origin: Option<&str>| Settings {
+            webauthn_rp_id: rp_id.map(str::to_owned),
+            webauthn_origin: origin.map(str::to_owned),
+            ..stocked()
+        };
+        assert!(validate_relying_party(&stocked()).is_ok());
+        assert!(
+            validate_relying_party(&with(
+                Some("orca.example.com"),
+                Some("https://orca.example.com")
+            ))
+            .is_ok()
+        );
+        assert!(validate_relying_party(&with(Some("co.uk"), Some("https://orca.co.uk"))).is_err());
+        assert!(validate_relying_party(&with(Some("orca.example.com"), None)).is_err());
+        assert!(validate_relying_party(&with(None, Some("https://orca.example.com"))).is_err());
     }
 
     #[test]

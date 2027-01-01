@@ -1,21 +1,17 @@
 # CI runner environment
 
-`ci.runner.env.set` sets or removes keys in the `runner.envs` map of this
-system's act_runner `config.yaml`, then restarts the runner so new jobs see
-them. It lives in `system-storage` (`ci_runner_env.rs`); the forge is asked
-about the runner through the `runner_host` seam.
+orca sets or removes keys in the `runner.envs` map of this system's act_runner
+`config.yaml`, then restarts the runner so new jobs see them. The code lives in
+`system-storage` (`ci_runner_env.rs`); the forge is asked about the runner
+through the `runner_host` seam.
 
-```sh
-orca ci runner env set --set KEY=VALUE --unset OTHER --endpoint <forge-endpoint> --dry-run
-orca plan apply --plan-id <id>
-```
+The v1 API has no operation for this yet; see
+[ci.runner.env.set](dev/api-cutover-gaps/README.md).
 
-`--set` and `--unset` repeat. `--dry-run` returns a plan: one change per key
-(`set`, `changed` or `unset`) and the restart. Without it the verb applies.
-Values never appear in the plan, its recorded inputs or the report; only the
-key and the kind of change do. `plan.apply` replays the original call through
-the tool registry, so `ci.runner.env.set`'s own `admin` role check runs again,
-and only the user who made the plan may apply it.
+A dry run returns a plan: one change per key (`set`, `changed` or `unset`)
+and the restart. Values never appear in the plan, its recorded inputs or the
+report; only the key and the kind of change do. Only the user who made the
+plan may apply it, and the `admin` role check runs again on apply.
 
 ## Allowed keys
 
@@ -73,12 +69,12 @@ label found for the runner's config directory.
 The restart happens only when the forge reports the runner idle. orca sends the
 forge plugin's `runner_status` the endpoint, the runner id and the address from
 `.runner`; the plugin refuses when no route of the endpoint matches that
-address. orca polls every 5 seconds for up to `--idle-timeout-secs` (default
+address. orca polls every 5 seconds for up to `idleTimeoutSecs` (default
 600). A runner that stays active or offline is left alone, and a status that
 cannot be read (including an address mismatch) stops the wait at once; either
 way the report says `pending_restart` and the new values apply on the runner's
-next restart. Without `--endpoint` the forge is not asked and the
-restart is pending. `--forge` picks the forge plugin when several register
+next restart. Without `endpoint` the forge is not asked and the
+restart is pending. `forge` picks the forge plugin when several register
 `runner_host`.
 
 ## Report

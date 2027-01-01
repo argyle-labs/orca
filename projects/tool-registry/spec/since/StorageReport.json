@@ -1,0 +1,7 @@
+{
+  "StorageReport.db_path": "0.2.28",
+  "StorageReport.db_size_bytes": "0.2.28",
+  "StorageReport.last_retention_sweep_at": "0.2.28",
+  "StorageReport.logs_dir_bytes": "0.2.28",
+  "StorageReport.logs_dir_path": "0.2.28"
+}

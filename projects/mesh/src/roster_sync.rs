@@ -1,5 +1,7 @@
-use crate::{MeshListOutput, MeshMember, MeshPeerDto};
+use crate::MeshPeerDto;
+use crate::systems::MeshRosterEntry;
 use anyhow::Result;
+use contract::paging::Page;
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
@@ -190,7 +192,7 @@ fn entry_primary_addr(entry: &MeshPeerDto) -> String {
 async fn fetch_roster_multi(peer_id: &str, targets: &[String]) -> Result<Vec<MeshPeerDto>> {
     let (members, mesh) =
         crate::dialer::try_targets_tracked(Some(peer_id), targets, |t| async move {
-            fetch_roster(&t).await
+            fetch_roster(peer_id, &t).await
         })
         .await?;
     if let Some(theirs) = mesh {
@@ -210,19 +212,29 @@ async fn fetch_roster_multi(peer_id: &str, targets: &[String]) -> Result<Vec<Mes
 }
 
 async fn fetch_roster(
+    peer_id: &str,
     addr: &str,
 ) -> Result<(Vec<MeshPeerDto>, Option<crate::discovery::MeshIdentity>)> {
-    let result = super::exec(addr, "system.list", serde_json::json!({})).await?;
-    let list: MeshListOutput = serde_json::from_value(result.result)?;
-    let members = list
-        .members
-        .into_iter()
-        .filter_map(|m| match m {
-            MeshMember::Joined(p) => Some(*p),
-            MeshMember::Handshaking(_) | MeshMember::Discovered(_) => None,
-        })
-        .collect();
-    Ok((members, list.mesh))
+    let mut members = Vec::new();
+    let mut mesh = None;
+    let mut cursor: Option<String> = None;
+    loop {
+        let result = super::exec(
+            addr,
+            "systems.roster.list",
+            serde_json::json!({ "id": peer_id, "limit": 200, "cursor": cursor }),
+        )
+        .await?;
+        let page: Page<MeshRosterEntry> = serde_json::from_value(result.result)?;
+        for entry in page.items {
+            mesh = mesh.or(entry.mesh);
+            members.push(entry.peer);
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            return Ok((members, mesh));
+        }
+    }
 }
 
 fn ingest_roster(own_peer_id: &str, source_label: &str, list: Vec<MeshPeerDto>) -> Result<usize> {
@@ -321,7 +333,7 @@ mod tests {
             hostname: "h".into(),
             addr: "10.0.0.1".into(),
             port: 12002,
-            last_seen_at: 0,
+            last_seen_at: utils::time::Timestamp::at_unix_seconds(0),
             trust_wire: None,
             status: status.into(),
             routes: crate::Routes::new(),
@@ -337,7 +349,7 @@ mod tests {
             pinned_to: None,
             update_latest: None,
             update_available: None,
-            update_checked_secs: None,
+            update_checked_at: None,
             asleep: false,
             system: None,
             pubkey_fp: None,

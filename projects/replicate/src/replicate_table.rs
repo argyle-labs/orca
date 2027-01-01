@@ -1,7 +1,7 @@
 use ::std::cell::RefCell;
 use ::std::collections::BTreeMap;
 use ::std::fmt::Debug;
-use ::std::sync::Mutex;
+use ::std::sync::{Mutex, OnceLock};
 use utils::json::ReplicaJson;
 use utils::sync::LockExt;
 
@@ -116,6 +116,43 @@ pub fn audit_reject(table: &str, key: &dyn Debug, reason: &str) {
 
 pub fn rejection_counts() -> RejectionCounts {
     REJECTIONS.locked().clone()
+}
+
+pub type SealCheck = fn(&Connection, &str, &[u8], &str) -> bool;
+
+static SEAL_CHECK: OnceLock<SealCheck> = OnceLock::new();
+
+pub fn install_seal_check(check: SealCheck) {
+    SEAL_CHECK.get_or_init(|| check);
+}
+
+pub fn seal_message(
+    table: &str,
+    fields: &[(&str, ReplicaJson)],
+    sealed_by: &str,
+    sealed_at: &str,
+) -> Result<Vec<u8>> {
+    Ok(::serde_json::to_vec(&(
+        table, fields, sealed_by, sealed_at,
+    ))?)
+}
+
+#[must_use]
+pub fn seal_holds(conn: &Connection, sealed_by: &str, message: &[u8], seal: &str) -> bool {
+    SEAL_CHECK
+        .get()
+        .is_some_and(|check| check(conn, sealed_by, message, seal))
+}
+
+#[must_use]
+pub fn seal_is_earlier(incoming: (&str, &str), local: (&str, &str)) -> bool {
+    match (
+        canonical_rfc3339_millis(incoming.0),
+        canonical_rfc3339_millis(local.0),
+    ) {
+        (Some(i), Some(l)) => (i, incoming.1) < (l, local.1),
+        _ => false,
+    }
 }
 
 fn canonical_rfc3339_millis(s: &str) -> Option<i64> {

@@ -1,4 +1,5 @@
 use std::marker::PhantomData;
+use utils::mime::ContentType;
 
 use contract::web::{
     CAP_CSP_SCRIPT_HASH, CAP_CSP_STYLE_ATTR_HASH, CAP_CSP_STYLE_HASH, CAP_DEV_UPSTREAM,
@@ -67,7 +68,7 @@ impl<E: RustEmbed> EmbeddedSite<E> {
             crate::hash::hex_encode(&file.metadata.sha256_hash())
         );
         let mime = mime_guess::from_path(&rel).first_or_octet_stream();
-        let html = mime.essence_str() == "text/html";
+        let html = mime.essence_str() == ContentType::Html.as_str();
         let cache = if !html && (self.immutable)(&rel) {
             CACHE_IMMUTABLE
         } else {
@@ -359,7 +360,7 @@ mod tests {
         let s = site();
         assert_eq!(
             header(&s.serve(&get("/")), "content-type"),
-            Some("text/html")
+            Some(ContentType::Html.as_str())
         );
         assert_eq!(
             header(
@@ -370,11 +371,11 @@ mod tests {
         );
         assert_eq!(
             header(&s.serve(&get("/assets/plain.css")), "content-type"),
-            Some("text/css")
+            Some(ContentType::Css.as_str())
         );
         assert_eq!(
             header(&s.serve(&get("/manifest.json")), "content-type"),
-            Some("application/json")
+            Some(ContentType::Json.as_str())
         );
     }
 

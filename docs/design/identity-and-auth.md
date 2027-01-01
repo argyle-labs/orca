@@ -27,8 +27,8 @@ The `auth` domain already provides primitives the subsystem builds on:
 - `projects/auth/src/sessions.rs` — server-side cookie sessions, 30-day sliding
   expiry.
 - `projects/auth/src/api_tokens.rs`, `secrets.rs`, `pki.rs`.
-- `projects/auth/src/oauth.rs` — daemon-as-OAuth-client PKCE flow (reused as the
-  OIDC relying-party base).
+- `projects/auth/src/native_signin.rs` — native-app sign-in with a PKCE check
+  (the OIDC relying-party base).
 - `projects/server/src/serve/auth_routes.rs`, `middleware.rs`
   (`require_auth`, `require_tool_role`, bootstrap).
 - `projects/dispatch/src/tool_roles.rs` — `authorize()` / `satisfies()`.
@@ -40,7 +40,7 @@ The `auth` domain already provides primitives the subsystem builds on:
 - `projects/contract/src/secrets_backend.rs` — backend registry pattern (cloned
   for `AccountBackend`).
 
-`super-admin` tools (the secret writes `secrets.create` / `patch` / `delete`)
+`super-admin` tools (the secret writes `POST` / `PATCH` / `DELETE /v1/secrets`)
 are refused unless the caller has a verified second factor, and they are not
 remote-callable, so `mesh/exec` never reaches them. The one exemption is the
 in-process owner path with no caller identity: a CLI run with no session
@@ -148,7 +148,7 @@ land before any plugin producer.
 - **M3 — forward_auth (verify).** Mesh-signed JWT; `/auth/verify`; fail-closed at
   Caddy; load-balanced; silent refresh; JWT key rotation on overlap window.
 - **M4 — Federated login + multi-method linking.** OIDC relying-party for Google
-  and Discord (on the `oauth.rs` PKCE base); passkeys (WebAuthn, RP-ID fixed to
+  and Discord (on the `native_signin.rs` PKCE base); passkeys (WebAuthn, RP-ID fixed to
   the Tailscale FQDN); `identity` table binding many methods to one principal;
   re-auth-before-link; no email auto-link; unlink cannot orphan.
 - **M5 — AccountBackend projection.** Event-driven reconcile + periodic backstop;

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use utils::mime::ContentType;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -17,7 +18,6 @@ use crate::mcp::{FederatedTools, RpcCaller, RpcContext, build_tool_ctx, handle_j
 
 struct Channels {
     ctx: ToolCtx,
-    config: Config,
     pool: ::mcp::client::McpPool,
 }
 
@@ -25,17 +25,18 @@ impl Channels {
     fn new() -> Self {
         ::model::ensure_crypto_provider();
         let config = Config::sandboxed();
-        let mut ctx = build_tool_ctx(Arc::new(config.clone()));
-        ctx.register_service(DaemonEndpoint::at("http://127.0.0.1:1"));
         let pool = ::mcp::client::McpPool::new_with_db(config.db_path.clone(), &config.env);
-        Self { ctx, config, pool }
+        let mut ctx = build_tool_ctx(Arc::new(config));
+        ctx.set_owner_cli(true);
+        ctx.register_service(DaemonEndpoint::at("http://127.0.0.1:1"));
+        Self { ctx, pool }
     }
 
     async fn rest(&self, method: &str, uri: &str, body: &str) -> (StatusCode, Vec<u8>) {
         let request = Request::builder()
             .method(method)
             .uri(uri)
-            .header("content-type", "application/json")
+            .header(axum::http::header::CONTENT_TYPE, ContentType::Json.as_str())
             .body(Body::from(body.to_owned()))
             .unwrap();
         let response = dispatch::v1::router(
@@ -64,7 +65,6 @@ impl Channels {
             &RpcContext {
                 tool_ctx: &self.ctx,
                 pool: &self.pool,
-                config: &self.config,
             },
             &mut FederatedTools::default(),
             RpcCaller {
@@ -241,7 +241,7 @@ fn the_spec_names_the_settings_schemas() {
     let ops = &spec.paths["/v1/settings"];
     let reply = serde_json::to_value(&ops["get"].responses["200"]).unwrap();
     assert_eq!(
-        reply["content"]["application/json"]["schema"]["$ref"],
+        reply["content"][ContentType::Json.as_str()]["schema"]["$ref"],
         "#/components/schemas/Settings"
     );
     let settings = serde_json::to_value(&spec.components.schemas["Settings"]).unwrap();
@@ -302,10 +302,10 @@ async fn every_routed_v1_operation_is_in_the_spec() {
         assert!(!declared.is_empty());
         for entry in declared {
             assert!(
-                served["paths"][entry.served_path()][entry.method.as_str()].is_object(),
+                served["paths"][entry.path][entry.method.as_str()].is_object(),
                 "{} {} is declared but missing from /v1/openapi.json",
                 entry.method.as_str(),
-                entry.served_path()
+                entry.path
             );
         }
         let routes: Vec<_> = rest_routes().collect();

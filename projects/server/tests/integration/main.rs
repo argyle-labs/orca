@@ -9,5 +9,4 @@ mod llm_integration;
 mod lmstudio_smoke;
 mod member_session;
 mod openapi_emit;
-mod subscribe_fleet_update_ws;
 mod tools_test;

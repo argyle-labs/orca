@@ -1,4 +1,0 @@
-schedule.create
-schedule.detail
-schedule.list
-schedule.owner.list

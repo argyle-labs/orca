@@ -11,7 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 contract = { workspace = true }
-derive = { workspace = true }
+orca = { workspace = true }
 thiserror = { workspace = true }
 schemars = { workspace = true }
 url = { workspace = true, optional = true }

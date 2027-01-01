@@ -66,10 +66,10 @@ Each trust zone has its own service account with write access to its own vault, 
 Move secrets one at a time:
 
 ```sh
-orca secrets migrate <name> --to '{source="onepassword", path="<vault>/<item>/<field>"}'
+migrate <name> to {source="onepassword", path="<vault>/<item>/<field>"}
 ```
 
-The verb runs these steps:
+Migration runs these steps:
 1. Reads the inline value inside the broker, without ever printing it.
 2. Writes the item into the source.
 3. Swaps the binding to the ref.
@@ -80,7 +80,7 @@ If verification fails, the binding rolls back. To move an item between vaults, m
 
 ## Rotation
 
-`orca secrets migrate <name> --rotate` runs these steps:
+Rotation runs these steps:
 1. Generates a new value.
 2. Writes it to the source.
 3. Updates the service.

@@ -1,0 +1,7 @@
+{
+  "PasskeyResponse.attestationObject": "0.2.28",
+  "PasskeyResponse.authenticatorData": "0.2.28",
+  "PasskeyResponse.clientDataJSON": "0.2.28",
+  "PasskeyResponse.signature": "0.2.28",
+  "PasskeyResponse.userHandle": "0.2.28"
+}

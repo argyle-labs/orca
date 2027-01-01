@@ -5,7 +5,7 @@ use notifications::dismissable::{
 };
 use std::collections::HashSet;
 
-const SOURCE_PREFIX: &str = "diagnostics:";
+use store::AUDIT_SOURCE as SOURCE_PREFIX;
 
 const fn map_severity(s: DiagSeverity) -> Option<NotifySeverity> {
     match s {
@@ -27,7 +27,7 @@ fn fix_from_repair(provider: &str, repair: &RepairSpec) -> Fix {
             ..Default::default()
         },
         |d| Fix {
-            unit: Some(format!("{}/{}/{}", d.unit.manager, d.unit.kind, d.unit.id)),
+            unit: Some(d.unit.clone()),
             action: Some(d.action.clone()),
             provider: Some(provider.to_owned()),
             repair_id: Some(repair.id.clone()),
@@ -53,7 +53,7 @@ fn raise_input_for(f: &Finding) -> Option<RaiseInput> {
     })
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     default,
     no_clone,
@@ -64,6 +64,22 @@ pub struct BridgeReport {
     pub raised: Vec<String>,
     #[orca(description = "Keys auto-dismissed because their finding cleared.")]
     pub cleared: Vec<String>,
+}
+
+pub fn spawn_periodic() {
+    static SPAWNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if SPAWNED.set(()).is_err() {
+        return;
+    }
+    drop(system::periodic::spawn(
+        system::periodic::PeriodicSpec {
+            name: "alerts.diagnostics",
+            initial_delay: std::time::Duration::from_mins(2),
+            interval: std::time::Duration::from_mins(15),
+            record: system::periodic::Record::Every,
+        },
+        system::periodic::boxed(|| async { reconcile_diagnostics().await.map(|_| ()) }),
+    ));
 }
 
 pub async fn reconcile_diagnostics() -> Result<BridgeReport> {
@@ -84,9 +100,9 @@ fn reconcile_with(findings: &[Finding]) -> Result<BridgeReport> {
         }
     }
 
-    let active = store::list(store::ListFilter {
+    let active = store::list(&store::AlertFilter {
         state: Some(State::Active),
-        audience: None,
+        ..store::AlertFilter::default()
     })?;
     let stale: Vec<String> = active
         .into_iter()
@@ -166,7 +182,7 @@ mod tests {
             }),
         };
         let fix = fix_from_repair("plex", &spec);
-        assert_eq!(fix.unit.as_deref(), Some("proxmox@cluster-a/lxc/110"));
+        assert_eq!(fix.unit.map(|u| u.id), Some("110".to_owned()));
         assert_eq!(fix.action.as_deref(), Some("set_resources"));
         assert_eq!(fix.provider.as_deref(), Some("plex"));
     }

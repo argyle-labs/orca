@@ -46,7 +46,7 @@ The replicated store, the source of truth for mesh state, is openraft over SQLit
 - `reads`: `local` (the default) or `linearizable`. A caller can still ask for a linearizable read on a single call.
 - `max_lag`: a local read older than this falls back to the leader.
 
-orca applies a change to `voters` one membership change at a time: add as learner, catch up, promote. Removal is demote, then remove. orca never makes two membership changes at once. `orca mesh store status` reports the leader, the term, the commit and applied index, and per-peer lag.
+orca applies a change to `voters` one membership change at a time: add as learner, catch up, promote. Removal is demote, then remove. orca never makes two membership changes at once. No `/v1` operation reports the store's leader, term or per-peer lag yet.
 
 ## `[rollout]`
 

@@ -12,41 +12,9 @@ pub use crate::backend_thunk::{
 };
 pub use ::anyhow;
 pub use inventory;
+pub use schemars;
 
 use crate::invocation_scope::BackendCall;
-
-#[must_use]
-#[inline(never)]
-pub fn link() -> Vec<&'static str> {
-    [
-        crate::app_logs::AppLogProviderOp::link(),
-        crate::account::AccountProviderOp::link(),
-        crate::change_host::ChangeHostOp::link(),
-        crate::cluster_roster::ClusterRosterOp::link(),
-        crate::diagnostics::DiagnosticsProviderOp::link(),
-        crate::guest_exec::GuestExecOp::link(),
-        crate::host_facts::HostFactsProviderOp::link(),
-        crate::host_reclaim::HostReclaimProviderOp::link(),
-        crate::notification_source::NotificationSourceOp::link(),
-        crate::network::ProviderSeamOp::link(),
-        crate::permissions::PermissionsProviderOp::link(),
-        crate::release_host::ReleaseHostOp::link(),
-        crate::route::RouteRealizerOp::link(),
-        crate::runner_host::RunnerHostOp::link(),
-        crate::secrets_backend::SecretsBackendOp::link(),
-        crate::service_identity::ServiceIdentityProviderOp::link(),
-        crate::security::SecurityScannerOp::link(),
-        crate::subprocess_env::EnvProviderOp::link(),
-        crate::template_kind::TemplateKindProviderOp::link(),
-        crate::topology::TopologyCollectorOp::link(),
-        crate::tunnel::TunnelProviderOp::link(),
-        crate::ups::UpsProviderOp::link(),
-        crate::vpn::VpnProviderOp::link(),
-        crate::web::WebProviderOp::link(),
-        crate::unit::UnitProviderOp::link(),
-    ]
-    .concat()
-}
 
 pub type ResolvedIds = BTreeMap<String, utils::id::Id>;
 
@@ -163,6 +131,59 @@ impl SeamDomain {
     pub fn deregister(&self, name: &str) -> bool {
         (self.deregister)(name)
     }
+}
+
+pub const DEFAULT_SEAM_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy)]
+pub struct SeamDoc {
+    pub name: &'static str,
+    pub domain: &'static str,
+    pub bound: bool,
+    pub description: &'static str,
+    pub version: u32,
+    pub feeds: &'static str,
+    pub ops: fn(&mut schemars::SchemaGenerator) -> Vec<SeamOpDoc>,
+}
+
+inventory::collect!(SeamDoc);
+
+#[derive(Debug, Clone)]
+pub struct SeamOpDoc {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub args: schemars::Schema,
+    pub output: Option<schemars::Schema>,
+    pub error: &'static str,
+}
+
+impl SeamDoc {
+    #[must_use]
+    pub fn key(&self) -> String {
+        if self.bound {
+            format!("{}.{}", self.name, self.domain)
+        } else {
+            self.name.to_owned()
+        }
+    }
+}
+
+pub fn seam_docs() -> impl Iterator<Item = &'static SeamDoc> {
+    inventory::iter::<SeamDoc>.into_iter()
+}
+
+#[must_use]
+pub fn named_arg_schema(args: Vec<(&'static str, schemars::Schema)>) -> schemars::Schema {
+    let required: Vec<&str> = args.iter().map(|(key, _)| *key).collect();
+    let properties: serde_json::Map<String, _> = args
+        .into_iter()
+        .map(|(key, schema)| (key.to_owned(), schema.to_value()))
+        .collect();
+    schemars::json_schema!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+    })
 }
 
 pub trait RegisterOutcome {

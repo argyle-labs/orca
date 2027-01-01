@@ -1,4 +1,4 @@
-.PHONY: build install install-hooks deploy dev run watch watch-server watch-test clean prune docker-usage docker-prune docker-clean check release draft publish promote audit lint lint-no-compile dup-check format format-check test test-changed ci-local coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install \
+.PHONY: build install install-hooks deploy dev run watch watch-server watch-test clean prune docker-usage docker-prune docker-clean check release draft publish promote audit lint lint-no-compile format format-check test test-changed ci-local coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install \
   ci release-build release-build-host release-sdk-ts release-sdk-kotlin release-checksums release-stage release-publish release-clean
 
 INSTALL_PATH := $(HOME)/.local/bin/orca
@@ -65,7 +65,7 @@ deploy:
 	ORCA_BUILD_KIND=$$kind $(MAKE) build
 	@$(MAKE) kill-dev
 	bash scripts/install-binary.sh $(CARGO_TARGET)/$(HOST_TARGET)/$(RELEASE_PROFILE)/orca $(INSTALL_PATH)
-	$(INSTALL_PATH) system install
+	$(INSTALL_PATH) install
 	@echo "daemon installed"
 
 HOST ?=
@@ -102,11 +102,11 @@ run:
 	$(OP_RUN) $(INSTALL_PATH) serve
 
 daemon-install: deploy
-	$(INSTALL_PATH) system install
-	@echo "daemon installed — check status with: orca system detail"
+	$(INSTALL_PATH) install
+	@echo "daemon installed"
 
 daemon-uninstall:
-	$(INSTALL_PATH) system uninstall
+	$(INSTALL_PATH) uninstall
 
 MIGRATIONS_DIR := projects/db/migrations
 MIGRATION_VERBS := up down status
@@ -216,9 +216,6 @@ format-check:
 lint-no-compile:
 	@./scripts/check-no-compile.sh
 
-dup-check:
-	@./scripts/check-dup-crates.sh
-
 test:
 	@echo "→ cargo nextest..."
 	@cargo nextest run --workspace --all-features --no-fail-fast
@@ -263,23 +260,22 @@ test-changed:
 ci-local: format-check lint test coverage
 
 BUMP ?= patch
-RELEASE_VERB := $(filter draft publish promote,$(MAKECMDGOALS))
+RELEASE_VERB := $(filter draft publish,$(MAKECMDGOALS))
 RELEASE_DRY := $(if $(DRY),--dry-run,)
 
 release:
 ifeq ($(RELEASE_VERB),draft)
 	bash scripts/release-local.sh draft $(BUMP) $(RELEASE_DRY)
-else ifneq ($(filter publish promote,$(RELEASE_VERB)),)
+else ifeq ($(RELEASE_VERB),publish)
 	@if [ -z "$(VER)" ]; then echo "usage: make release $(RELEASE_VERB) VER=<x.y.z> [DRY=1]"; exit 1; fi
 	bash scripts/release-local.sh $(RELEASE_VERB) $(VER) $(RELEASE_DRY)
 else
 	@echo "usage: make release draft [BUMP=patch|minor|major] [DRY=1]"; \
 	echo "       make release publish VER=<x.y.z> [DRY=1]"; \
-	echo "       make release promote VER=<x.y.z> [DRY=1]"; \
 	exit 1
 endif
 
-draft publish promote:
+draft publish:
 	@:
 
 RUST_VERSION := $(shell cat rust-toolchain.toml | grep channel | sed 's/.*"\(.*\)"/\1/')

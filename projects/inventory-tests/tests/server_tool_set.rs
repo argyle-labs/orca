@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use orca as _;
+use orca_server as _;
 
 const EXPECTED_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

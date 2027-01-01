@@ -68,11 +68,11 @@ pub const LEASE_COOLDOWN: Duration = Duration::from_mins(30);
 const MAX_LEASES_PER_PEER: usize = 32;
 pub const MAX_LEASE_ID_LEN: usize = 64;
 
-#[derive::orca_struct(no_schema, eq, rename_all = "camelCase")]
+#[orca::object(no_schema, eq, rename_all = "camelCase")]
 pub struct LeaseParams {
     pub lease: String,
     pub what: String,
-    #[serde(default)]
+    #[orca(default)]
     pub release: bool,
 }
 

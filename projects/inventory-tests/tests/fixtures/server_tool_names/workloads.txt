@@ -1,2 +1,8 @@
+workloads.devices.create
+workloads.exec.create
+workloads.files.create
 workloads.get
 workloads.list
+workloads.logs.list
+workloads.packages.create
+workloads.reconcile.create

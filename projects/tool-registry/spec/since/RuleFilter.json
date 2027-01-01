@@ -1,5 +1,6 @@
 {
   "RuleFilter.health": "0.2.25",
+  "RuleFilter.involves": "0.2.28",
   "RuleFilter.kind": "0.2.25",
   "RuleFilter.name": "0.2.25",
   "RuleFilter.peer": "0.2.25"

@@ -3,12 +3,12 @@ use crate::identity;
 use crate::seam::LibraryEntry;
 use std::collections::HashMap;
 
-#[derive::orca_struct(no_schema, eq, default, verbatim)]
+#[orca_macros::object(no_schema, eq, default, verbatim)]
 pub struct EditionPolicy {
     pub desired: Vec<String>,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct EditionGap {
     pub identity: MediaIdentity,
     pub missing: Vec<String>,

@@ -18,7 +18,7 @@ pub(super) fn classify_gets(
     let mut source = String::with_capacity(src.len());
     let (mut gets, mut rewritten) = (0, 0);
     for line in src.lines() {
-        if line.starts_with("#[orca_tool(") {
+        if line.starts_with("#[orca::tool(") {
             let get_path = line
                 .split_once("description = \"Auto-generated from `GET ")
                 .and_then(|(_, rest)| rest.split_once("`.\""))
@@ -27,7 +27,7 @@ pub(super) fn classify_gets(
             if let Some(path) = get_path {
                 let attrs = line
                     .strip_suffix(")]")
-                    .unwrap_or_else(|| panic!("multi-line orca_tool attribute: {line}"));
+                    .unwrap_or_else(|| panic!("multi-line orca::tool attribute: {line}"));
                 for key in ["core_planned", "data_mutation"] {
                     assert!(
                         !attrs.contains(&format!("{key} =")),

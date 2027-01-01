@@ -1,5 +1,8 @@
+pub mod federation_tls;
+pub mod leaf;
 pub mod mesh_compat;
 pub mod mesh_tls;
+pub mod revocation;
 
 use anyhow::{Context, Result};
 use aws_lc_rs::rand::{SecureRandom as _, SystemRandom};
@@ -211,42 +214,23 @@ pub fn self_signed_cert(sans: Vec<String>) -> Result<(CertificateDer<'static>, K
 }
 
 fn set_validity_days(params: &mut CertificateParams, days: i64) {
-    let now = time::OffsetDateTime::now_utc();
-    params.not_before = now - time::Duration::minutes(5);
-    params.not_after = now + time::Duration::days(days);
+    set_validity(params, time::Duration::days(days));
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
+fn set_validity(params: &mut CertificateParams, lifetime: time::Duration) {
+    let now = time::OffsetDateTime::now_utc();
+    params.not_before = now - time::Duration::minutes(5);
+    params.not_after = now + lifetime;
+}
+
+fn set_leaf_validity(params: &mut CertificateParams) {
+    set_validity(params, time::Duration::seconds(leaf::current().secs()));
+}
+
+#[orca_macros::object(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum Capability {
     General,
     Sensitive,
-}
-
-impl Capability {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::General => "general",
-            Self::Sensitive => "sensitive",
-        }
-    }
-}
-
-impl std::fmt::Display for Capability {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl std::str::FromStr for Capability {
-    type Err = anyhow::Error;
-    fn from_str(s: &str) -> Result<Self> {
-        match s {
-            "general" => Ok(Self::General),
-            "sensitive" => Ok(Self::Sensitive),
-            other => anyhow::bail!("unknown capability: {other}"),
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -718,7 +702,7 @@ fn mesh_server_cert(
     let mut params = CertificateParams::new(mesh_server_sans(host_cn))?;
     params.is_ca = IsCa::NoCa;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    set_validity_days(&mut params, PEER_VALIDITY_DAYS);
+    set_leaf_validity(&mut params);
     {
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, "orca-mesh-server");
@@ -738,7 +722,7 @@ fn mesh_client_cert(
     let mut params = CertificateParams::new(mesh_client_sans(host_cn))?;
     params.is_ca = IsCa::NoCa;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-    set_validity_days(&mut params, PEER_VALIDITY_DAYS);
+    set_leaf_validity(&mut params);
     {
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, host_cn.to_owned());
@@ -877,7 +861,7 @@ pub fn sign_peer_csr(
             PeerRole::Client => ExtendedKeyUsagePurpose::ClientAuth,
             PeerRole::Server => ExtendedKeyUsagePurpose::ServerAuth,
         }];
-        set_validity_days(&mut p, PEER_VALIDITY_DAYS);
+        set_leaf_validity(&mut p);
         let mut dn = DistinguishedName::new();
         dn.push(
             DnType::CommonName,
@@ -1021,12 +1005,7 @@ pub fn cert_days_remaining(cert_pem: &str) -> Result<i64> {
     Ok((not_after_secs - now_secs) / 86_400)
 }
 
-pub fn should_rotate(cert_pem: &str, threshold_days: i64) -> Result<bool> {
-    Ok(cert_days_remaining(cert_pem)? <= threshold_days)
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(default, description = "One cert's expiry summary.")]
+#[orca_macros::object(aliases = snake, default, description = "One cert's expiry summary.")]
 pub struct CertInfo {
     pub cn: String,
     pub fingerprint: String,
@@ -1035,11 +1014,11 @@ pub struct CertInfo {
     pub days_remaining: i64,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     omit_empty,
     default,
-    description = "Mesh cert + trust status for a host: founder/member flags, each mesh cert's days-remaining, and the running orca version."
+    description = "Mesh cert + trust status for a host: founder/member flags, each mesh cert's days-remaining, and the running orca version.",
 )]
 pub struct MeshCertStatus {
     #[orca(flatten)]
@@ -1061,7 +1040,7 @@ pub struct MeshCertStatus {
     pub bootstrap: Option<CertInfo>,
 }
 
-#[derive::orca_struct(copy, default, verbatim)]
+#[orca_macros::object(copy, default, verbatim)]
 pub struct MeshMembership {
     pub founder: bool,
     pub member: bool,
@@ -1736,8 +1715,7 @@ pub type BootstrapKey = ed25519_dalek::SigningKey;
 
 pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<BootstrapKey> {
     use ed25519_dalek::SigningKey;
-    use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
-    use ed25519_dalek::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
+    use ed25519_dalek::pkcs8::DecodePrivateKey;
 
     let key_path = bootstrap_key_path(pki_dir);
     if key_path.exists() {
@@ -1749,23 +1727,44 @@ pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<BootstrapKey> {
     std::fs::create_dir_all(pki_dir)
         .with_context(|| format!("create pki dir {}", pki_dir.display()))?;
 
+    let signing = new_bootstrap_key();
+    let (key_pem, pub_pem) = bootstrap_key_pems(&signing)?;
+    write_pem(&key_path, &key_pem)?;
+    write_pem(&bootstrap_pub_path(pki_dir), &pub_pem)?;
+
+    Ok(signing)
+}
+
+#[must_use]
+pub fn new_bootstrap_key() -> BootstrapKey {
     let mut seed = [0u8; 32];
     rand::Rng::fill_bytes(&mut rand::rng(), &mut seed);
-    let signing = SigningKey::from_bytes(&seed);
+    ed25519_dalek::SigningKey::from_bytes(&seed)
+}
 
+fn bootstrap_key_pems(signing: &BootstrapKey) -> Result<(Zeroizing<String>, String)> {
+    use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
+    use ed25519_dalek::pkcs8::{EncodePrivateKey, EncodePublicKey};
     let key_pem = signing
         .to_pkcs8_pem(LineEnding::LF)
-        .map_err(|e| anyhow::anyhow!("encode bootstrap key: {e}"))?
-        .to_string();
-    write_pem(&key_path, &key_pem)?;
-
+        .map_err(|e| anyhow::anyhow!("encode bootstrap key: {e}"))?;
     let pub_pem = signing
         .verifying_key()
         .to_public_key_pem(LineEnding::LF)
         .map_err(|e| anyhow::anyhow!("encode bootstrap pub: {e}"))?;
-    write_pem(&bootstrap_pub_path(pki_dir), &pub_pem)?;
+    Ok((Zeroizing::new(key_pem.to_string()), pub_pem))
+}
 
-    Ok(signing)
+pub fn install_bootstrap_key(pki_dir: &Path, signing: &BootstrapKey) -> Result<()> {
+    let (key_pem, pub_pem) = bootstrap_key_pems(signing)?;
+    atomic_write_pem(&bootstrap_key_path(pki_dir), &key_pem)?;
+    atomic_write_pem(&bootstrap_pub_path(pki_dir), &pub_pem)?;
+    let cert_path = bootstrap_cert_path(pki_dir);
+    if cert_path.exists() {
+        std::fs::remove_file(&cert_path)
+            .with_context(|| format!("remove {}", cert_path.display()))?;
+    }
+    load_or_init_bootstrap_cert(pki_dir).map(|_| ())
 }
 
 #[must_use]
@@ -1921,7 +1920,7 @@ fn ed25519_key_of(cert_der: &[u8]) -> Result<ed25519_dalek::VerifyingKey> {
     ed25519_dalek::VerifyingKey::from_bytes(&pk).context("parse Ed25519 pubkey")
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct MemberSignature {
     pub member_cert_pem: String,
@@ -1973,7 +1972,7 @@ pub fn verify_member_signature(
     .context("member signature did not verify")
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct BootstrapSignature {
     pub pubkey_b64: String,
@@ -2134,19 +2133,18 @@ pub fn spki_fingerprint_der(cert_der: &[u8]) -> Result<String> {
     Ok(hex_prefix(&h.finalize()))
 }
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
+#[orca_macros::object(omit_empty, no_schema, verbatim)]
 pub struct SignedEnvelope {
     pub payload: String,
     pub signer_pubkey_b64: String,
     pub signature_b64: String,
-    #[serde(default)]
     pub binding: Option<BoundEnvelope>,
 }
 
 pub const BOUND_ENVELOPE_MAX_TTL_SECS: i64 = 300;
 pub const BOUND_ENVELOPE_SKEW_SECS: i64 = 30;
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct BoundEnvelope {
     pub method: String,
     pub sender: String,
@@ -2898,7 +2896,7 @@ mod tests {
 
     #[test]
     fn signed_envelope_roundtrip() {
-        #[derive::orca_struct(no_schema, verbatim, no_clone, partial_eq)]
+        #[orca_macros::object(no_schema, verbatim, no_clone, partial_eq)]
         struct Body {
             code_hash: String,
             ttl: u32,
@@ -2926,21 +2924,14 @@ mod tests {
     }
 
     #[test]
-    fn peer_cert_validity_is_30d_window() {
+    fn mesh_server_leaf_lives_for_the_leaf_lifetime() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
         init_mesh_ca(pki, "host-g").unwrap();
         let server_pem = std::fs::read_to_string(mesh_server_cert_path(pki)).unwrap();
-        let days = cert_days_remaining(&server_pem).unwrap();
-        assert!(
-            days <= PEER_VALIDITY_DAYS,
-            "got {days}d, expected <= {PEER_VALIDITY_DAYS}"
-        );
-        assert!(
-            days >= PEER_VALIDITY_DAYS - 2,
-            "got {days}d, expected >= {}",
-            PEER_VALIDITY_DAYS - 2
-        );
+        let window = leaf::LeafWindow::of_pem(&server_pem).unwrap();
+        assert!(!window.is_legacy());
+        assert_eq!(cert_days_remaining(&server_pem).unwrap(), 0);
     }
 
     #[test]
@@ -2951,16 +2942,6 @@ mod tests {
         let ca_pem = std::fs::read_to_string(mesh_ca_cert_path(pki)).unwrap();
         let days = cert_days_remaining(&ca_pem).unwrap();
         assert!((363..=365).contains(&days), "got {days}d");
-    }
-
-    #[test]
-    fn should_rotate_fires_inside_threshold() {
-        let dir = tempfile::tempdir().unwrap();
-        let pki = dir.path();
-        init_mesh_ca(pki, "host-g").unwrap();
-        let server_pem = std::fs::read_to_string(mesh_server_cert_path(pki)).unwrap();
-        assert!(!should_rotate(&server_pem, 7).unwrap());
-        assert!(should_rotate(&server_pem, 60).unwrap());
     }
 
     #[test]
@@ -3102,6 +3083,7 @@ mod tests {
 
         let summary_c = cert_summary(&cert_c).unwrap();
         assert_eq!(summary_c.cn, "joiner");
+        assert!(leaf::LeafWindow::of_pem(&cert_c).unwrap().not_after > summary_c.issued_at);
         let summary_s = cert_summary(&cert_s).unwrap();
         assert_eq!(summary_s.cn, "orca-mesh-server");
     }
@@ -4014,6 +3996,20 @@ mod tests {
     }
 
     #[test]
+    fn an_installed_bootstrap_key_replaces_the_identity_and_its_cert() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = load_or_init_bootstrap_key(dir.path()).unwrap();
+        let (old_cert, _) = load_or_init_bootstrap_cert(dir.path()).unwrap();
+        let new = new_bootstrap_key();
+        install_bootstrap_key(dir.path(), &new).unwrap();
+        let loaded = load_or_init_bootstrap_key(dir.path()).unwrap();
+        assert_eq!(loaded.verifying_key(), new.verifying_key());
+        assert_ne!(loaded.verifying_key(), old.verifying_key());
+        let (cert, _) = load_or_init_bootstrap_cert(dir.path()).unwrap();
+        assert_ne!(cert, old_cert);
+    }
+
+    #[test]
     fn peer_common_name_errors_on_garbage() {
         assert!(peer_common_name(&[0u8; 4]).is_err());
     }
@@ -4027,7 +4023,6 @@ mod tests {
         assert_eq!(s.cn, "orca-mesh-server");
         assert!(!s.fingerprint.is_empty());
         assert!(s.expires_at > s.issued_at);
-        assert!(s.days_remaining > 0);
     }
 
     #[test]

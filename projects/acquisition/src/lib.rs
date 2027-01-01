@@ -3,13 +3,13 @@ use std::fmt;
 use thiserror::Error;
 use utils::id::Id;
 
-#[derive::orca_struct(copy, eq, hash, rename_all = "snake_case")]
+#[orca::object(copy, eq, hash, rename_all = "snake_case")]
 pub enum Protocol {
     Torrent,
     Usenet,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum IndexerProtocol {
     Newznab,
     Torznab,
@@ -39,29 +39,24 @@ pub enum AcquisitionError {
     InsecureUrl(String),
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca::object(eq, verbatim)]
 pub struct ClientConnection {
     pub url: String,
-    #[orca(default)]
     pub username: Option<String>,
-    #[orca(default)]
     pub secret: Option<SecretRef>,
     #[orca(default = true)]
     pub verify_tls: bool,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca::object(eq, verbatim)]
 pub struct DownloadClient {
     pub id: Id,
     pub name: String,
     pub protocol: Protocol,
     pub provider: String,
     pub connection: ClientConnection,
-    #[orca(default)]
     pub category: Option<String>,
-    #[orca(default)]
     pub save_path: Option<String>,
-    #[orca(default)]
     pub priority: Option<u32>,
 }
 
@@ -97,20 +92,18 @@ impl DownloadClient {
     }
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca::object(eq, verbatim)]
 pub struct Indexer {
     pub id: Id,
     pub name: String,
     pub protocol: IndexerProtocol,
     pub url: String,
-    #[orca(default)]
     pub api_key: Option<SecretRef>,
     #[orca(default)]
     pub categories: Vec<u32>,
     pub provider: String,
     #[orca(default = true)]
     pub verify_tls: bool,
-    #[orca(default)]
     pub priority: Option<u32>,
 }
 
@@ -142,7 +135,7 @@ impl Indexer {
     }
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, eq, verbatim, no_debug)]
+#[orca::object(deserialize_only, no_schema, eq, verbatim, no_debug)]
 pub struct ResolvedConnection {
     pub url: String,
     pub username: Option<String>,
@@ -161,7 +154,7 @@ impl fmt::Debug for ResolvedConnection {
     }
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, eq, verbatim)]
+#[orca::object(deserialize_only, no_schema, eq, verbatim)]
 pub struct ResolvedDownloadClient {
     pub id: Id,
     pub name: String,
@@ -173,7 +166,7 @@ pub struct ResolvedDownloadClient {
     pub priority: Option<u32>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, eq, verbatim, no_debug)]
+#[orca::object(deserialize_only, no_schema, eq, verbatim, no_debug)]
 pub struct ResolvedIndexer {
     pub id: Id,
     pub name: String,

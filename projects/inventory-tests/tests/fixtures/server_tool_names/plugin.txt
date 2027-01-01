@@ -1,17 +1,1 @@
-plugin.create
-plugin.data.create
-plugin.data.delete
-plugin.data.detail
-plugin.data.list
-plugin.data.update
-plugin.delete
-plugin.detail
-plugin.file_fetch
-plugin.list
-plugin.overview
 plugin.serve_asset
-plugin.update
-plugin.update.pin.clear
-plugin.update.pin.list
-plugin.update.pin.set
-plugin.view

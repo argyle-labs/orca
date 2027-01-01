@@ -7,10 +7,9 @@ pub mod topology_infer;
 
 pub use db::replicate_engine::PeerSyncReport;
 use utils::sync::RwLockExt;
+use utils::time::Timestamp;
 
 use serde::{Deserialize, Serialize};
-
-use derive_tool::orca_tool;
 
 pub use utils::route::{Route, Routes};
 
@@ -19,7 +18,7 @@ pub(crate) fn labeled(mut route: Route) -> Route {
     route
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     verbatim,
     description = "Every member is mutually secure. Daemons that predate membership-as-trust still require both keys on a joined roster row, so `system.list` emits them only while the mesh still accepts unbound envelopes from such daemons (see [`trust_registry::require_bound`])."
@@ -38,9 +37,9 @@ impl Default for MemberTrustWire {
     }
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(verbatim)]
-pub struct MeshPeerDto {
+#[orca::object(aliases = camel, verbatim)]
+#[schemars(rename = "MeshPeerDto")]
+pub struct MeshPeerDto<At = Timestamp> {
     #[orca(
         rename = "id",
         alias = "peer_id",
@@ -53,12 +52,12 @@ pub struct MeshPeerDto {
         default,
         description = "Legacy single dial address. No longer serialized — every address now lives in `addresses` as an equal channel (there is no privileged \"primary\" address). Kept as a `serde(default)` inbound field so rosters from pre-collapse peers (which still send `addr`) still deserialize, and as an internal fallback until every peer advertises a full `addresses` snapshot. The shaping layer folds this value into `addresses` so nothing is lost when it stops being serialized."
     )]
-    #[serde(skip_serializing)]
+    #[orca(skip_serializing)]
     pub addr: String,
     pub port: u16,
-    pub last_seen_at: i64,
+    pub last_seen_at: At,
     #[orca(flatten)]
-    #[serde(skip_deserializing)]
+    #[orca(skip_deserializing)]
     pub trust_wire: Option<MemberTrustWire>,
     #[orca(description = "\"active\" | \"departed\".")]
     pub status: String,
@@ -107,7 +106,7 @@ pub struct MeshPeerDto {
     pub pinned_to: Option<String>,
     #[orca(
         optional,
-        description = "Latest release tag visible to the peer on its channel. Pulled from `system.update-check`; `None` when the probe failed or timed out."
+        description = "Latest release tag visible to the peer on its channel. Pulled from the peer's `systems.update.create` dry run; `None` when the probe failed or timed out."
     )]
     pub update_latest: Option<String>,
     #[orca(
@@ -116,13 +115,13 @@ pub struct MeshPeerDto {
     )]
     pub update_available: Option<bool>,
     #[orca(
-        optional,
-        description = "Age in seconds of the last successful `system.update {}` probe against this peer. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row)."
+        skip_if_none,
+        description = "When the last successful `systems.update.create` dry-run probe against this peer ran. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row)."
     )]
-    pub update_checked_secs: Option<u64>,
+    pub update_checked_at: Option<At>,
     #[orca(
         optional,
-        description = "Lean topology facts (hostname/type/cluster/virt/macs/claims/primary IPs) projected from the peer's `system.detail`. Drives parent-inference, cluster grouping, and host-card rendering without the fat host snapshot (which lives on `system.info.detail`). `None` when the probe failed."
+        description = "Lean topology facts (hostname/type/cluster/virt/macs/claims/primary IPs) projected from the peer's `system.detail`. Drives parent-inference, cluster grouping, and host-card rendering. `None` when the probe failed."
     )]
     pub system: Option<system::system_info_types::TopologyFacts>,
     #[orca(
@@ -144,8 +143,7 @@ pub struct MeshPeerDto {
     pub plugin_tools: Vec<dispatch::peer_tools::PeerPluginTool>,
 }
 
-#[derive::orca_struct(
-    no_clone,
+#[orca::object(
     rename_all = "lowercase",
     description = "Unified mesh-membership view. Every row carries a `state` discriminant so callers see joined members, in-flight handshakes, and mDNS-discovered candidates in one shape. Replaces the previous trio of `system.peer.list`, `system.peer.discovery.list`, and `system.peer.handshake.list` (2026-05-28 consolidation)."
 )]
@@ -167,25 +165,78 @@ pub enum MeshMember {
     Discovered(MeshDiscoveryRowDto),
 }
 
-trait LegacyPeerId: Serialize {
+trait LegacyPeerId {
+    type Wire<'a>: Serialize
+    where
+        Self: 'a;
+
     fn legacy_peer_id(&self) -> Option<&str>;
+
+    fn wire(&self) -> Self::Wire<'_>;
 }
 
 impl LegacyPeerId for MeshPeerDto {
+    type Wire<'a> = MeshPeerDto<i64>;
+
     fn legacy_peer_id(&self) -> Option<&str> {
         Some(&self.peer_id)
+    }
+
+    fn wire(&self) -> MeshPeerDto<i64> {
+        MeshPeerDto {
+            peer_id: self.peer_id.clone(),
+            hostname: self.hostname.clone(),
+            addr: self.addr.clone(),
+            port: self.port,
+            last_seen_at: self.last_seen_at.unix_seconds(),
+            trust_wire: self.trust_wire,
+            status: self.status.clone(),
+            routes: self.routes.clone(),
+            local: self.local,
+            reachable: self.reachable,
+            latency_ms: self.latency_ms,
+            probe_error: self.probe_error.clone(),
+            version: self.version.clone(),
+            target: self.target.clone(),
+            frontend: self.frontend.clone(),
+            mode: self.mode.clone(),
+            channel: self.channel.clone(),
+            pinned_to: self.pinned_to.clone(),
+            update_latest: self.update_latest.clone(),
+            update_available: self.update_available,
+            update_checked_at: self.update_checked_at.map(|at| at.unix_seconds()),
+            system: self.system.clone(),
+            pubkey_fp: self.pubkey_fp.clone(),
+            asleep: self.asleep,
+            plugin_tools: self.plugin_tools.clone(),
+        }
     }
 }
 
 impl<T: LegacyPeerId> LegacyPeerId for Box<T> {
+    type Wire<'a>
+        = T::Wire<'a>
+    where
+        T: 'a;
+
     fn legacy_peer_id(&self) -> Option<&str> {
         (**self).legacy_peer_id()
+    }
+
+    fn wire(&self) -> T::Wire<'_> {
+        (**self).wire()
     }
 }
 
 impl LegacyPeerId for MeshDiscoveryRowDto {
+    type Wire<'a> = &'a Self;
+
     fn legacy_peer_id(&self) -> Option<&str> {
         self.peer_id.as_deref()
+    }
+
+    fn wire(&self) -> &Self {
+        self
     }
 }
 
@@ -198,15 +249,15 @@ mod legacy_id {
         T: LegacyPeerId,
         S: serde::Serializer,
     {
-        #[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone, no_debug)]
-        struct WithLegacyId<'a, T> {
+        #[orca::object(omit_empty, serialize_only, no_schema, verbatim, no_debug)]
+        struct WithLegacyId<'a, W> {
             peer_id: Option<&'a str>,
-            #[serde(flatten)]
-            row: &'a T,
+            #[orca(flatten)]
+            row: W,
         }
         WithLegacyId {
             peer_id: row.legacy_peer_id(),
-            row,
+            row: row.wire(),
         }
         .serialize(serializer)
     }
@@ -233,31 +284,7 @@ mod legacy_id {
     }
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct MeshListArgs {
-    #[arg(long)]
-    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-    #[arg(long)]
-    #[orca(
-        description = "Return the pre-classified `snapshot` rollup (members + candidates + stale + inbound offers + clusters) instead of the thin paged roster."
-    )]
-    pub snapshot: bool,
-    #[arg(long)]
-    #[orca(
-        description = "Return the fully-shaped `MeshInstance` roster for the systems UI instead of the thin paged roster. Wins over `snapshot` when both are set."
-    )]
-    pub instances: bool,
-}
-
-#[derive::camel_aliases]
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(aliases = camel, verbatim)]
 pub struct MeshListOutput {
     pub members: Vec<MeshMember>,
     #[orca(
@@ -279,20 +306,7 @@ pub struct MeshListOutput {
     pub snapshot_at: Option<i64>,
 }
 
-#[derive::orca_struct(
-    verbatim,
-    no_clone,
-    description = "Shape returned by `system.list`. Defaults to the thin paged roster ([`MeshListOutput`]); the `snapshot`/`instances` flags fold the former `system.list --snapshot` / `system.list --instances` rollups into this one verb. Untagged so the default roster shape stays wire-identical for existing consumers (roster-sync deserializes [`MeshListOutput`] directly)."
-)]
-#[orca(untagged)]
-pub enum MeshListResult {
-    Snapshot(Box<MeshSnapshotOutput>),
-    Instances(Box<MeshInstancesOutput>),
-    List(MeshListOutput),
-}
-
-#[derive::camel_aliases]
-#[derive::orca_struct(omit_empty, verbatim, no_clone)]
+#[orca::object(aliases = camel, omit_empty, verbatim)]
 pub struct MeshCandidate {
     pub pubkey_fp: String,
     #[orca(
@@ -306,8 +320,7 @@ pub struct MeshCandidate {
     pub can_invite: bool,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(omit_empty, verbatim, no_clone)]
+#[orca::object(aliases = camel, omit_empty, verbatim)]
 pub struct MeshStaleRow {
     pub id: String,
     pub peer_id: String,
@@ -316,12 +329,10 @@ pub struct MeshStaleRow {
     pub port: u16,
     #[orca(description = "\"departed\" | \"orphan\" | \"stale self identity\".")]
     pub reason: String,
-    #[orca(description = "Unix seconds.")]
-    pub last_seen_at: Option<i64>,
+    pub last_seen_at: Option<Timestamp>,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(omit_empty, verbatim, no_clone)]
+#[orca::object(aliases = camel, omit_empty, verbatim)]
 pub struct MeshInboundOffer {
     pub offer_id: String,
     pub peer_hostname: String,
@@ -334,8 +345,7 @@ pub struct MeshInboundOffer {
     pub ttl_secs: i64,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(aliases = camel, verbatim)]
 pub struct MeshSnapshotOutput {
     #[orca(description = "Same shape as `system.list.members` — the UI reuses the existing type.")]
     pub members: Vec<MeshMember>,
@@ -558,7 +568,7 @@ fn classify_discovered(
             } else {
                 "orphan".into()
             },
-            last_seen_at: Some(d.last_seen_at),
+            last_seen_at: Some(Timestamp::at_unix_seconds(d.last_seen_at)),
         });
     }
 }
@@ -702,15 +712,14 @@ fn match_clusters(
         .collect()
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(verbatim)]
+#[orca::object(aliases = camel, verbatim)]
 pub struct MeshInstanceAddress {
     pub kind: String,
     pub kind_label: String,
     pub value: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     default,
@@ -726,14 +735,45 @@ pub enum SystemState {
     Stale,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     verbatim,
-    description = "Fully-shaped instance row the frontend systems UI renders directly, in the same camelCase wire form as the rest of the surface so the typed SDK from regen flows through unchanged."
+    description = "An orca system in this mesh, answered from the mesh cache: identity, version, update state, health and routes.",
+    filter(name = SystemFilter, description = "Which systems a list returns."),
+    sort(name = SystemSortKey, description = "What a system list is ordered by."),
+    resource = "systems",
+    federated,
+    verbs(list, get, create, patch, delete, watch),
+    sublist(roster = systems::MeshRosterEntry, power = power::actions::PowerReport),
+    sub(
+        accept = systems::Accept,
+        join_token = systems::JoinToken,
+        rejoin = systems::Rejoin,
+        recover = systems::Recover,
+        unpin = systems::Unpin,
+        cancel_offer = systems::CancelOffer,
+        sync = systems::Sync,
+        grant = systems::Grant,
+        require_bound = systems::RequireBound,
+        forget = systems::Forget,
+        restart = systems::Restart,
+        rotate_ca = systems::RotateCa,
+        revoke = systems::Revoke,
+        rotate_identity = systems::RotateIdentity,
+        repin = systems::Repin,
+        wake = power::actions::Wake,
+        forget_asleep = power::actions::ForgetAsleep,
+        arm = power::actions::Arm,
+        sleep = power::actions::Sleep,
+    ),
+    step_up(rotate_ca, rotate_identity),
+    second_factor(rotate_ca, rotate_identity),
 )]
 pub struct MeshInstance {
+    #[orca(search)]
     pub id: String,
     pub peer_id: String,
+    #[orca(sort(default, ci), search)]
     pub label: String,
     #[orca(
         description = "For the synthetic local row this is emitted as `\"\"` — the frontend overwrites it with `window.location.origin` after fetch since the daemon doesn't know how the browser reached it. Remote rows carry the `addr:port` of the peer."
@@ -760,17 +800,14 @@ pub struct MeshInstance {
     #[orca(skip_if_none)]
     pub update_latest: Option<String>,
     #[orca(skip_if_none)]
-    pub update_checked_secs: Option<u64>,
+    pub update_checked_at: Option<Timestamp>,
 
-    #[orca(description = "`\"up\"` | `\"down\"` | `\"unknown\"`.")]
+    #[orca(description = "`\"up\"` | `\"down\"` | `\"unknown\"`.", filter)]
     pub health: String,
     #[orca(skip_if_none)]
     pub error: Option<String>,
-    #[orca(
-        skip_if_none,
-        description = "Unix seconds when this row was assembled, the unit every other `system.list` timestamp uses."
-    )]
-    pub last_checked: Option<i64>,
+    #[orca(skip_if_none, description = "When this row was assembled.")]
+    pub last_checked: Option<Timestamp>,
 
     #[orca(skip_if_none)]
     pub status: Option<String>,
@@ -785,17 +822,17 @@ pub struct MeshInstance {
     pub reachable_addrs: Vec<String>,
 
     #[orca(
-        description = "Full version list from a `system.update {}` probe. Always empty on this endpoint — the page-level probe overlay populates it client-side."
+        description = "Full version list from a `systems.update.create` dry-run probe. Always empty on this endpoint — the page-level probe overlay populates it client-side."
     )]
     pub available_versions: Vec<system::update::VersionEntry>,
 
-    #[orca(default)]
+    #[orca(default, filter)]
     pub state: SystemState,
     #[orca(
         optional,
-        description = "Unix seconds this system was last seen. Set when `state` is `stale`."
+        description = "When this system was last seen. Set when `state` is `stale`."
     )]
-    pub last_seen_at: Option<i64>,
+    pub last_seen_at: Option<Timestamp>,
     #[orca(
         default,
         description = "Address orca dials this system on: the last route that answered, else the first reachable address, else `origin`."
@@ -815,10 +852,36 @@ pub struct MeshInstance {
     pub running: Option<bool>,
     #[orca(optional)]
     pub uptime_secs: Option<u64>,
+    #[orca(
+        optional,
+        description = "When this system announced sleep; `null` while awake."
+    )]
+    pub asleep_since: Option<Timestamp>,
+    #[orca(default, description = "The MACs a magic packet wakes this system on.")]
+    pub wake_macs: Vec<String>,
+    #[orca(
+        optional,
+        description = "How this system's repairs run; set on the answering system's own row."
+    )]
+    pub remediation: Option<system::remediation::RemediationPolicy>,
+    #[orca(
+        optional,
+        description = "The last fleet roll this system ran; set on the answering system's own row."
+    )]
+    pub last_roll: Option<system::fleet::RollStatus>,
+    #[orca(
+        optional,
+        description = "This system's mesh port; set on the answering system's own row."
+    )]
+    pub transport: Option<mesh_listener::MeshPortStatus>,
+    #[orca(
+        optional,
+        description = "This system's mesh certificate; set on the answering system's own row."
+    )]
+    pub cert: Option<pki::leaf::LeafCertState>,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(aliases = camel, verbatim)]
 pub struct MeshInstancesOutput {
     pub members: Vec<MeshInstance>,
     pub candidates: Vec<MeshCandidate>,
@@ -826,7 +889,31 @@ pub struct MeshInstancesOutput {
     pub inbound_offers: Vec<MeshInboundOffer>,
 }
 
+fn row_health(p: &MeshPeerDto, is_local: bool) -> &'static str {
+    if is_local {
+        "unknown"
+    } else if p.asleep {
+        "asleep"
+    } else if p.status == "active" {
+        "up"
+    } else {
+        "down"
+    }
+}
+
+fn instance_addresses(p: &MeshPeerDto) -> Vec<MeshInstanceAddress> {
+    p.routes
+        .iter()
+        .map(|a| MeshInstanceAddress {
+            kind: a.kind.clone(),
+            kind_label: a.kind_label.clone().unwrap_or_default(),
+            value: a.value.clone(),
+        })
+        .collect()
+}
+
 fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstance {
+    let facts = roster_facts::current();
     let role = if is_local { "local" } else { "system" };
     let peer_id = p.peer_id.clone();
     let id = p.peer_id.clone();
@@ -840,24 +927,8 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
     } else {
         format!("{}:{}", p.addr, p.port)
     };
-    let health = if is_local {
-        "unknown".to_owned()
-    } else if p.asleep {
-        "asleep".to_owned()
-    } else if p.status == "active" {
-        "up".to_owned()
-    } else {
-        "down".to_owned()
-    };
-    let addresses: Vec<MeshInstanceAddress> = p
-        .routes
-        .iter()
-        .map(|a| MeshInstanceAddress {
-            kind: a.kind.clone(),
-            kind_label: a.kind_label.clone().unwrap_or_default(),
-            value: a.value.clone(),
-        })
-        .collect();
+    let health = row_health(p, is_local).to_owned();
+    let addresses = instance_addresses(p);
     let reachable_addrs = reachable_addrs(
         &AddrFallback {
             label: &label,
@@ -883,10 +954,10 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
         pinned_to: p.pinned_to.clone(),
         update_available: p.update_available.unwrap_or(false),
         update_latest: p.update_latest.clone(),
-        update_checked_secs: p.update_checked_secs,
+        update_checked_at: p.update_checked_at,
         health,
         error: None,
-        last_checked: Some(now_secs),
+        last_checked: Some(Timestamp::at_unix_seconds(now_secs)),
         status: if is_local {
             None
         } else {
@@ -903,6 +974,24 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
         alerts: None,
         running: None,
         uptime_secs: None,
+        asleep_since: if p.asleep {
+            facts
+                .asleep_since
+                .get(&p.peer_id)
+                .copied()
+                .map(Timestamp::at_unix_seconds)
+        } else {
+            None
+        },
+        wake_macs: facts.wake_macs.get(&p.peer_id).cloned().unwrap_or_default(),
+        remediation: if is_local { facts.remediation } else { None },
+        last_roll: if is_local {
+            facts.last_roll.clone()
+        } else {
+            None
+        },
+        transport: is_local.then(mesh_listener::status),
+        cert: if is_local { facts.leaf.clone() } else { None },
     }
 }
 
@@ -950,7 +1039,7 @@ fn newest_stale_per_id(stale: Vec<MeshStaleRow>, members: &[MeshInstance]) -> Ve
             continue;
         }
         match kept.iter_mut().find(|k| k.id == row.id) {
-            Some(k) if row.last_seen_at.unwrap_or(0) > k.last_seen_at.unwrap_or(0) => *k = row,
+            Some(k) if row.last_seen_at > k.last_seen_at => *k = row,
             Some(_) => {}
             None => kept.push(row),
         }
@@ -1008,7 +1097,7 @@ fn reachable_addrs(
     vec![origin.to_owned()]
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -1022,27 +1111,25 @@ pub enum MeshCreateAction {
         description = "Dial the inviter directly with an admin-issued join token (needs `addr` + `token`)."
     )]
     Join,
-    #[orca(description = "Push an offer to an mDNS-discovered joiner (needs `addr`).")]
-    Offer,
     #[orca(description = "Complete an out-of-band offer by its printed code (needs `code`).")]
     Accept,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     no_clone,
-    description = "Union of args across the three pairing paths. Required fields are validated per `action` at dispatch (`join`/`offer` need `addr`; `accept` needs `code`)."
+    description = "Union of args across the two pairing paths. Required fields are validated per `action` at dispatch (`join` needs `addr`; `accept` needs `code`)."
 )]
 #[orca(default)]
 pub struct MeshCreateArgs {
     #[arg(long, default_value = "join")]
-    #[orca(description = "`join` (default), `offer`, or `accept`.")]
+    #[orca(description = "`join` (default) or `accept`.")]
     pub action: MeshCreateAction,
     #[arg(long)]
-    #[orca(description = "(join/offer) Address to dial: host or `host:port`.")]
+    #[orca(description = "(join) Address to dial: host or `host:port`.")]
     pub addr: Option<String>,
     #[arg(long)]
-    #[orca(description = "(join/offer) Override the mesh port. Defaults to `APP_PLUGIN_PORT`.")]
+    #[orca(description = "(join) Override the mesh port. Defaults to `APP_PLUGIN_PORT`.")]
     pub port: Option<u16>,
     #[arg(long)]
     #[orca(description = "(accept) 6-char pairing code printed on the inviter's CLI.")]
@@ -1054,24 +1141,21 @@ pub struct MeshCreateArgs {
     pub token: Option<String>,
     #[arg(long)]
     #[orca(
-        description = "(join/offer) Candidate id from `system.list --snapshot`. With `addr`, the two must name the same candidate."
+        description = "(join) Candidate id from `system.list --snapshot`. With `addr`, the two must name the same candidate."
     )]
     pub id: Option<system::system_id::SystemId>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
-    no_clone,
-    description = "Tagged result of `system.join`: `join`/`accept` return the membership accept payload; `offer` returns the minted pairing code."
+    description = "Result of `system.join`: the membership accept payload."
 )]
 #[orca(untagged)]
 pub enum MeshCreateOutput {
     Accept(MeshAcceptOutput),
-    Offer(MeshOfferOutput),
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshAcceptOutput {
     pub mesh_id: String,
     pub inviter_peer_id: String,
@@ -1081,13 +1165,12 @@ pub struct MeshAcceptOutput {
     pub secure: bool,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim)]
 pub struct MeshSyncOutput {
     pub peers: Vec<PeerSyncReport>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(omit_empty, no_clone)]
+#[orca::object(aliases = snake, omit_empty)]
 pub struct MeshPingOutput {
     pub ok: bool,
     pub latency_ms: u32,
@@ -1097,8 +1180,7 @@ pub struct MeshPingOutput {
     pub version: Option<String>,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(omit_empty, verbatim, no_clone)]
+#[orca::object(aliases = camel, omit_empty, verbatim)]
 pub struct MeshDiscoveryRowDto {
     pub pubkey_fp: String,
     #[orca(
@@ -1125,12 +1207,11 @@ pub struct MeshDiscoveryRowDto {
     pub last_seen_at: i64,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim)]
 #[orca(transparent)]
 pub struct MeshDiscoveryListOutput(pub Vec<MeshDiscoveryRowDto>);
 
-#[derive::camel_aliases]
-#[derive::orca_struct(omit_empty, verbatim, no_clone)]
+#[orca::object(aliases = camel, omit_empty, verbatim)]
 pub struct MeshPendingOfferDto {
     pub offer_id: String,
     pub direction: String,
@@ -1145,47 +1226,17 @@ pub struct MeshPendingOfferDto {
     pub created_at: i64,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim)]
 #[orca(transparent)]
 pub struct MeshPendingListOutput(pub Vec<MeshPendingOfferDto>);
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone, no_debug)]
-pub struct MeshOfferOutput {
-    #[orca(
-        description = "Pairing code minted for this offer; show to the operator so they can run `system.join --action accept` on the joiner side."
-    )]
-    pub code: String,
-    pub joiner_hostname: String,
-    pub joiner_addr: String,
-    pub joiner_port: u16,
-    pub joiner_pubkey_fp: String,
-    pub offer_id: String,
-    pub expires_at: i64,
-}
-
-impl std::fmt::Debug for MeshOfferOutput {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MeshOfferOutput")
-            .field("code", &"<redacted>")
-            .field("joiner_hostname", &self.joiner_hostname)
-            .field("joiner_addr", &self.joiner_addr)
-            .field("joiner_port", &self.joiner_port)
-            .field("joiner_pubkey_fp", &self.joiner_pubkey_fp)
-            .field("offer_id", &self.offer_id)
-            .field("expires_at", &self.expires_at)
-            .finish()
-    }
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone, no_debug)]
+#[orca::object(aliases = snake, no_debug)]
 pub struct MeshJoinTokenOutput {
     #[orca(
         description = "Single-use token a joiner passes to `system.join --action join --token`."
     )]
     pub token: String,
-    pub expires_at: i64,
+    pub expires_at: Timestamp,
 }
 
 impl std::fmt::Debug for MeshJoinTokenOutput {
@@ -1197,80 +1248,27 @@ impl std::fmt::Debug for MeshJoinTokenOutput {
     }
 }
 
-#[derive::orca_struct(
-    args,
-    copy,
-    eq,
-    default,
-    rename_all = "snake_case",
-    description = "Target selector for `system.mesh.delete`."
-)]
-pub enum MeshDeleteAction {
-    #[default]
-    #[orca(description = "Evict a paired peer (needs `id`).")]
-    Kick,
-    #[orca(description = "Voluntary self exit. LOCAL-ONLY.")]
-    Leave,
-    #[orca(description = "Hard-delete a stale/orphan peer mesh-wide (needs `id`).")]
-    Forget,
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct MeshDeleteArgs {
-    #[arg(long, default_value = "kick")]
-    #[orca(description = "`kick` (default), `leave`, or `forget`.")]
-    pub action: MeshDeleteAction,
-    #[arg(long)]
-    #[orca(alias = "peerId", alias = "peer_id")]
-    #[orca(
-        description = "(kick/forget) System to remove. Accepts an id of any UUID version so rows from before UUIDv7 can still be removed."
-    )]
-    pub id: Option<utils::id::Id<system::system_id::LegacySystem>>,
-    #[arg(long)]
-    #[orca(
-        description = "(forget) A stored id spelled exactly as its row holds it — uppercase, braced, or URN — for a row whose id is not canonical. Use instead of `id`."
-    )]
-    pub stored_id: Option<utils::id::Id<system::system_id::StoredSystem>>,
-}
-
-#[derive::orca_struct(
-    verbatim,
-    no_clone,
-    description = "Tagged result of `system.mesh.delete`."
-)]
-#[orca(untagged)]
-pub enum MeshDeleteOutput {
-    Kick(MeshLeaveOutput),
-    Leave(MeshLeaveSelfOutput),
-    Forget(MeshForgetOutput),
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshLeaveOutput {
     pub peer_id: String,
     pub notify_result: String,
     pub rows_removed: u32,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshLeaveSelfResult {
     pub peer_id: String,
     pub notify_result: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshLeaveSelfOutput {
     #[orca(description = "Number of peer rows removed from `mesh_peers` (one per paired peer).")]
     pub rows_removed: u32,
     pub peers: Vec<MeshLeaveSelfResult>,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(aliases = camel, verbatim)]
 pub struct MeshRecoverOutput {
     pub peer_id: String,
     #[orca(
@@ -1279,16 +1277,14 @@ pub struct MeshRecoverOutput {
     pub cleared: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshUnpinOutput {
     pub id: String,
     #[orca(description = "`false` when the peer was not pinned or is not on this host's roster.")]
     pub cleared: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshForgetNotice {
     #[orca(description = "A live member we asked to forget the target.")]
     pub peer_id: String,
@@ -1296,8 +1292,7 @@ pub struct MeshForgetNotice {
     pub result: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshForgetOutput {
     pub peer_id: String,
     #[orca(description = "Rows deleted on THIS host across mesh_peers/mesh_discovery/offers.")]
@@ -1306,7 +1301,7 @@ pub struct MeshForgetOutput {
     pub notified: Vec<MeshForgetNotice>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object]
 pub struct MeshCancelOfferOutput {
     pub addr: String,
     #[orca(description = "Rows removed from `mesh_pending_offers`.")]
@@ -1315,7 +1310,7 @@ pub struct MeshCancelOfferOutput {
 
 pub use pki::{CertInfo, MeshCertStatus as MeshCertStatusOutput};
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -1349,7 +1344,7 @@ pub enum MeshUpdateAction {
     RequireBound,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -1369,9 +1364,8 @@ pub enum MeshTierAction {
     Demote,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
-    no_clone,
     description = "Args for `system.mesh.tier.update`; required fields are validated per `action` at dispatch."
 )]
 #[orca(default)]
@@ -1385,7 +1379,7 @@ pub struct MeshTierArgs {
     pub id: Option<system::system_id::SystemId>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     verbatim,
     description = "Tagged result of `system.mesh.tier.update`, one variant per action."
@@ -1395,9 +1389,8 @@ pub enum MeshTierOutput {
     Settings(MeshSettingsOutput),
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
-    no_clone,
     description = "Union of args across the mesh-update operations; required fields are validated per `action` at dispatch."
 )]
 #[orca(default)]
@@ -1434,29 +1427,28 @@ pub struct MeshUpdateArgs {
 
 pub use contract::mesh_relay::{CaProven, RelayingPeer, custody_cleared};
 
-#[derive::orca_struct(
+#[orca::object(
     description = "Single-use promotion grant signed by the mesh CA over `<target>:<issued_at>:<expires_at>:<nonce>`."
 )]
 pub struct PromotionGrant {
     pub signature: String,
-    pub issued_at: i64,
-    pub expires_at: i64,
+    pub issued_at: Timestamp,
+    pub expires_at: Timestamp,
     pub nonce: String,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     copy,
     verbatim,
-    description = "Result of `system.mesh.update action=settings`."
+    description = "Result of `system.mesh.update action=settings`.",
 )]
 pub struct MeshSettingsOutput {
     pub secure: bool,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
-    no_clone,
     description = "Tagged result of `system.mesh.update`, one variant per action."
 )]
 #[orca(untagged)]
@@ -1471,14 +1463,13 @@ pub enum MeshUpdateOutput {
     RequireBound(MeshRequireBoundOutput),
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(copy, verbatim)]
+#[orca::object(aliases = camel, copy, verbatim)]
 pub struct MeshRequireBoundOutput {
     pub require_bound: bool,
 }
 
 mod dto_conversions {
-    use super::{MeshPeerDto, Route, Routes, labeled};
+    use super::{MeshPeerDto, Route, Routes, Timestamp, labeled};
 
     impl From<db::mesh::PeerSummary> for MeshPeerDto {
         fn from(p: db::mesh::PeerSummary) -> Self {
@@ -1496,7 +1487,7 @@ mod dto_conversions {
                 hostname: p.hostname,
                 addr: p.addr,
                 port: p.port,
-                last_seen_at: p.last_seen_at,
+                last_seen_at: Timestamp::at_unix_seconds(p.last_seen_at),
                 trust_wire: None,
                 status: p.status,
                 routes,
@@ -1512,7 +1503,7 @@ mod dto_conversions {
                 pinned_to: None,
                 update_latest: None,
                 update_available: None,
-                update_checked_secs: None,
+                update_checked_at: None,
                 asleep: false,
                 system: None,
                 pubkey_fp: p.pubkey_fp,
@@ -1639,10 +1630,10 @@ impl CallOrigin {
 
     pub(crate) fn signed_caller(&self, tool: &str) -> Result<Option<contract::CallerIdentity>> {
         if self.relayed && self.caller.is_some() {
-            return Err(contract::OrcaError::forbidden(contract::refusal::deny(
+            return Err(contract::refusal::denied(
                 tool,
                 "a relayed caller cannot be signed onward",
-            ))
+            )
             .into());
         }
         Ok(self.caller.clone())
@@ -1763,56 +1754,19 @@ async fn assemble_members() -> Result<Vec<MeshMember>> {
     Ok(members)
 }
 
-#[orca_tool(
-    id = "f3e38b54-7b42-7502-b8d1-e7e429428627",
-    domain = "system",
-    verb = "list",
-    description = "Unified systems roster: joined members + in-flight handshakes + mDNS-discovered candidates, each row tagged by `state`. A \"peer\" is just another system, so this is `system.list` — the canonical roster of systems (local + remote), replacing the old `system.list`."
-)]
-async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> Result<MeshListResult> {
-    let sees_update_state = may_see_update_state(ctx);
-    if args.instances {
-        return Ok(MeshListResult::Instances(Box::new(
-            systems_roster(ctx).await?,
-        )));
-    }
-    if args.snapshot {
-        let mut out = collect_mesh_snapshot(ctx).await?;
-        if !sees_update_state {
-            for member in &mut out.members {
-                if let MeshMember::Joined(peer) = member {
-                    peer.hide_update_state();
-                }
-            }
-        }
-        return Ok(MeshListResult::Snapshot(Box::new(out)));
-    }
-    let roster = exec::list_lite().await?;
-    let mut members: Vec<MeshMember> = with_trust_wire(roster.rows, roster.legacy)
-        .into_iter()
-        .map(|p| MeshMember::Joined(Box::new(p)))
-        .collect();
-    members.sort_by_key(member_sort_key);
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(members, &params);
-    Ok(MeshListResult::List(MeshListOutput {
-        members: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-        mesh: discovery::own_mesh(),
-        snapshot_at: Some(roster.at_unix),
-    }))
+pub async fn systems_roster(ctx: &contract::ToolCtx) -> Result<MeshInstancesOutput> {
+    visible_systems(ctx, false).await
 }
 
-pub async fn systems_roster(ctx: &contract::ToolCtx) -> Result<MeshInstancesOutput> {
+pub async fn visible_systems(
+    ctx: &contract::ToolCtx,
+    with_claims: bool,
+) -> Result<MeshInstancesOutput> {
     let sees_update_state = may_see_update_state(ctx);
     let reads_alerts = may_read_alerts(ctx);
     let mut out = collect_mesh_instances().await?;
     for member in &mut out.members {
-        if let Some(facts) = member.system.as_mut() {
+        if !with_claims && let Some(facts) = member.system.as_mut() {
             facts.claims = None;
         }
         if !sees_update_state {
@@ -1826,23 +1780,15 @@ pub async fn systems_roster(ctx: &contract::ToolCtx) -> Result<MeshInstancesOutp
 }
 
 fn may_see_update_state(ctx: &contract::ToolCtx) -> bool {
-    let required = dispatch::required_role("system.update").unwrap_or("super-admin");
+    let required = dispatch::required_role("systems.update.create").unwrap_or("super-admin");
     ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies(required))
-}
-
-impl MeshPeerDto {
-    fn hide_update_state(&mut self) {
-        self.update_latest = None;
-        self.update_available = None;
-        self.update_checked_secs = None;
-    }
 }
 
 impl MeshInstance {
     fn hide_update_state(&mut self) {
         self.update_latest = None;
         self.update_available = false;
-        self.update_checked_secs = None;
+        self.update_checked_at = None;
     }
 
     const fn hide_alerts(&mut self) {
@@ -1851,18 +1797,18 @@ impl MeshInstance {
 }
 
 fn may_read_alerts(ctx: &contract::ToolCtx) -> bool {
-    let required = dispatch::required_role("notify.list").unwrap_or("super-admin");
+    let required = dispatch::required_role("alerts.list").unwrap_or("super-admin");
     ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies(required))
 }
 
-fn with_trust_wire(mut peers: Vec<MeshPeerDto>, legacy: bool) -> Vec<MeshPeerDto> {
+pub(crate) fn with_trust_wire(mut peers: Vec<MeshPeerDto>, legacy: bool) -> Vec<MeshPeerDto> {
     for p in &mut peers {
         p.trust_wire = legacy.then(MemberTrustWire::default);
     }
     peers
 }
 
-fn member_sort_key(m: &MeshMember) -> (u8, String) {
+pub(crate) fn member_sort_key(m: &MeshMember) -> (u8, String) {
     match m {
         MeshMember::Joined(p) => (0, p.peer_id.clone()),
         MeshMember::Handshaking(o) => (1, o.offer_id.clone()),
@@ -1925,7 +1871,7 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
             hostname: system::host_identity::hostname().to_owned(),
             addr: String::new(),
             port: 12000,
-            last_seen_at: 0,
+            last_seen_at: Timestamp::at_unix_seconds(0),
             trust_wire: None,
             status: "active".into(),
             routes: Routes::new(),
@@ -1941,7 +1887,7 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
             pinned_to: None,
             update_latest: None,
             update_available: None,
-            update_checked_secs: None,
+            update_checked_at: None,
             asleep: false,
             system: None,
             pubkey_fp: None,
@@ -1955,7 +1901,7 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
             && p.status == "active"
         {
             let mut inst = build_instance(p, false, now_secs);
-            if inst.state == SystemState::Stale && p.last_seen_at > 0 {
+            if inst.state == SystemState::Stale && p.last_seen_at.unix_seconds() > 0 {
                 inst.last_seen_at = Some(p.last_seen_at);
             }
             apply_report(&mut inst, peer_info::cached_health(&p.peer_id).as_ref());
@@ -1977,14 +1923,10 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
     })
 }
 
-#[orca_tool(
-    id = "2b52cb61-bc17-7782-afe4-c7f5f2d9dd3f",
-    domain = "system",
-    verb = "join",
-    role = "admin",
-    description = "Establish mesh membership. `action` selects the pairing path:\n  - `join`   — dial the inviter DIRECTLY over the bootstrap channel (no mDNS\n    required) and accept in one call (needs `addr` + `token`, optional `port`).\n  - `offer`  — push a membership offer to a joiner discovered via mDNS\n    (needs `addr`, optional `port`); returns a pairing code to show the\n    operator.\n  - `accept` — complete an out-of-band offer by its 6-char code (needs\n    `code`)."
-)]
-async fn mesh_create(args: MeshCreateArgs, _ctx: &contract::ToolCtx) -> Result<MeshCreateOutput> {
+pub(crate) async fn mesh_create(
+    args: MeshCreateArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<MeshCreateOutput> {
     match args.action {
         MeshCreateAction::Join => {
             let t = candidate_target("join", args.addr, args.id, args.port)?;
@@ -1993,12 +1935,6 @@ async fn mesh_create(args: MeshCreateArgs, _ctx: &contract::ToolCtx) -> Result<M
                 .ok_or_else(|| anyhow::anyhow!("system.join action=join requires `token`"))?;
             Ok(MeshCreateOutput::Accept(
                 exec::join(&t.addr, t.port, t.pubkey_fp.as_deref(), &token).await?,
-            ))
-        }
-        MeshCreateAction::Offer => {
-            let t = candidate_target("offer", args.addr, args.id, args.port)?;
-            Ok(MeshCreateOutput::Offer(
-                exec::offer(&t.addr, t.port, t.pubkey_fp.as_deref()).await?,
             ))
         }
         MeshCreateAction::Accept => {
@@ -2050,14 +1986,10 @@ fn cancel_offer_target(
     Ok((found, Some(fp)))
 }
 
-#[orca_tool(
-    id = "dabc26ef-efd0-79c2-bd04-fb2a6cec3b35",
-    domain = "system.mesh",
-    verb = "update",
-    role = "admin",
-    description = "Mutate mesh membership state on this host (or a `--peer` target). `action`\nselects the operation:\n  - `settings`     — read this member's tier, or accept a promotion grant\n    (`secure=true` + `grant`). Default.\n  - `sync`         — force a one-shot replication tick (optional `peer`\n    source filter).\n  - `recover`      — clear a stale `departed_at` flag on THIS host (needs\n    `peer_id`). LOCAL-ONLY: rejected for remote callers by the mesh listener.\n  - `cancel_offer` — clear stuck outbound pairing offer(s) for `addr` or `id`.\n  - `unpin`        — drop this host's identity pin for `peer_id`, so it\n    is accepted again with a cert that carries no identity name.\n  - `join_token`   — issue a single-use, short-lived join token.\n\nTrust, promotion and demotion live on `system.mesh.tier.update`."
-)]
-async fn mesh_update(args: MeshUpdateArgs, ctx: &contract::ToolCtx) -> Result<MeshUpdateOutput> {
+pub(crate) async fn mesh_update(
+    args: MeshUpdateArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<MeshUpdateOutput> {
     match args.action {
         MeshUpdateAction::Settings => {
             let secure = settings_secure(args.secure, args.grant.as_ref(), ctx)?;
@@ -2107,16 +2039,10 @@ async fn mesh_update(args: MeshUpdateArgs, ctx: &contract::ToolCtx) -> Result<Me
     }
 }
 
-#[orca_tool(
-    id = "9a6e07f8-cfee-76c6-970d-8b7bc58acb0b",
-    domain = "system.mesh.tier",
-    verb = "update",
-    role = "super-admin",
-    sensitive = true,
-    local_only = true,
-    description = "Change the member tier on this host.\n`action` selects the operation:\n  - `promote` — promote member `id` to secure with a mesh-CA-signed grant;\n    run on a secure member that holds the mesh CA key. Default.\n  - `demote`  — demote this member to insecure; with `id`, revoke member\n    `id` in the secure registry so it is excluded from CA rotations."
-)]
-async fn mesh_tier_update(args: MeshTierArgs, ctx: &contract::ToolCtx) -> Result<MeshTierOutput> {
+pub(crate) async fn mesh_tier_update(
+    args: MeshTierArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<MeshTierOutput> {
     match args.action {
         MeshTierAction::Promote => {
             let target = args.id.ok_or_else(|| {
@@ -2140,44 +2066,12 @@ async fn mesh_tier_update(args: MeshTierArgs, ctx: &contract::ToolCtx) -> Result
     }
 }
 
-#[orca_tool(
-    id = "eb12e1fe-40f5-70a0-9af8-f6041bcaae3f",
-    domain = "system.mesh",
-    verb = "delete",
-    role = "admin",
-    description = "Remove mesh membership. `action` selects the target:\n  - `kick`   — evict a paired peer: best-effort notify, then drop its\n    `mesh_peers` rows (needs `id`). Default.\n  - `leave`  — voluntary self exit: notify every paired peer, then drop all\n    `mesh_peers` rows on this host. LOCAL-ONLY: rejected for\n    remote callers by the mesh listener.\n  - `forget` — hard-delete a stale/orphan `peer_id` here AND fan a one-way\n    forget notice to every live member (needs `id`)."
-)]
-async fn mesh_delete(args: MeshDeleteArgs, _ctx: &contract::ToolCtx) -> Result<MeshDeleteOutput> {
-    match args.action {
-        MeshDeleteAction::Kick => {
-            let peer_id = args
-                .id
-                .ok_or_else(|| anyhow::anyhow!("system.mesh.delete action=kick requires `id`"))?;
-            Ok(MeshDeleteOutput::Kick(exec::leave_peer(&peer_id).await?))
-        }
-        MeshDeleteAction::Leave => Ok(MeshDeleteOutput::Leave(exec::leave_self().await?)),
-        MeshDeleteAction::Forget => {
-            let peer_id = match (args.id, args.stored_id) {
-                (Some(id), None) => id.to_string(),
-                (None, Some(stored)) => stored.to_string(),
-                (Some(_), Some(_)) => anyhow::bail!(
-                    "system.mesh.delete action=forget takes `id` or `storedId`, not both"
-                ),
-                (None, None) => {
-                    anyhow::bail!("system.mesh.delete action=forget requires `id`")
-                }
-            };
-            Ok(MeshDeleteOutput::Forget(exec::forget(&peer_id).await?))
-        }
-    }
-}
-
+#[orca::object(args, copy, verbatim)]
 #[cfg(test)]
-#[derive::orca_struct(args, copy, verbatim)]
 pub struct GateProbeArgs {}
 
 #[cfg(test)]
-#[derive_tool::orca_tool(
+#[orca::tool(
     id = "ab4c2c4e-304e-7a52-a402-b823bf133db3",
     domain = "test.gate",
     verb = "probe",
@@ -2190,12 +2084,12 @@ async fn gate_probe(_args: GateProbeArgs, _ctx: &contract::ToolCtx) -> Result<()
     Ok(())
 }
 
+#[orca::object(args, copy, verbatim)]
 #[cfg(test)]
-#[derive::orca_struct(args, copy, verbatim)]
 pub struct UpdateRoleProbeArgs {}
 
 #[cfg(test)]
-#[derive_tool::orca_tool(
+#[orca::tool(
     id = "1a7874cf-8e97-741f-bb79-e9abe23bf2ae",
     domain = "system",
     verb = "update",
@@ -2230,10 +2124,10 @@ mod tests {
         use contract::OrcaToolDef;
         use contract::config::{Config, Model};
         use dispatch::ErasedTool;
-        assert_eq!(<MeshCreate as OrcaToolDef>::REQUIRED_ROLE, "admin");
+        type Join = orca::tool_registry::resource::CreateTool<MeshInstance>;
+        assert_eq!(<Join as OrcaToolDef>::REQUIRED_ROLE, "admin");
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = contract::ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: Model::LMStudio {
@@ -2247,7 +2141,7 @@ mod tests {
             env: contract::config::OrcaEnv::default(),
             dev_mode: contract::config::DevMode::Off,
         }));
-        let tool = dispatch::ToolWrapper::<MeshCreate>(std::marker::PhantomData);
+        let tool = dispatch::ToolWrapper::<Join>(std::marker::PhantomData);
         for (role, can_mutate) in [("user", false), ("user", true), ("read", true)] {
             ctx.set_caller(Some(contract::CallerIdentity {
                 user_id: "u-test".into(),
@@ -2257,7 +2151,7 @@ mod tests {
             }));
             let err = tool
                 .run_json(
-                    serde_json::json!({ "action": "join", "addr": "127.0.0.1:1", "token": "t" }),
+                    serde_json::json!({ "addr": "127.0.0.1:1", "token": "t" }),
                     &ctx,
                 )
                 .await
@@ -2305,7 +2199,7 @@ mod tests {
         assert_eq!(route.kind, "lan_v4");
         assert_eq!(route.value, "10.0.0.5");
         assert_eq!(route.source.as_deref(), Some("mdns"));
-        assert_eq!(route.last_seen_at, Some(42));
+        assert_eq!(route.last_seen_at, Some(Timestamp::at_unix_seconds(42)));
         assert_eq!(route.kind_label.as_deref(), Some("LAN IPv4"));
         assert!(route.base_url().is_none());
     }
@@ -2492,6 +2386,7 @@ mod tests {
     }
 }
 
+pub mod admission;
 mod bootstrap;
 pub mod caller_token;
 pub mod cert_rotation;
@@ -2499,25 +2394,34 @@ pub(crate) mod clock_skew;
 pub mod dialer;
 pub mod discovery;
 pub mod dispatcher;
+pub mod federation;
+pub mod federation_transport;
 #[cfg(test)]
 mod fresh_home;
+pub mod join_listener;
+mod legacy_wire;
 pub(crate) mod listener;
 pub mod mdns;
+pub mod mesh_firewall;
 pub mod mesh_listener;
 pub mod peer_info;
 pub mod power_state;
+pub(crate) mod re_enroll;
 pub mod refusal;
+pub mod roster_facts;
 pub mod roster_sync;
 pub mod route_health;
 pub mod scheduler;
 pub mod subscribe;
 pub mod subscribe_demand;
 pub mod subscribe_wire;
+pub mod systems;
 pub mod transport;
 pub(crate) mod trust_registry;
+mod typed_frame;
 pub mod wire_compat;
 
-pub use bootstrap::handle_mesh_bootstrap_connection;
+pub(crate) use bootstrap::handle_mesh_bootstrap_connection;
 pub use listener::handle_mesh_connection;
 
 use ::db::ports::mesh_port;
@@ -2532,8 +2436,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
-use wire::framing::{read_frame, write_frame};
 use wire::jsonrpc::{Message, Request, RpcResponse};
+use wire::mesh_frame::{Codec, read_message, write_message};
 
 pub const MESH_PING_METHOD: &str = "mesh/ping";
 pub const MESH_DEV_SYNC_METHOD: &str = "mesh/dev-sync";
@@ -2550,7 +2454,7 @@ mod replicate_wire {
         reason = "the replication bundle maps each entity to free-form JSON rows, typed inside each entity's merge"
     )]
 
-    #[derive::orca_struct(no_schema, verbatim)]
+    #[orca::object(no_schema, verbatim)]
     pub struct ReplicateBundle {
         pub peer_id: String,
         pub issued_at: i64,
@@ -2560,41 +2464,36 @@ mod replicate_wire {
 
 pub use replicate_wire::ReplicateBundle;
 
-#[derive::camel_aliases]
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
+#[orca::object(aliases = camel, omit_empty, no_schema, verbatim)]
 pub struct MeshPingResult {
     pub peer_id: String,
     pub version: String,
     pub hostname: String,
-    #[serde(default)]
+    #[orca(default)]
     pub camel_wire: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub bound_envelopes: bool,
-    #[serde(default)]
     pub addressing: Option<HostAddressingSnapshot>,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(aliases = camel, no_schema, verbatim)]
 pub struct HostAddressingSnapshot {
     pub display_name: String,
     pub channels: Vec<AddressChannel>,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct AddressChannel {
     pub kind: String,
-    #[serde(default)]
+    #[orca(default)]
     pub kind_label: String,
     pub value: String,
 }
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
+#[orca::object(omit_empty, no_schema, verbatim)]
 pub struct MeshDevSyncResult {
     pub status: String,
-    #[serde(default)]
     pub detail: Option<String>,
-    #[serde(default)]
     pub commits_pulled: Option<u32>,
 }
 
@@ -2773,6 +2672,13 @@ pub(crate) fn purge_ca_keys_if_insecure(
 pub async fn ping(host: &str) -> Result<MeshPingResult> {
     let pong: MeshPingResult =
         call_typed(host, MESH_PING_METHOD, None::<()>, Duration::from_secs(5)).await?;
+    let (peer_id, version) = (pong.peer_id.clone(), pong.version.clone());
+    if let Err(e) = ::db::pool::Db::process()
+        .read_async(move |c| ::db::replicate::note_peer_version(c, &peer_id, &version))
+        .await
+    {
+        tracing::warn!("record peer version: {e:#}");
+    }
     if pong.bound_envelopes
         && let Ok(peer) = DIAL_PEER.try_with(Clone::clone)
         && let Err(e) = ::db::pool::Db::process()
@@ -2784,27 +2690,20 @@ pub async fn ping(host: &str) -> Result<MeshPingResult> {
     Ok(pong)
 }
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
+#[orca::object(omit_empty, no_schema, verbatim)]
 pub struct MeshDevEnableResult {
     pub status: String,
-    #[serde(default)]
     pub detail: Option<String>,
-    #[serde(default)]
     pub repo_path: Option<String>,
-    #[serde(default)]
     pub cloned: Option<bool>,
-    #[serde(default)]
     pub daemon_parked: Option<bool>,
 }
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
+#[orca::object(omit_empty, no_schema, verbatim)]
 pub struct MeshDevDisableResult {
     pub status: String,
-    #[serde(default)]
     pub detail: Option<String>,
-    #[serde(default)]
     pub dev_process_stopped: Option<bool>,
-    #[serde(default)]
     pub daemon_reclaimed: Option<bool>,
 }
 
@@ -2834,22 +2733,18 @@ mod exec_wire {
         reason = "mesh/exec params and results carry free-form tool args and outputs"
     )]
 
-    #[derive::orca_struct(omit_empty, no_schema, verbatim)]
+    #[orca::object(omit_empty, no_schema, verbatim)]
     pub struct MeshExecParams {
         pub tool: String,
-        #[serde(default)]
+        #[orca(default)]
         pub args: serde_json::Value,
-        #[serde(default)]
         pub caller_role: Option<String>,
-        #[serde(default)]
         pub caller_token: Option<pki::SignedEnvelope>,
-        #[serde(default)]
         pub ca_proof: Option<String>,
-        #[serde(default)]
         pub correlation_id: Option<String>,
     }
 
-    #[derive::orca_struct(no_schema, verbatim)]
+    #[orca::object(no_schema, verbatim)]
     pub struct MeshExecResult {
         pub tool: String,
         pub result: serde_json::Value,
@@ -3011,12 +2906,12 @@ pub async fn push_replicate_bundle(host: &str, envelope: &pki::SignedEnvelope) -
     Ok(result.merged)
 }
 
-#[derive::orca_struct(no_schema, copy, verbatim)]
+#[orca::object(no_schema, copy, verbatim)]
 pub struct ReplicatePushResult {
     pub merged: usize,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct ReplicateRootsResult {
     pub roots: std::collections::BTreeMap<String, String>,
 }
@@ -3065,7 +2960,10 @@ pub(crate) async fn connect_mesh_tls(
     let pki = pki_dir();
     let bundle =
         pki::load_mesh_client(&pki).context("load mesh client bundle (run `orca mesh init`)")?;
-    let connector = TlsConnector::from(Arc::new(pki::mesh_tls::mesh_client_config(&bundle)?));
+    let connector = TlsConnector::from(Arc::new(pki::mesh_tls::mesh_client_config(
+        &bundle,
+        &wire::mesh_frame::ALPN_PROTOCOLS,
+    )?));
     let addr = format!("{host}:{}", mesh_port());
 
     let dial = |name: &'static str| {
@@ -3189,6 +3087,7 @@ fn peer_error(addr: &str, err: &wire::jsonrpc::ErrorObject) -> anyhow::Error {
         | contract::ErrorKind::Conflict
         | contract::ErrorKind::Unprocessable
         | contract::ErrorKind::Timeout
+        | contract::ErrorKind::RateLimited
         | contract::ErrorKind::Unavailable
         | contract::ErrorKind::Internal) => k,
     };
@@ -3221,6 +3120,28 @@ fn is_relayable_code(code: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
 }
 
+pub(crate) async fn exchange(
+    tls: &mut tokio_rustls::client::TlsStream<TcpStream>,
+    request: Request,
+    timeout: Duration,
+) -> Result<RpcResponse> {
+    let codec = Codec::negotiated(tls.get_ref().1.alpn_protocol());
+    let method = request.method.clone();
+    write_message(tls, codec, &Message::Request(request))
+        .await
+        .context("write request frame")?;
+    let reply = tokio::time::timeout(timeout, read_message(tls, codec))
+        .await
+        .with_context(|| format!("{method} read timed out"))?
+        .context("read response")?;
+    match reply {
+        Message::Response(r) => Ok(r),
+        Message::Request(_) | Message::Notification(_) => {
+            anyhow::bail!("unexpected message type in response to {method}")
+        }
+    }
+}
+
 async fn call_typed<P, R>(
     host: &str,
     method: &str,
@@ -3237,24 +3158,7 @@ where
         Some(p) => Some(serde_json::to_value(p).context("serialize request params")?),
         None => None,
     };
-    let req = Request::new(1, method, params_value);
-    let envelope = serde_json::to_vec(&req).context("serialize request")?;
-    write_frame(&mut tls, &envelope)
-        .await
-        .context("write request frame")?;
-
-    let raw = tokio::time::timeout(timeout, read_frame(&mut tls))
-        .await
-        .with_context(|| format!("{method} read timed out"))?
-        .context("read response")?;
-    let msg: Message =
-        serde_json::from_slice(&raw).context("parse response as JSON-RPC Message")?;
-    let resp: RpcResponse = match msg {
-        Message::Response(r) => r,
-        Message::Request(_) | Message::Notification(_) => {
-            anyhow::bail!("unexpected message type in response to {method}")
-        }
-    };
+    let resp = exchange(&mut tls, Request::new(1, method, params_value), timeout).await?;
     if let Some(err) = resp.error {
         return Err(peer_error(host, &err));
     }
@@ -3512,7 +3416,7 @@ mod mesh_tests {
                     hostname: "h".into(),
                     addr: String::new(),
                     port: 7777,
-                    last_seen_at: 1,
+                    last_seen_at: Timestamp::at_unix_seconds(1),
                     trust_wire: None,
                     status: "active".into(),
                     routes: Routes::new(),
@@ -3528,7 +3432,7 @@ mod mesh_tests {
                     pinned_to: Some("v".into()),
                     update_latest: Some("v".into()),
                     update_available: Some(false),
-                    update_checked_secs: Some(1),
+                    update_checked_at: Some(Timestamp::at_unix_seconds(1)),
                     asleep: false,
                     system: Some(system::system_info_types::TopologyFacts {
                         system_type: Some("vm".into()),
@@ -3669,7 +3573,7 @@ mod mesh_snapshot_tests {
             hostname: hostname.into(),
             addr: "10.0.0.1".into(),
             port: 7777,
-            last_seen_at: 0,
+            last_seen_at: Timestamp::at_unix_seconds(0),
             trust_wire: None,
             status: status.into(),
             routes: Routes::new(),
@@ -3685,7 +3589,7 @@ mod mesh_snapshot_tests {
             pinned_to: None,
             update_latest: None,
             update_available: None,
-            update_checked_secs: None,
+            update_checked_at: None,
             asleep: false,
             system: None,
             pubkey_fp: None,
@@ -4103,22 +4007,24 @@ mod mesh_snapshot_tests {
         };
         assert!(!may_see_update_state(&as_role("read-only")));
         assert!(!may_see_update_state(&as_role("user")));
-        assert!(may_see_update_state(&as_role("admin")));
+        assert!(!may_see_update_state(&as_role("admin")));
+        assert!(may_see_update_state(&as_role("super-admin")));
         let mut owner = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         owner.set_owner_cli(true);
         assert!(may_see_update_state(&owner));
         let mut peer = make_peer("p1", "h", "active", false);
         peer.update_latest = Some("v2".into());
         peer.update_available = Some(true);
-        peer.update_checked_secs = Some(5);
-        peer.hide_update_state();
+        peer.update_checked_at = Some(Timestamp::at_unix_seconds(5));
+        let mut member = build_instance(&peer, false, 0);
+        member.hide_update_state();
         assert_eq!(
             (
-                peer.update_latest,
-                peer.update_available,
-                peer.update_checked_secs
+                member.update_latest,
+                member.update_available,
+                member.update_checked_at
             ),
-            (None, None, None)
+            (None, false, None)
         );
     }
 
@@ -4134,7 +4040,7 @@ mod mesh_snapshot_tests {
                 },
             )
         };
-        let required = dispatch::required_role("notify.list").unwrap_or("super-admin");
+        let required = dispatch::required_role("alerts.list").unwrap_or("super-admin");
         for role in ["read-only", "user", "admin", "super-admin"] {
             let admitted = contract::CallerIdentity {
                 user_id: format!("u-{role}"),
@@ -4327,6 +4233,34 @@ mod mesh_snapshot_tests {
 mod added_coverage {
     use super::*;
 
+    #[test]
+    fn action_enums_serialize_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&MeshCreateAction::Join).unwrap(),
+            "\"join\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MeshCreateAction::Accept).unwrap(),
+            "\"accept\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MeshUpdateAction::Settings).unwrap(),
+            "\"settings\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MeshUpdateAction::CancelOffer).unwrap(),
+            "\"cancel_offer\""
+        );
+    }
+
+    #[test]
+    fn action_enums_default_and_roundtrip() {
+        assert_eq!(MeshCreateAction::default(), MeshCreateAction::Join);
+        assert_eq!(MeshUpdateAction::default(), MeshUpdateAction::Settings);
+        let a: MeshUpdateAction = serde_json::from_str("\"cancel_offer\"").unwrap();
+        assert_eq!(a, MeshUpdateAction::CancelOffer);
+    }
+
     fn peer(peer_id: &str, hostname: &str, status: &str, local: bool) -> MeshPeerDto {
         mesh_snapshot_tests::make_peer(peer_id, hostname, status, local)
     }
@@ -4339,7 +4273,7 @@ mod added_coverage {
             addr: "192.0.2.1".into(),
             port: 7777,
             reason: "departed".into(),
-            last_seen_at,
+            last_seen_at: last_seen_at.map(Timestamp::at_unix_seconds),
         }
     }
 
@@ -4405,7 +4339,7 @@ mod added_coverage {
         let kept = newest_stale_per_id(rows, &[member]);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].id, "019e7105-0000-7000-8000-0000000000b2");
-        assert_eq!(kept[0].last_seen_at, Some(8));
+        assert_eq!(kept[0].last_seen_at, Some(Timestamp::at_unix_seconds(8)));
     }
 
     #[test]
@@ -4556,33 +4490,10 @@ mod added_coverage {
     }
 
     #[test]
-    fn instance_last_checked_shares_the_last_seen_unit() {
-        let now = utils::time::now().unix_seconds();
-        let mut p = peer("p", "h", "active", false);
-        p.last_seen_at = now;
-        let inst = build_instance(&p, false, now);
-        let checked = inst.last_checked.unwrap();
-        assert!(
-            (checked - p.last_seen_at).abs() < 60,
-            "{checked} vs {}",
-            p.last_seen_at
-        );
-        let mut q = peer("q", "h2", "departed", false);
-        q.last_seen_at = now;
-        let SnapshotParts { stale, .. } =
-            classify_snapshot(vec![MeshMember::Joined(Box::new(q))], now);
-        assert!(!stale.is_empty());
-        for s in &stale {
-            let t = s.last_seen_at.expect("stale row carries last_seen_at");
-            assert!((t - now).abs() < 60, "{t} vs {now}");
-        }
-    }
-
-    #[test]
     fn build_instance_down_health_for_inactive_remote() {
         let inst = build_instance(&peer("p", "h", "departed", false), false, 5);
         assert_eq!(inst.health, "down");
-        assert_eq!(inst.last_checked, Some(5));
+        assert_eq!(inst.last_checked, Some(Timestamp::at_unix_seconds(5)));
         assert!(!inst.update_available);
     }
 
@@ -4593,13 +4504,16 @@ mod added_coverage {
         p.update_latest = Some("0.9.0".into());
         p.version = Some("0.8.0".into());
         p.channel = Some("beta".into());
-        p.update_checked_secs = Some(120);
+        p.update_checked_at = Some(Timestamp::at_unix_seconds(120));
         let inst = build_instance(&p, false, 0);
         assert!(inst.update_available);
         assert_eq!(inst.update_latest.as_deref(), Some("0.9.0"));
         assert_eq!(inst.version.as_deref(), Some("0.8.0"));
         assert_eq!(inst.channel.as_deref(), Some("beta"));
-        assert_eq!(inst.update_checked_secs, Some(120));
+        assert_eq!(
+            inst.update_checked_at,
+            Some(Timestamp::at_unix_seconds(120))
+        );
         assert!(inst.available_versions.is_empty());
     }
 
@@ -4710,62 +4624,6 @@ mod added_coverage {
     }
 
     #[test]
-    fn action_enums_serialize_snake_case() {
-        assert_eq!(
-            serde_json::to_string(&MeshCreateAction::Join).unwrap(),
-            "\"join\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshCreateAction::Offer).unwrap(),
-            "\"offer\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshCreateAction::Accept).unwrap(),
-            "\"accept\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshDeleteAction::Kick).unwrap(),
-            "\"kick\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshDeleteAction::Leave).unwrap(),
-            "\"leave\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshDeleteAction::Forget).unwrap(),
-            "\"forget\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshUpdateAction::Settings).unwrap(),
-            "\"settings\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshUpdateAction::CancelOffer).unwrap(),
-            "\"cancel_offer\""
-        );
-    }
-
-    #[test]
-    fn action_enums_default_and_roundtrip() {
-        assert_eq!(MeshCreateAction::default(), MeshCreateAction::Join);
-        assert_eq!(MeshDeleteAction::default(), MeshDeleteAction::Kick);
-        assert_eq!(MeshUpdateAction::default(), MeshUpdateAction::Settings);
-        let a: MeshUpdateAction = serde_json::from_str("\"cancel_offer\"").unwrap();
-        assert_eq!(a, MeshUpdateAction::CancelOffer);
-    }
-
-    #[test]
-    fn mesh_list_args_default_and_camel_case() {
-        let d = MeshListArgs::default();
-        assert!(d.limit.is_none() && d.cursor.is_none() && !d.snapshot && !d.instances);
-        let a: MeshListArgs =
-            serde_json::from_str(r#"{"limit":10,"cursor":"c1","snapshot":true}"#).unwrap();
-        assert_eq!(a.limit, Some(10));
-        assert_eq!(a.cursor.as_deref(), Some("c1"));
-        assert!(a.snapshot && !a.instances);
-    }
-
-    #[test]
     fn mesh_tier_args_deserializes_camel_case_peer_id() {
         let a: MeshTierArgs = serde_json::from_str(
             r#"{"action":"promote","peerId":"019f0000-0000-7000-8000-000000000000"}"#,
@@ -4775,41 +4633,6 @@ mod added_coverage {
         assert_eq!(
             a.id.as_deref(),
             Some("019f0000-0000-7000-8000-000000000000")
-        );
-    }
-
-    #[test]
-    fn mesh_target_args_take_id_and_accept_legacy_peer_id() {
-        let id = "019f0000-0000-7000-8000-000000000000";
-        for key in ["id", "peerId", "peer_id"] {
-            let u: MeshUpdateArgs =
-                serde_json::from_value(serde_json::json!({ "action": "unpin", key: id })).unwrap();
-            assert_eq!(u.id.as_deref(), Some(id), "update via {key}");
-            let d: MeshDeleteArgs =
-                serde_json::from_value(serde_json::json!({ "action": "forget", key: id })).unwrap();
-            assert_eq!(d.id.as_deref(), Some(id), "delete via {key}");
-        }
-        let legacy = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
-        let d: MeshDeleteArgs =
-            serde_json::from_value(serde_json::json!({ "action": "forget", "id": legacy }))
-                .unwrap();
-        assert_eq!(d.id.as_deref(), Some(legacy));
-        let braced = format!("{{{legacy}}}");
-        let d: MeshDeleteArgs =
-            serde_json::from_value(serde_json::json!({ "action": "forget", "storedId": braced }))
-                .unwrap();
-        assert_eq!(d.stored_id.as_deref(), Some(braced.as_str()));
-        assert!(
-            serde_json::from_value::<MeshDeleteArgs>(
-                serde_json::json!({ "action": "forget", "id": braced })
-            )
-            .is_err()
-        );
-        assert!(
-            serde_json::from_value::<MeshUpdateArgs>(
-                serde_json::json!({ "action": "unpin", "id": legacy })
-            )
-            .is_err()
         );
     }
 
@@ -4917,38 +4740,6 @@ mod added_coverage {
     }
 
     #[test]
-    fn mesh_create_output_untagged_offer_and_accept() {
-        let offer = MeshCreateOutput::Offer(MeshOfferOutput {
-            code: "ABC123".into(),
-            joiner_hostname: "h".into(),
-            joiner_addr: "1.2.3.4".into(),
-            joiner_port: 1,
-            joiner_pubkey_fp: "fp".into(),
-            offer_id: "o".into(),
-            expires_at: 99,
-        });
-        let s = serde_json::to_string(&offer).unwrap();
-        assert!(s.contains("\"code\":\"ABC123\""), "got: {s}");
-        assert!(
-            !s.contains("Offer"),
-            "untagged must not emit variant name: {s}"
-        );
-    }
-
-    #[test]
-    fn mesh_delete_output_untagged_leave() {
-        let out = MeshDeleteOutput::Leave(MeshLeaveSelfOutput {
-            rows_removed: 3,
-            peers: vec![MeshLeaveSelfResult {
-                peer_id: "p".into(),
-                notify_result: "notified".into(),
-            }],
-        });
-        let s = serde_json::to_string(&out).unwrap();
-        assert!(s.contains("\"rowsRemoved\":3"), "got: {s}");
-    }
-
-    #[test]
     fn mesh_update_output_untagged_settings() {
         let out = MeshUpdateOutput::Settings(MeshSettingsOutput { secure: true });
         assert_eq!(serde_json::to_string(&out).unwrap(), r#"{"secure":true}"#);
@@ -5006,8 +4797,8 @@ mod added_coverage {
 
     #[test]
     fn exec_params_default_optional_fields() {
-        let p: MeshExecParams = serde_json::from_str(r#"{"tool":"system.list"}"#).unwrap();
-        assert_eq!(p.tool, "system.list");
+        let p: MeshExecParams = serde_json::from_str(r#"{"tool":"systems.list"}"#).unwrap();
+        assert_eq!(p.tool, "systems.list");
         assert!(p.caller_role.is_none() && p.caller_token.is_none());
         assert!(p.correlation_id.is_none());
     }
@@ -5256,22 +5047,6 @@ mod added_coverage {
             "legacy addr must not serialize: {json}"
         );
     }
-
-    #[test]
-    fn mesh_list_result_untagged_list_is_wire_identical_to_output() {
-        let out = MeshListOutput {
-            members: vec![MeshMember::Joined(Box::new(peer(
-                "p", "h", "active", false,
-            )))],
-            next_cursor: Some("cur".into()),
-            total: Some(1),
-            mesh: None,
-            snapshot_at: None,
-        };
-        let direct = serde_json::to_value(&out).unwrap();
-        let wrapped = serde_json::to_value(MeshListResult::List(out)).unwrap();
-        assert_eq!(direct, wrapped);
-    }
 }
 
 #[cfg(test)]
@@ -5282,11 +5057,8 @@ mod handler_dispatch_tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    const GHOST: &str = "019f0000-0000-7000-8000-000000000000";
-
     fn empty_ctx() -> ToolCtx {
         ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: Model::LMStudio {
@@ -5320,7 +5092,7 @@ mod handler_dispatch_tests {
             hostname: "hj".into(),
             addr: "10.0.0.1".into(),
             port: 7777,
-            last_seen_at: 0,
+            last_seen_at: Timestamp::at_unix_seconds(0),
             trust_wire: None,
             status: "active".into(),
             routes: Routes::new(),
@@ -5336,7 +5108,7 @@ mod handler_dispatch_tests {
             pinned_to: None,
             update_latest: None,
             update_available: None,
-            update_checked_secs: None,
+            update_checked_at: None,
             asleep: false,
             system: None,
             pubkey_fp: None,
@@ -5435,25 +5207,6 @@ mod handler_dispatch_tests {
         assert_eq!(
             format!("{err:#}"),
             "system.join action=join requires `addr` or `id`"
-        );
-    }
-
-    #[tokio::test]
-    async fn mesh_create_offer_requires_addr_or_id() {
-        let ctx = empty_ctx();
-        let err = expect_err(
-            mesh_create(
-                MeshCreateArgs {
-                    action: MeshCreateAction::Offer,
-                    ..Default::default()
-                },
-                &ctx,
-            )
-            .await,
-        );
-        assert_eq!(
-            format!("{err:#}"),
-            "system.join action=offer requires `addr` or `id`"
         );
     }
 
@@ -5560,7 +5313,7 @@ mod handler_dispatch_tests {
                 TARGET,
                 Some(RELAY),
                 Some(&grant),
-                grant.expires_at,
+                grant.expires_at.unix_seconds(),
             ),
             exec::verify_promotion_grant(no_ca.path(), TARGET, Some(RELAY), Some(&grant), now),
             exec::verify_promotion_grant(mesh.path(), TARGET, Some(RELAY), Some(&forged), now),
@@ -5581,7 +5334,7 @@ mod handler_dispatch_tests {
             "a grant names exactly one member"
         );
         assert!(
-            !verify(TARGET, RELAY, &grant, grant.expires_at),
+            !verify(TARGET, RELAY, &grant, grant.expires_at.unix_seconds()),
             "expired grant"
         );
         assert!(
@@ -5906,126 +5659,6 @@ mod handler_dispatch_tests {
     }
 
     #[tokio::test]
-    async fn mesh_delete_kick_requires_peer_id() {
-        let ctx = empty_ctx();
-        let err = expect_err(
-            mesh_delete(
-                MeshDeleteArgs {
-                    action: MeshDeleteAction::Kick,
-                    ..Default::default()
-                },
-                &ctx,
-            )
-            .await,
-        );
-        assert!(
-            format!("{err:#}").contains("action=kick requires `id`"),
-            "got: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn mesh_delete_forget_requires_peer_id() {
-        let ctx = empty_ctx();
-        let err = expect_err(
-            mesh_delete(
-                MeshDeleteArgs {
-                    action: MeshDeleteAction::Forget,
-                    ..Default::default()
-                },
-                &ctx,
-            )
-            .await,
-        );
-        assert!(
-            format!("{err:#}").contains("action=forget requires `id`"),
-            "got: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn mesh_delete_forget_unknown_peer_removes_zero_rows() {
-        let tmp = tmp_db();
-        let ctx = empty_ctx();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let out = mesh_delete(
-                MeshDeleteArgs {
-                    action: MeshDeleteAction::Forget,
-                    id: Some(GHOST.parse().unwrap()),
-                    stored_id: None,
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-            let MeshDeleteOutput::Forget(f) = out else {
-                panic!("expected Forget variant");
-            };
-            assert_eq!(f.peer_id, GHOST);
-            assert_eq!(f.rows_removed, 0);
-            assert!(f.notified.is_empty());
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn mesh_delete_forget_removes_a_malformed_row_by_its_stored_spelling() {
-        let tmp = tmp_db();
-        let ctx = empty_ctx();
-        let braced = format!("{{{GHOST}}}");
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            ::db::pool::with_pooled_or_open(|conn| {
-                conn.execute(
-                    "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at)
-                     VALUES (?1, 'braced', '', 0, 0)",
-                    [&braced],
-                )?;
-                Ok(())
-            })
-            .unwrap();
-            let out = mesh_delete(
-                MeshDeleteArgs {
-                    action: MeshDeleteAction::Forget,
-                    id: None,
-                    stored_id: Some(braced.parse().unwrap()),
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-            let MeshDeleteOutput::Forget(f) = out else {
-                panic!("expected Forget variant");
-            };
-            assert_eq!(f.peer_id, braced);
-            assert_eq!(f.rows_removed, 1);
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn mesh_delete_leave_on_empty_db_removes_nothing() {
-        let tmp = tmp_db();
-        let ctx = empty_ctx();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let out = mesh_delete(
-                MeshDeleteArgs {
-                    action: MeshDeleteAction::Leave,
-                    ..Default::default()
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-            let MeshDeleteOutput::Leave(l) = out else {
-                panic!("expected Leave variant");
-            };
-            assert_eq!(l.rows_removed, 0);
-            assert!(l.peers.is_empty());
-        })
-        .await;
-    }
-
-    #[tokio::test]
     async fn reset_if_stale_returns_false_for_unenrolled_host() {
         let app = tempfile::tempdir().unwrap();
         system::host_identity::init(app.path()).unwrap();
@@ -6074,78 +5707,12 @@ mod handler_dispatch_tests {
         );
     }
 
-    #[tokio::test]
-    async fn mesh_delete_kick_removes_seeded_peer_rows() {
-        let tmp = tmp_db();
-        let ctx = empty_ctx();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let pid = utils::id::new();
-            let conn = db::open_default().unwrap();
-            db::mesh::upsert_peer(
-                &conn,
-                db::mesh::PeerEndpoint {
-                    peer_id: &pid,
-                    hostname: "host-k",
-                    addr: "127.0.0.1",
-                    port: 1,
-                },
-                Some("fp"),
-                "ca",
-            )
-            .unwrap();
-            assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
-            drop(conn);
-            let out = mesh_delete(
-                MeshDeleteArgs {
-                    action: MeshDeleteAction::Kick,
-                    id: Some(pid.parse().unwrap()),
-                    stored_id: None,
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-            let MeshDeleteOutput::Kick(l) = out else {
-                panic!("expected Kick variant");
-            };
-            assert_eq!(l.peer_id, pid);
-            assert_eq!(l.rows_removed, 1, "kick drops the mesh_peers row");
-            let conn = db::open_default().unwrap();
-            assert!(db::mesh::list_peers(&conn).unwrap().is_empty());
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn mesh_delete_kick_unknown_peer_errors() {
-        let tmp = tmp_db();
-        let ctx = empty_ctx();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let err = expect_err(
-                mesh_delete(
-                    MeshDeleteArgs {
-                        action: MeshDeleteAction::Kick,
-                        id: Some(GHOST.parse().unwrap()),
-                        stored_id: None,
-                    },
-                    &ctx,
-                )
-                .await,
-            );
-            assert!(
-                format!("{err:#}").contains(&format!("no such peer: {GHOST}")),
-                "got: {err:#}"
-            );
-        })
-        .await;
-    }
-
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn exec_peer_unknown_peer_id_errors_before_dial() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            let err = expect_err(exec_peer("ghost", "system.list", serde_json::json!({})).await);
+            let err = expect_err(exec_peer("ghost", "systems.list", serde_json::json!({})).await);
             assert!(
                 format!("{err:#}").contains("no such peer: ghost"),
                 "got: {err:#}"
@@ -6161,7 +5728,7 @@ mod handler_dispatch_tests {
     fn exec_without_mesh_client_bundle_errors_on_load() {
         with_fresh_home(|rt| {
             let err =
-                expect_err(rt.block_on(exec("10.0.255.1", "system.list", serde_json::json!({}))));
+                expect_err(rt.block_on(exec("10.0.255.1", "systems.list", serde_json::json!({}))));
             assert!(
                 format!("{err:#}").contains("load mesh client bundle"),
                 "got: {err:#}"
@@ -6193,76 +5760,53 @@ mod rc14_roster_compat_tests {
     )]
     mod rc14 {
 
-        #[derive::camel_aliases]
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(aliases = camel, deserialize_only, no_schema, verbatim, no_debug)]
         pub(super) struct MeshPeerDto {
             pub peer_id: String,
             pub hostname: String,
-            #[serde(default)]
+            #[orca(default)]
             pub addr: String,
             pub port: u16,
             pub last_seen_at: i64,
             pub local_secure: bool,
             pub peer_secure: bool,
             pub status: String,
-            #[serde(default)]
+            #[orca(default)]
             pub routes: crate::Routes,
-            #[serde(default)]
+            #[orca(default)]
             pub local: bool,
-            #[serde(default)]
             pub reachable: Option<bool>,
-            #[serde(default)]
             pub latency_ms: Option<u32>,
-            #[serde(default)]
             pub probe_error: Option<String>,
-            #[serde(default)]
             pub version: Option<String>,
-            #[serde(default)]
             pub target: Option<String>,
-            #[serde(default)]
             pub frontend: Option<String>,
-            #[serde(default)]
             pub mode: Option<String>,
-            #[serde(default)]
             pub channel: Option<String>,
-            #[serde(default)]
             pub pinned_to: Option<String>,
-            #[serde(default)]
             pub update_latest: Option<String>,
-            #[serde(default)]
             pub update_available: Option<bool>,
-            #[serde(default)]
             pub update_checked_secs: Option<u64>,
-            #[serde(default)]
             pub system: Option<system::system_info_types::TopologyFacts>,
-            #[serde(default)]
             pub pubkey_fp: Option<String>,
         }
 
-        #[derive::orca_struct(
-            deserialize_only,
-            no_schema,
-            no_clone,
-            no_debug,
-            rename_all = "lowercase"
-        )]
-        #[serde(tag = "state")]
+        #[orca::object(deserialize_only, no_schema, no_debug, rename_all = "lowercase")]
+        #[orca(tag = "state")]
         pub(super) enum MeshMember {
             Joined(Box<MeshPeerDto>),
             Handshaking(MeshPendingOfferDto),
             Discovered(MeshDiscoveryRowDto),
         }
 
-        #[derive::camel_aliases]
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(aliases = camel, deserialize_only, no_schema, verbatim, no_debug)]
         pub(super) struct MeshListOutput {
             pub members: Vec<MeshMember>,
             pub next_cursor: Option<String>,
             pub total: Option<u64>,
         }
 
-        #[derive::camel_aliases]
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(aliases = camel, deserialize_only, no_schema, verbatim, no_debug)]
         pub(super) struct MeshDiscoveryRowDto {
             pub pubkey_fp: String,
             pub peer_id: Option<String>,
@@ -6275,8 +5819,7 @@ mod rc14_roster_compat_tests {
             pub last_seen_at: i64,
         }
 
-        #[derive::camel_aliases]
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(aliases = camel, deserialize_only, no_schema, verbatim, no_debug)]
         pub(super) struct MeshPendingOfferDto {
             pub offer_id: String,
             pub direction: String,
@@ -6347,6 +5890,20 @@ mod rc14_roster_compat_tests {
     }
 
     #[test]
+    fn roster_rows_carry_the_id_under_both_keys() {
+        let wire = serde_json::to_value(roster()).unwrap();
+        let members = wire["members"].as_array().unwrap();
+        assert_eq!(members[0]["state"], "joined");
+        assert_eq!(members[0]["id"], JOINED);
+        assert_eq!(members[0]["peer_id"], JOINED);
+        assert_eq!(members[1]["state"], "discovered");
+        assert_eq!(members[1]["id"], DISCOVERED);
+        assert_eq!(members[1]["peer_id"], DISCOVERED);
+        assert!(members[2].get("id").is_none());
+        assert!(members[2].get("peer_id").is_none());
+    }
+
+    #[test]
     fn rc14_decodes_the_current_roster() {
         let wire = serde_json::to_value(roster()).unwrap();
         let old: rc14::MeshListOutput = serde_json::from_value(wire).unwrap();
@@ -6366,17 +5923,32 @@ mod rc14_roster_compat_tests {
     }
 
     #[test]
-    fn roster_rows_carry_the_id_under_both_keys() {
+    fn the_current_build_decodes_an_rc14_roster() {
+        let wire = serde_json::json!({
+            "members": [{
+                "state": "joined",
+                "peer_id": JOINED,
+                "hostname": "harlo",
+                "port": 7777,
+                "last_seen_at": 1_700_000_000,
+                "local_secure": true,
+                "peer_secure": true,
+                "status": "active",
+                "update_checked_secs": 30,
+            }],
+        });
+        let list: MeshListOutput = serde_json::from_value(wire).unwrap();
+        let MeshMember::Joined(peer) = &list.members[0] else {
+            panic!("an rc14 joined row decodes as joined");
+        };
+        assert_eq!(peer.peer_id, JOINED);
+        assert_eq!(peer.last_seen_at, Timestamp::at_unix_seconds(1_700_000_000));
+    }
+
+    #[test]
+    fn the_roster_wire_keeps_last_seen_at_in_unix_seconds() {
         let wire = serde_json::to_value(roster()).unwrap();
-        let members = wire["members"].as_array().unwrap();
-        assert_eq!(members[0]["state"], "joined");
-        assert_eq!(members[0]["id"], JOINED);
-        assert_eq!(members[0]["peer_id"], JOINED);
-        assert_eq!(members[1]["state"], "discovered");
-        assert_eq!(members[1]["id"], DISCOVERED);
-        assert_eq!(members[1]["peer_id"], DISCOVERED);
-        assert!(members[2].get("id").is_none());
-        assert!(members[2].get("peer_id").is_none());
+        assert_eq!(wire["members"][0]["last_seen_at"], 1);
     }
 
     #[test]

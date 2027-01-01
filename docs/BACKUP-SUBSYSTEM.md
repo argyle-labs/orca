@@ -21,16 +21,13 @@ the `local` file-path target. **Everything else is plugin-exposed**
 
 ## The tool surface
 
-| Tool | What it does |
+The v1 API has no backup operations yet. List, detail, run, check, restore,
+sync and verify are gaps the `activities` resource will absorb; see
+[api-cutover-gaps/README.md](dev/api-cutover-gaps/README.md).
+
+| Part | What it does |
 |---|---|
-| `backup.detail` (`view=providers`) | Every registered KIND and its instances. |
-| `backup.detail` (`view=targets`) | Every registered TARGET, its placement fit, and the concrete locations it exposes for selection. |
-| `backup.list` | Dated backups, newest first, aggregated across every configured target. |
-| `backup.run` | Back up one `--kind`, or every kind with `--all` (opt-in — neither refuses and lists the kinds). `orca backup` on the CLI prompts for the choice. Fans out to every configured target; prunes per (per-target) retention; then runs the collision check. |
-| `backup.restore` | Date-selected restore (`--id`/`latest`), searching across targets, with a surface-safe selection gate. |
-| `backup.check` | Fleet-wide same-folder collision detection (see below). |
-| `backup.verify` | Test restore on this host: copies the newest backup of each kind/instance from every configured target into scratch, compares the copy's digest with the `payloadDigest` recorded at commit, records the result beside the backup and removes the scratch copy. Never touches live state. Scheduled by a `schedule` row whose job is `backup.verify`. |
-| `backup.audit` | Backup safety per kind/instance on this host: on shared storage, replication healthy, checksum recorded, last test restore passed, and 3-2-1. Offsite is a `gap` until an offsite provider exists. See [storage-seam.md](storage-seam.md#backup-safety). |
+| `backup-safety` audit | Raises an alert for each kind/instance on this host that fails backup safety: on shared storage, replication healthy, checksum recorded, last test restore passed, and 3-2-1. Offsite is a `gap` until an offsite provider exists. See [storage-seam.md](storage-seam.md#backup-safety). |
 
 ## Axis 1 — KIND (what to back up)
 
@@ -57,8 +54,9 @@ The mesh CA and the rest of `pki/` are captured, and the leaves re-derive from
 them on restore.
 
 Adding a KIND is: implement `BackupProvider`, `register_provider(...)` at plugin
-load. It then appears on CLI/REST/MCP automatically and participates in
-`orca backup` fan-out and retention. A plugin's own docs describe the kinds it
+load. It then participates in backup fan-out and retention. Running a backup
+has no `/v1` operation yet; it is the planned `POST /v1/activities` in
+[`dev/api-cutover-gaps/README.md`](dev/api-cutover-gaps/README.md#activities). A plugin's own docs describe the kinds it
 registers.
 
 ## Axis 2 — TARGET (where it goes)
@@ -135,7 +133,7 @@ Detection is fleet-wide:
 - Each node self-reports its resolved destinations
   (`{kind, instance, backing_key, subpath}`) into a `backup/destinations` config
   row, which **replicates across the mesh**.
-- `backup.check` (also run at the end of `backup.run`) unions every node's
+- The collision check ([gap](dev/api-cutover-gaps/README.md)) unions every node's
   destinations and flags any two that share a `backing_key` with **same-or-
   overlapping** sub-paths.
 - Collisions are keyed on **(backing identity, sub-path)**, not the local

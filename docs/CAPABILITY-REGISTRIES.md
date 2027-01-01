@@ -41,7 +41,7 @@ A single plugin is not "a service plugin" — it exposes whatever set of core
 capabilities it can back. Its `Hello` handshake declares a **set** of backend
 registrations, and the loader dispatches each to the `SeamDomain` that its
 seam submits to the `contract::seam` registry. Most seams get that entry from
-`#[derive::orca_seam]` on the seam trait, so a new seam needs no loader edit.
+`#[orca::seam]` on the seam trait, so a new seam needs no loader edit.
 
 The macro generates the whole backend proxy and a `<Seam>Op` type holding one
 op-name constant per method, which `dispatch_op` matches on. Method marks:
@@ -59,7 +59,7 @@ op-name constant per method, which `dispatch_op` matches on. Method marks:
 | `after = path` | return `path(result, name, &args...)` |
 | `map_err = path` | convert the typed `SeamCallError` with `path(error, &args...)` |
 
-An argument mark `#[orca_seam(rename = "key")]` overrides its wire key.
+An argument mark `#[orca::seam(rename = "key")]` overrides its wire key.
 On the seam itself, `before = path` and `reply = path` (always together) run
 `path(op, &mut args) -> Result<Context, String>` before sending and
 `path(&context, &mut reply)` before decoding. `state(f: Type = path, ...)` adds

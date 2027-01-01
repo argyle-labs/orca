@@ -4,6 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 #[cfg(feature = "in-process")]
 use tokio::process::Command;
+#[cfg(feature = "in-process")]
+use utils::enum_str::UnknownVariant;
 use utils::op_wire::{decode_args, encode_reply, op_failed};
 use utils::sync::RwLockExt;
 
@@ -13,7 +15,7 @@ pub use deploy_target::{EnvVar, Mount, Runtime, WorkloadSpec};
 
 pub use utils::route::{Route, Routes};
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     hash,
@@ -28,34 +30,14 @@ pub enum ServiceCapability {
     Status,
 }
 
-impl ServiceCapability {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Deploy => "deploy",
-            Self::Backup => "backup",
-            Self::Restore => "restore",
-            Self::Configure => "configure",
-            Self::Status => "status",
-        }
-    }
-
-    pub fn parse(s: &str) -> Result<Self, ServiceError> {
-        match s {
-            "deploy" => Ok(Self::Deploy),
-            "backup" => Ok(Self::Backup),
-            "restore" => Ok(Self::Restore),
-            "configure" => Ok(Self::Configure),
-            "status" => Ok(Self::Status),
-            other => Err(ServiceError::Other(format!(
-                "unknown service capability `{other}` — this plugin declares a capability \
-             orca {orca} does not implement, which normally means it was built \
-             against a newer orca than this host runs. Install a plugin release built \
-             for this orca, or update orca first (#605).",
-                orca = utils::build_info::version()
-            ))),
-        }
-    }
+#[cfg(feature = "in-process")]
+fn unsupported_capability(unknown: &UnknownVariant) -> ServiceError {
+    ServiceError::Other(format!(
+        "{unknown} — this plugin declares a capability orca {orca} does not implement, which \
+         normally means it was built against a newer orca than this host runs. Install a plugin \
+         release built for this orca, or update orca first (#605).",
+        orca = utils::build_info::version()
+    ))
 }
 
 pub fn parse_runtime(s: &str) -> Result<Runtime, ServiceError> {
@@ -71,11 +53,11 @@ pub fn runtime_str(r: Runtime) -> String {
         .unwrap_or_default()
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     default,
     verbatim,
-    description = "A backup artifact produced by [`ServiceBackend::backup`], restorable via [`ServiceBackend::restore`]. The path is on the deploy target's filesystem."
+    description = "A backup artifact produced by [`ServiceBackend::backup`], restorable via [`ServiceBackend::restore`]. The path is on the deploy target's filesystem.",
 )]
 pub struct BackupArtifact {
     pub service: String,
@@ -89,7 +71,7 @@ pub struct BackupArtifact {
     pub checksum: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     default,
     verbatim,
     description = "Health/diagnostics result of [`ServiceBackend::status`].\n\nThis is how a plugin exposes ALL of its information through the single `service.*` surface (and therefore to the orca MCP) — no per-plugin tools. `healthy`/`detail` are the uniform summary every backend reports; `info` carries arbitrary, plugin-specific structured data (a jellyfin plugin puts its libraries + transcode health here, a homeassistant plugin its entities, an arr plugin its indexers/health) so rich reads survive the API-surface limit by riding the one generic verb instead of a bespoke tool."
@@ -105,7 +87,7 @@ pub struct ServiceStatus {
     pub info: ServiceInfo,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     default,
     rename_all = "snake_case",
@@ -118,9 +100,9 @@ pub enum ServiceInfo {
     None,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
-    description = "Descriptor row for `service.list` / topology — a backend's own self-report."
+#[orca::object(
+    aliases = snake,
+    description = "Descriptor row for `service.list` / topology — a backend's own self-report.",
 )]
 pub struct ServiceProvider {
     pub name: String,
@@ -385,7 +367,7 @@ pub fn register_from_def(spec: ServiceSpec<'_>, invoke: InvokeThunk) -> Result<(
     let capabilities = spec
         .capabilities
         .iter()
-        .map(|c| ServiceCapability::parse(c))
+        .map(|c| ServiceCapability::parse(c).map_err(|e| unsupported_capability(&e)))
         .collect::<Result<Vec<_>, _>>()?;
     register_backend(Arc::new(ServiceProxy {
         name: spec.name,
@@ -578,27 +560,27 @@ impl ServiceBackend for ServiceProxy {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(no_schema, verbatim, no_clone, no_debug)]
 struct RuntimeArgs {
     runtime: Runtime,
     instance: String,
     routes: Routes,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(no_schema, verbatim, no_clone, no_debug)]
 struct ReachArgs {
     instance: String,
     routes: Routes,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(no_schema, verbatim, no_clone, no_debug)]
 struct BackupArgs {
     instance: String,
     runtime: Option<Runtime>,
     method: Option<String>,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(no_schema, verbatim, no_clone, no_debug)]
 struct RestoreArgs {
     instance: String,
     runtime: Option<Runtime>,
@@ -606,7 +588,7 @@ struct RestoreArgs {
     from: BackupArtifact,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(no_schema, verbatim, no_clone, no_debug)]
 struct ConfigureArgs {
     instance: String,
     routes: Routes,

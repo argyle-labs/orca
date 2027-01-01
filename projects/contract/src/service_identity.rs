@@ -5,7 +5,7 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A typed capability a service exposes from the core, declared at registration. \"Primitives from core\" — the generic building blocks core owns, never opaque JSON."
@@ -22,7 +22,7 @@ pub enum ServicePrimitive {
     Health { path: String },
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     omit_empty,
     eq,
     verbatim,
@@ -49,9 +49,13 @@ pub struct ServiceRegistration {
     pub primitives: Vec<ServicePrimitive>,
 }
 
-#[derive::orca_seam(domain = "service_identity", register = register_backend, deregister = deregister_backend)]
+#[orca_macros::seam(
+    description = "Lists the services a provider has registered and the identities they run as.",
+    domain = "service_identity",
+    register = register_backend,
+    deregister = deregister_backend,
+)]
 pub trait ServiceIdentityProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn list_registrations(&self) -> BoxFuture<'_, Result<Vec<ServiceRegistration>>>;
@@ -93,7 +97,7 @@ fn forget(name: &str) {
 #[cfg(not(feature = "in-process"))]
 const fn forget(_name: &str) {}
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, rename_all = "snake_case")]
 pub enum ProviderLag {
     #[orca(description = "Has not answered yet; contributes no registrations.")]
     Warming,
@@ -118,13 +122,13 @@ impl ProviderLag {
     }
 }
 
-#[derive::orca_struct(eq)]
+#[orca_macros::object(eq)]
 pub struct LaggingProvider {
     pub provider: String,
     pub lag: ProviderLag,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "Every provider's registrations that answered, plus the providers that did not."
 )]
@@ -285,7 +289,7 @@ pub use crate::backend_thunk::InvokeThunk;
 #[cfg(all(test, feature = "in-process"))]
 mod tests {
     use super::*;
-    use utils::sync::Recover;
+    use utils::sync::PoisonRecover;
 
     struct Fixed {
         name: &'static str,

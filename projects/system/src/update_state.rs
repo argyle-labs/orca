@@ -57,7 +57,7 @@ pub fn read_channel_marker_at(path: &Path) -> Option<Channel> {
     if trimmed.is_empty() {
         return None;
     }
-    Channel::parse(trimmed)
+    Channel::from_marker(trimmed).ok()
 }
 
 pub fn write_channel_marker(ch: &Channel) -> Result<()> {
@@ -72,7 +72,7 @@ pub fn write_channel_marker_at(path: &Path, ch: &Channel) -> Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create_dir_all {}", parent.display()))?;
     }
-    let content = format!("{}\n", ch.as_marker());
+    let content = format!("{}\n", ch.as_str());
     if path.exists() && std::fs::read_to_string(path).ok().as_deref() == Some(content.as_str()) {
         return Ok(());
     }
@@ -87,8 +87,8 @@ pub fn resolve_channel(explicit: &str) -> Result<Channel, String> {
 pub fn resolve_channel_at(marker: Option<&Path>, explicit: &str) -> Result<Channel, String> {
     let explicit = explicit.trim();
     if !explicit.is_empty() {
-        return Channel::parse(explicit)
-            .ok_or_else(|| format!("unknown update channel `{explicit}` (want stable or beta)"));
+        return Channel::from_marker(explicit)
+            .map_err(|_| format!("unknown update channel `{explicit}` (want stable or beta)"));
     }
     Ok(marker
         .and_then(read_channel_marker_at)
@@ -196,28 +196,28 @@ mod tests {
 
     #[test]
     fn channel_from_str_known() {
-        assert_eq!(Channel::parse("stable"), Some(Channel::Stable));
-        assert_eq!(Channel::parse("beta"), Some(Channel::Beta));
+        assert_eq!(Channel::from_marker("stable"), Ok(Channel::Stable));
+        assert_eq!(Channel::from_marker("beta"), Ok(Channel::Beta));
     }
 
     #[test]
     fn an_unknown_channel_is_refused_not_defaulted() {
-        assert_eq!(Channel::parse(""), None);
-        assert_eq!(Channel::parse("nightly"), None);
-        assert_eq!(Channel::parse("STABLE"), None);
+        assert!(Channel::from_marker("").is_err());
+        assert!(Channel::from_marker("nightly").is_err());
+        assert!(Channel::from_marker("STABLE").is_err());
     }
 
     #[test]
     fn channel_parses_legacy_markers_as_beta() {
-        assert_eq!(Channel::parse("prerelease"), Some(Channel::Beta));
-        assert_eq!(Channel::parse("rc"), Some(Channel::Beta));
-        assert_eq!(Channel::parse("dev"), Some(Channel::Stable));
+        assert_eq!(Channel::from_marker("prerelease"), Ok(Channel::Beta));
+        assert_eq!(Channel::from_marker("rc"), Ok(Channel::Beta));
+        assert_eq!(Channel::from_marker("dev"), Ok(Channel::Stable));
     }
 
     #[test]
     fn channel_as_marker_round_trips() {
         for ch in [Channel::Stable, Channel::Beta] {
-            assert_eq!(Channel::parse(ch.as_marker()), Some(ch));
+            assert_eq!(Channel::from_marker(ch.as_str()), Ok(ch));
         }
     }
 
@@ -225,7 +225,7 @@ mod tests {
     fn channel_all_lists_stable_then_beta() {
         let all = Channel::all();
         assert_eq!(all, [Channel::Stable, Channel::Beta]);
-        let markers: Vec<&str> = all.iter().map(Channel::as_marker).collect();
+        let markers: Vec<&str> = all.iter().copied().map(Channel::as_str).collect();
         assert_eq!(markers, ["stable", "beta"]);
     }
 

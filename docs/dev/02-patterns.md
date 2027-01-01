@@ -41,7 +41,7 @@ axum's extractor system is type-driven: the handler declares what it needs as pa
 
 Orca bakes some assets into the binary at compile time rather than reading them from disk at runtime.
 
-The docs tree is embedded with `rust-embed`: `embedded.rs` derives `RustEmbed` over `#[folder = "../../docs"]`, exposing `read`, `search`, `tree`, and `list` helpers that [`projects/files/src/lib.rs`](../../projects/files/src/lib.rs) serves through the `files.*` tools. `rust-embed` stores files in a hashmap-like structure keyed by path, so lookup is `O(1)` and re-embedding happens automatically on every build.
+The docs tree is embedded with `rust-embed`: `embedded.rs` derives `RustEmbed` over `#[folder = "../../docs"]`, exposing `read`, `search`, `tree`, and `list` helpers that [`projects/files/src/lib.rs`](../../projects/files/src/lib.rs) serves. `rust-embed` stores files in a hashmap-like structure keyed by path, so lookup is `O(1)` and re-embedding happens automatically on every build.
 
 Agent prompts use the same idea in [`projects/agents/src/embedded.rs`](../../projects/agents/src/embedded.rs), with a clear ownership boundary: core ships the resolution machinery (`load_agent_prompt`, `strip_frontmatter`) and resolves a prompt against whatever a plugin registers plus any files under `~/.orca/agents/`. The `wolf`/`otter`/… persona `.md` files live in the external `argyle-labs/agents` plugin, which contributes them over the `agents.register` capability.
 
@@ -49,21 +49,15 @@ Agent prompts use the same idea in [`projects/agents/src/embedded.rs`](../../pro
 
 ---
 
-## 4. Macro-Driven Tool Dispatch (`#[orca_tool]`)
+## 4. Macro-Driven Resources (`#[orca::object(resource = ...)]`)
 
-**Where:** proc-macro crate [`projects/derive/`](../../projects/derive/), runtime crate [`projects/dispatch/`](../../projects/dispatch/)
+**Where:** macros in [`projects/orca-macros-impl/`](../../projects/orca-macros-impl/), runtime in [`projects/dispatch/`](../../projects/dispatch/) and [`projects/tool-registry/`](../../projects/tool-registry/)
 
-A tool is a single annotated function. You write `#[orca_tool(id = "…", domain = "…", verb = "…", description = "…")]` above an `async fn` that takes a typed args struct and a `&ToolCtx` and returns a typed `Result`. The macro (in [`projects/derive/src/lib.rs`](../../projects/derive/src/lib.rs)) emits an `inventory` entry at compile time; the runtime (in [`projects/dispatch/`](../../projects/dispatch/)) walks that inventory once at startup and projects **every** surface from it:
+A resource is one Rust type declared with `#[orca::object(resource = ...)]`. The macro emits an `inventory` entry; the runtime walks that inventory once at startup and projects every surface from it: the `/v1` path (`dispatch::v1::router`), the MCP tool (`dispatch::mcp_definitions`) and the CLI command (`dispatch::clap_command`). The keys are in [the orca macros](../orca-macros.md).
 
-- **MCP** — `mcp_definitions()` builds `tools/list`; `dispatch()` / `dispatch_text()` serve `tools/call`.
-- **HTTP** — `axum_router(ctx)` mounts one POST route per tool.
-- **CLI** — `clap_command()` + `cli_dispatch()` drive `orca exec <name>`.
+Args and outputs cross the erased boundary as `utils::json::JsonRpcValue` (see section 7), and callers deserialize them immediately after dispatch.
 
-All of these live in [`projects/dispatch/src/registry.rs`](../../projects/dispatch/src/registry.rs), backed by the `ToolRegistration` inventory slice in [`projects/tool-registry/src/lib.rs`](../../projects/tool-registry/src/lib.rs) and the type-erased `ErasedTool` wrapper in [`projects/tool-registry/src/erased.rs`](../../projects/tool-registry/src/erased.rs). The tool name (`<domain>.<verb>`), its JSON schema, and its handler all come from the one annotated function, so the inventory is the single source of truth for every surface.
-
-The macro pair is split into `derive` (proc-macro) + `dispatch` (runtime) for the same reason `serde-derive` and `serde` are separate: a proc-macro crate exports only macros, so the runtime code lives in its own crate. Args and outputs cross the erased boundary as `utils::json::JsonRpcValue` (see section 7), and callers downcast via serde immediately after dispatch.
-
-**The shape:** annotate one function → one inventory walk projects MCP, HTTP, and CLI surfaces automatically. Adding a tool means adding a function; the inventory wires up every surface.
+**The shape:** declare one type; one inventory walk projects REST, MCP and CLI.
 
 ---
 
@@ -83,9 +77,9 @@ The macro pair is split into `derive` (proc-macro) + `dispatch` (runtime) for th
 
 Orca keeps runtime state (MCP servers, schemas, plugins, mounts, …) in an encrypted SQLite database, `orca.db`. The [`db`](../../projects/db/) crate provides the thin primitives — pool, schema, migration, replication — while each **domain crate owns its own tables** and CRUD (the ongoing thin-`db` split; see [`CRATE_RESPONSIBILITIES.md`](../../CRATE_RESPONSIBILITIES.md)).
 
-A domain typically exposes its operations as `#[orca_tool]` functions, which — per pattern 4 — automatically appear as CLI verbs, `/api/v1` routes, and MCP tools without any per-surface wiring.
+A domain exposes its data as a resource (pattern 4), often table-backed through `#[sql(resource)]`; see [table-backed resources](../api-v1.md#table-backed-resources).
 
-**The shape:** SQLite table owned by a domain crate → `#[orca_tool]` functions over it → CLI, HTTP, and MCP surfaces projected by the dispatch runtime.
+**The shape:** SQLite table owned by a domain crate → a resource over it → REST, MCP and CLI projected by the dispatch runtime.
 
 ---
 
@@ -93,7 +87,7 @@ A domain typically exposes its operations as `#[orca_tool]` functions, which —
 
 **Where:** [`projects/utils/src/json.rs`](../../projects/utils/src/json.rs)
 
-`clippy.toml` disallows `serde_json::Value`: a payload with a fixed shape is a typed `#[orca_struct]` (pattern 8). Some data is genuinely dynamic, and for those seams `utils::json` names one boundary type per domain:
+`clippy.toml` disallows `serde_json::Value`: a payload with a fixed shape is a typed `#[orca::object]` (pattern 8). Some data is genuinely dynamic, and for those seams `utils::json` names one boundary type per domain:
 
 | Type | Domain |
 |------|--------|
@@ -105,18 +99,18 @@ A domain typically exposes its operations as `#[orca_tool]` functions, which —
 | `ReplicaJson` / `ReplicaObject` | Heterogeneous SQL rows carried in mesh replication bundles |
 | `ConfigJson` | Config-store documents validated against per-noun schemas |
 
-`serde_json::Value` is named in exactly one place, the private alias these all resolve to. Everywhere else names the domain type, so `grep` for a boundary type finds every dynamic seam in that domain. Generated code reaches them as `::plugin_toolkit::json::*` or `::macro_runtime::json::*`.
+`serde_json::Value` is named in exactly one place, the private alias these all resolve to. Everywhere else names the domain type, so `grep` for a boundary type finds every dynamic seam in that domain. Generated code reaches them as `::plugin_toolkit::json::*` or `::orca::json::*`.
 
 **The shape:** if you can write the struct, write the struct. Reach for a `utils::json` type only when the upstream shape is genuinely open, and pick the domain it belongs to.
 
-## 8. Data Types (`#[orca_struct]`)
+## 8. Data Types (`#[orca::object]`)
 
-**Where:** [`projects/derive-support/src/plugin_struct.rs`](../../projects/derive-support/src/plugin_struct.rs)
+**Where:** [`projects/orca-macros-impl/src/plugin_struct.rs`](../../projects/orca-macros-impl/src/plugin_struct.rs)
 
-Every struct or enum that derives `Serialize` or `Deserialize` is declared with one attribute, never a hand-written serde derive. `lint/data-derives.ts` fails orca pre-push, CI and plugin `orca-lint` on any hand-written `Serialize` or `Deserialize` derive, even beside `#[orca_struct]`, including split `#[derive]` lines, `cfg_attr` derives and renamed imports. Only the macro implementation files in `projects/derive*/src` are exempt.
+Every struct or enum that derives `Serialize` or `Deserialize` is declared with one attribute, never a hand-written serde derive. `lint/data-derives.ts` fails orca pre-push, CI and plugin `orca-lint` on any hand-written `Serialize` or `Deserialize` derive, even beside `#[orca::object]`, including split `#[derive]` lines, `cfg_attr` derives and renamed imports. Only the macro implementation files in `projects/derive*/src` are exempt.
 
 ```rust
-#[derive::orca_struct(eq, description = "One mounted share.")]
+#[orca::object(eq, description = "One mounted share.")]
 pub struct Mount {
     #[orca(description = "Absolute mount point.")]
     pub path: String,
@@ -125,7 +119,7 @@ pub struct Mount {
 }
 ```
 
-Core crates write `#[derive::orca_struct]`; plugins write `#[orca_struct]` from the toolkit prelude. The type carries exactly one attribute line for its derives, description and rename. By default it derives `Serialize`, `Deserialize`, `JsonSchema`, `Clone` and `Debug`, and gets `#[serde(rename_all = "camelCase")]`.
+Core crates write `#[orca::object]`; plugins write `#[orca::object]` from the toolkit prelude. The type carries exactly one attribute line for its derives, description and rename. By default it derives `Serialize`, `Deserialize`, `JsonSchema`, `Clone` and `Debug`, and gets `#[serde(rename_all = "camelCase")]`.
 
 | Argument | Effect |
 |---|---|
@@ -147,13 +141,13 @@ Core crates write `#[derive::orca_struct]`; plugins write `#[orca_struct]` from 
 
 These are compile errors, each naming the fix:
 
-- a `#[derive(...)]` listing a trait the macro derives or can derive: `Serialize`, `Deserialize`, `JsonSchema`, `Clone`, `Debug` (always derived), or `Copy`, `PartialEq`, `Eq`, `Hash`, `Default`, `PartialOrd`, `Ord`, `clap::Args`, `clap::ValueEnum` (use the matching argument). Other derives (`utoipa::ToSchema`, `thiserror::Error`) stay on their own `#[derive(...)]` line. The macro sees only the attributes after it, so `lint/data-derives.ts` (pre-push and `orca-lint`) refuses a covered derive on either side of `#[orca_struct]`;
-- `description` or `rename_all` in a type-level `#[orca(...)]`, or a type-level `#[serde(rename_all = "...")]`: move it into `#[orca_struct(...)]`;
+- a `#[derive(...)]` listing a trait the macro derives or can derive: `Serialize`, `Deserialize`, `JsonSchema`, `Clone`, `Debug` (always derived), or `Copy`, `PartialEq`, `Eq`, `Hash`, `Default`, `PartialOrd`, `Ord`, `clap::Args`, `clap::ValueEnum` (use the matching argument). Other derives (`utoipa::ToSchema`, `thiserror::Error`) stay on their own `#[derive(...)]` line. The macro sees only the attributes after it, so `lint/data-derives.ts` (pre-push and `orca-lint`) refuses a covered derive on either side of `#[orca::object]`;
+- `description` or `rename_all` in a type-level `#[orca(...)]`, or a type-level `#[serde(rename_all = "...")]`: move it into `#[orca::object(...)]`;
 - `deny_unknown` on an `args` struct that already denies unknown fields.
 
 Tool args decode strictly: an unknown key, including a snake_case spelling of a camelCase field, is refused with the field named and, when the camelCase spelling exists, `did you mean` it. The dispatcher strips the `dryRun` switch before decoding unless the args type declares it, and removes `peer` and an undeclared `systemId` while routing, so injected keys never reach a strict type.
 
-`dryRun` is the one switch: absent or `false` applies the change, `true` previews it and changes nothing. Any other spelling (`dry_run`, `DRY_RUN`, `dry-run`, `DryRun`, …) is refused with code `args.switch_spelling`, the key as `field`, and a message naming `dryRun`, on strict, flatten and no-args types alike. Any spelling of `execute` is refused the same way with "`execute` was removed: changes apply by default; pass `dryRun: true` to preview", and `applyConfirmed`, the marker core adds when it applies a `core_planned` plugin verb, is refused from callers. `contract::plan::dry_run_requested` is the single check; every entry point runs it before routing: CLI, REST, MCP, plugin `tool.call`, peer-forwarded calls, plan replays and scheduled calls all pass through `dispatch`, and registered tools check again in `run_json`. The account and template_kind provider protocols carry the switch as `dryRun` and refuse other spellings through the same check. `#[orca_tool(core_planned)]`, on by default for a verb that is not read-shaped, means core answers its `dryRun` with a generic ExecutionPlan, and applying it lets the verb's own child calls apply.
+`dryRun` is the one switch: absent or `false` applies the change, `true` previews it and changes nothing. Any other spelling (`dry_run`, `DRY_RUN`, `dry-run`, `DryRun`, …) is refused with code `args.switch_spelling`, the key as `field`, and a message naming `dryRun`, on strict, flatten and no-args types alike. Any spelling of `execute` is refused the same way with "`execute` was removed: changes apply by default; pass `dryRun: true` to preview", and `applyConfirmed`, the marker core adds when it applies a `core_planned` plugin verb, is refused from callers. `contract::plan::dry_run_requested` is the single check; every entry point runs it before routing: CLI, REST, MCP, plugin `tool.call`, peer-forwarded calls, plan replays and scheduled calls all pass through `dispatch`, and registered tools check again in `run_json`. The account and template_kind provider protocols carry the switch as `dryRun` and refuse other spellings through the same check. `#[orca::tool(core_planned)]`, on by default for a verb that is not read-shaped, means core answers its `dryRun` with a generic ExecutionPlan, and applying it lets the verb's own child calls apply.
 
 A strict type read back from storage (a `config_store` row, a setting, a file) decodes through `wire::stored::decode`: a field the build no longer reads, or one a newer member wrote, is dropped with a warning instead of failing the read. Aliases still apply and a known field with a bad value is still refused.
 
@@ -172,13 +166,13 @@ A strict type read back from storage (a `config_store` row, a setting, a file) d
 
 serde attributes with no `#[orca]` key (`serialize_with`, `deserialize_with`, `other`, `skip_serializing`) stay as plain `#[serde(...)]`. Doc comments on these types are a compile error; use `description`.
 
-The macro resolves serde and schemars through the first re-exporting dependency of the calling crate (`plugin-toolkit`, `macro-runtime`, then `utils`), so a crate does not list `serde` or `schemars` only to derive them.
+The macro resolves serde and schemars through the first re-exporting dependency of the calling crate (`plugin-toolkit`, `orca`, then `utils`), so a crate does not list `serde` or `schemars` only to derive them.
 
 ## How the Patterns Compose
 
 These patterns are not independent. Adding a new tool touches several at once:
 
-1. **Macro dispatch** — write one `#[orca_tool]` function (pattern 4). That is the entire wiring for CLI, HTTP, and MCP.
+1. **Macro dispatch** — write one `#[orca::tool]` function (pattern 4). That is the entire wiring for CLI, HTTP, and MCP.
 2. **Registry** — if it reads or writes runtime state, go through the owning domain crate's tables over `orca.db` (pattern 6).
 3. **Error handling** — `?` throughout, `.context()` for user-facing messages; the dispatch runtime turns your `Result` into the right per-surface response.
 

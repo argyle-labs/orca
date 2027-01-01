@@ -14,7 +14,7 @@ use std::sync::RwLock;
 use utils::json::JsonRpcValue;
 use utils::sync::RwLockExt;
 #[cfg(test)]
-use utils::sync::{LockExt, Recover};
+use utils::sync::{LockExt, PoisonRecover};
 
 use std::sync::Arc;
 
@@ -36,7 +36,6 @@ struct LoadedPlugin {
     deploy_target_ids: DeployTargetIds,
     surfaces: Vec<openapi::surface::ApiSurface>,
     tool_policies: Vec<(String, dispatch::tool_roles::PluginToolPolicy)>,
-    surface_tools: Vec<SurfaceTool>,
 }
 
 type DeployTargetIds = contract::seam::ResolvedIds;
@@ -45,10 +44,7 @@ const DEPLOY_TARGET_DOMAIN: &str = "deploy_target";
 
 impl LoadedPlugin {
     fn tool_names(&self) -> impl Iterator<Item = &str> {
-        self.tools
-            .keys()
-            .map(String::as_str)
-            .chain(self.surface_tools.iter().map(|t| t.name.as_str()))
+        self.tools.keys().map(String::as_str)
     }
 }
 
@@ -149,58 +145,10 @@ fn domain_deregister(domain: &str, name: &str) -> bool {
     seam.deregister(name)
 }
 
-pub const SEAM_DOMAINS: &[&str] = &[
-    "storage",
-    "media",
-    "guest_mount",
-    "service",
-    "deploy_target",
-    "notifications",
-    "cluster_roster",
-    "topology",
-    "host_facts",
-    "secrets_backend",
-    "service_identity",
-    "diagnostics",
-    "permissions",
-    "notification_source",
-    "ups",
-    "app_logs",
-    "tunnel",
-    "vpn",
-    contract::route::DOMAIN,
-    contract::network::NETWORK_DOMAIN,
-    contract::network::RULE_DOMAIN,
-    "security",
-    "release_host",
-    "runner_host",
-    "change_host",
-    "host_reclaim",
-    "guest_exec",
-    "agents",
-    "container_runtime",
-    "unit",
-    "web",
-    "subprocess_env",
-    "replication",
-    "mount_table",
-    "template_kind",
-    "account",
-];
-
 #[must_use]
-pub fn unresolved_seam_domains<'a>(expected: &[&'a str]) -> Vec<&'a str> {
-    let linked = [
-        contract::seam::link().as_slice(),
-        plugin_toolkit::seam_domains::link(),
-        agents::registry::link(),
-        containers::link(),
-    ]
-    .concat();
-    let mut unresolved: Vec<&'a str> = SEAM_DOMAINS
+pub fn unresolved_seam_domains<'a>(linked: &[&'a str]) -> Vec<&'a str> {
+    let mut unresolved: Vec<&'a str> = linked
         .iter()
-        .chain(&linked)
-        .chain(expected)
         .copied()
         .filter(|domain| SeamDomain::find(domain).is_none())
         .collect();
@@ -567,7 +515,6 @@ struct DeclaredPlugin {
     deploy_target_ids: DeployTargetIds,
     tool_policies: Vec<(String, dispatch::tool_roles::PluginToolPolicy)>,
     tool_calls: ToolCallPins,
-    surface_tools: Vec<SurfaceTool>,
     tool_names: Vec<String>,
     declared_schema: Option<SchemaDecl>,
 }
@@ -603,12 +550,7 @@ fn read_declared(
         check_tool_call_pins(software, &tool_calls, pins)?;
     }
     check_backend_reaches(software, &backend_defs, &surfaces)?;
-    let surface_tools = surface_tools(software, &surfaces, &tools)?;
-    let mut tool_names: Vec<String> = tools
-        .keys()
-        .cloned()
-        .chain(surface_tools.iter().map(|t| t.name.clone()))
-        .collect();
+    let mut tool_names: Vec<String> = tools.keys().cloned().collect();
     tool_names.sort();
     let declared_schema: Option<SchemaDecl> = sj::from_value(proc.schema.clone())
         .with_context(|| format!("plugin '{software}' returned an invalid schema declaration"))
@@ -621,7 +563,6 @@ fn read_declared(
         deploy_target_ids,
         tool_policies,
         tool_calls,
-        surface_tools,
         tool_names,
         declared_schema,
     })
@@ -686,7 +627,6 @@ fn spawn_plugin_with(
         deploy_target_ids,
         tool_policies,
         tool_calls,
-        surface_tools,
         tool_names,
         declared_schema,
     } = declared;
@@ -704,7 +644,6 @@ fn spawn_plugin_with(
             deploy_target_ids,
             surfaces,
             tool_policies,
-            surface_tools,
         },
     );
     drop(reg);
@@ -878,87 +817,6 @@ fn evict_surfaces(software: &str) {
     SURFACE_CACHE.write_now().retain(|(s, _), _| s != software);
 }
 
-fn policy_flags(policy: dispatch::tool_roles::PluginToolPolicy) -> Vec<ToolFlag> {
-    [
-        (!policy.is_core_planned(), ToolFlag::Ungated),
-        (policy.is_dry_run_aware(), ToolFlag::DryRunAware),
-        (policy.is_data_mutation(), ToolFlag::DataMutation),
-        (!policy.is_local_only(), ToolFlag::RemoteDispatchable),
-        (policy.is_tool_callable(), ToolFlag::ToolCallable),
-        (policy.is_remote_admin(), ToolFlag::RemoteAdmin),
-        (policy.is_sensitive(), ToolFlag::Sensitive),
-    ]
-    .into_iter()
-    .filter_map(|(on, flag)| on.then_some(flag))
-    .collect()
-}
-
-#[derive(Debug, Clone)]
-struct SurfaceTool {
-    name: String,
-    description: String,
-    input_schema: JsonRpcValue,
-    policy: dispatch::tool_roles::PluginToolPolicy,
-}
-
-fn add_endpoint_arg(input: &mut JsonRpcValue) {
-    let Some(schema) = input.as_object_mut() else {
-        return;
-    };
-    let properties = schema
-        .entry("properties")
-        .or_insert_with(|| JsonRpcValue::Object(sj::Map::new()));
-    if properties.is_null() {
-        *properties = JsonRpcValue::Object(sj::Map::new());
-    }
-    if let Some(properties) = properties.as_object_mut() {
-        properties.insert(
-            spec::surfaces::ENDPOINT_ARG.to_owned(),
-            sj::json!({"type": "string"}),
-        );
-    }
-    if let Some(required) = schema
-        .get_mut("required")
-        .and_then(JsonRpcValue::as_array_mut)
-    {
-        required.push(JsonRpcValue::String(spec::surfaces::ENDPOINT_ARG.into()));
-    }
-}
-
-fn surface_tools(
-    software: &str,
-    surfaces: &[openapi::surface::ApiSurface],
-    tools: &HashMap<String, ToolDef>,
-) -> Result<Vec<SurfaceTool>> {
-    let mut derived = Vec::new();
-    for surface in surfaces {
-        for op in surface.ops.iter().filter(|op| !op.internal) {
-            if tools.contains_key(&op.tool) {
-                bail!(
-                    "plugin '{software}' api surface '{}' tool '{}' duplicates a declared tool",
-                    surface.surface,
-                    op.tool
-                );
-            }
-            let mut input = op.input_schema();
-            add_endpoint_arg(&mut input);
-            let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                spec::surfaces::required_role(surface.kind, op),
-            )
-            .core_planned(surface.core_planned(op))
-            .data_mutation(op.policy.data_mutation)
-            .local_only(op.policy.local_only.is_local_only());
-            derived.push(SurfaceTool {
-                name: op.tool.clone(),
-                description: format!("{} {}", op.method.to_ascii_uppercase(), op.path),
-                input_schema: input,
-                policy,
-            });
-        }
-    }
-    Ok(derived)
-}
-
 fn register_surfaces(software: &str, surfaces: &[openapi::surface::ApiSurface]) -> Result<()> {
     for surface in surfaces {
         if let Err(e) = spec::surfaces::register(software, surface.clone()) {
@@ -1006,7 +864,7 @@ fn tool_policies(
                         d.name
                     );
                 }
-                if !verb_shape::is_read_shaped(&d.name) {
+                if !orca_macros_impl::verb_shape::is_read_shaped(&d.name) {
                     bail!(
                         "plugin '{software}' tool '{}' has role 'any' and opts out of the \
                          execute gate, but its verb is not read-shaped",
@@ -1018,43 +876,6 @@ fn tool_policies(
             Ok((d.name.clone(), policy))
         })
         .collect()
-}
-
-fn sync_tool_catalog(plugin_id: &str, tools: &HashMap<String, ToolDef>, derived: &[SurfaceTool]) {
-    let sensitivity = |data_mutation: bool| {
-        if data_mutation {
-            "sensitive"
-        } else {
-            "general"
-        }
-        .to_owned()
-    };
-    let declared = tools.values().map(|d| {
-        let schema = serde_json::to_string(&d.input_schema).unwrap_or_else(|_| "{}".into());
-        (
-            d.name.clone(),
-            d.description.clone(),
-            schema,
-            sensitivity(d.has(ToolFlag::DataMutation)),
-            Some(d.id.clone()),
-        )
-    });
-    let derived = derived.iter().map(|t| {
-        (
-            t.name.clone(),
-            t.description.clone(),
-            t.input_schema.to_string(),
-            sensitivity(t.policy.is_data_mutation()),
-            None,
-        )
-    });
-    let rows: Vec<db::plugin_tools::PluginToolDecl> = declared.chain(derived).collect();
-    let result = db::open_default()
-        .and_then(|mut conn| db::plugin_tools::replace(&mut conn, plugin_id, &rows));
-    if let Err(e) = result {
-        tracing::warn!(plugin = %plugin_id, "failed to sync plugin tools into the MCP catalog: {e:#}");
-    }
-    contract::catalog_generation::bump();
 }
 
 fn wire_caller(c: &contract::CallerIdentity) -> plugin_proto::VerifiedCaller {
@@ -1072,7 +893,7 @@ pub fn loaded_tool_defs() -> Vec<JsonRpcValue> {
     reg.plugins
         .iter()
         .flat_map(|p| {
-            let declared = p.tools.values().map(|d| {
+            p.tools.values().map(|d| {
                 sj::json!({
                     "id": d.id,
                     "name": d.name,
@@ -1083,18 +904,7 @@ pub fn loaded_tool_defs() -> Vec<JsonRpcValue> {
                     "risk": d.risk,
                     "flags": d.flags,
                 })
-            });
-            let derived = p.surface_tools.iter().map(|t| {
-                sj::json!({
-                    "id": null,
-                    "name": t.name,
-                    "description": t.description,
-                    "input_schema": t.input_schema,
-                    "role": t.policy.role,
-                    "flags": policy_flags(t.policy),
-                })
-            });
-            declared.chain(derived).collect::<Vec<_>>()
+            })
         })
         .collect()
 }
@@ -1189,7 +999,6 @@ fn detach_plugins(reg: &mut Registry, software: &str) -> Vec<LoadedPlugin> {
     }
     if !detached.is_empty() {
         spec::surfaces::deregister(software);
-        sync_tool_catalog(software, &HashMap::new(), &[]);
     }
     rebuild_tool_index(reg);
     contract::catalog_generation::bump();
@@ -1226,13 +1035,6 @@ fn attach_checked(
 
 fn attach_plugin(reg: &mut Registry, plugin: LoadedPlugin) {
     dispatch::tool_roles::install_plugin_tools(plugin.tool_policies.iter().cloned());
-    sync_tool_catalog(&plugin.software, &plugin.tools, &plugin.surface_tools);
-    dispatch::tool_roles::install_plugin_tools(
-        plugin
-            .surface_tools
-            .iter()
-            .map(|t| (t.name.clone(), t.policy)),
-    );
     let idx = reg.plugins.len();
     for name in plugin.tool_names() {
         reg.by_tool.insert(name.to_owned(), idx);
@@ -1266,18 +1068,6 @@ fn backing_for(name: &str) -> Option<(Backing, String)> {
     let owned = (plugin.backing.clone(), plugin.software.clone());
     drop(reg);
     Some(owned)
-}
-
-fn surface_owner(name: &str) -> Option<String> {
-    let reg = registry().read_now();
-    let plugin = reg.plugins.get(*reg.by_tool.get(name)?)?;
-    let owner = plugin
-        .surface_tools
-        .iter()
-        .any(|t| t.name == name)
-        .then(|| plugin.software.clone());
-    drop(reg);
-    owner
 }
 
 fn tool_reaches(name: &str) -> Vec<String> {
@@ -1356,37 +1146,6 @@ fn invocation_for(
     )
 }
 
-async fn execute_surface(
-    software: &str,
-    name: &str,
-    args: JsonRpcValue,
-    ctx: &ToolCtx,
-) -> Result<JsonRpcValue> {
-    let invocation = spec::surfaces::Invocation::from_ctx(ctx)?;
-    let err = match spec::surfaces::execute(software, name, args.clone(), &invocation).await {
-        Ok(outcome) => return surface_value(outcome),
-        Err(e) => e,
-    };
-    let Some(up) = err.downcast_ref::<spec::surfaces::UpstreamError>() else {
-        return Err(err);
-    };
-    let Some(action) = upstream_remediation::lookup(software, up, &args, ctx).await else {
-        return Err(err);
-    };
-    if let Some(rerun) = upstream_remediation::rerun_args(&args, &action) {
-        let outcome = spec::surfaces::execute(software, name, rerun, &invocation).await?;
-        return upstream_remediation::follow_up(name, &surface_value(outcome)?, action.steps);
-    }
-    Err(upstream_remediation::blocked(action, name, &args))
-}
-
-fn surface_value(outcome: spec::surfaces::Outcome) -> Result<JsonRpcValue> {
-    match outcome {
-        spec::surfaces::Outcome::Response(value) => Ok(value),
-        spec::surfaces::Outcome::Plan(plan) => Ok(sj::to_value(plan)?),
-    }
-}
-
 fn parse_invoke_result(
     result: Result<JsonRpcValue>,
     name: &str,
@@ -1412,9 +1171,6 @@ fn parse_invoke_result(
 }
 
 pub async fn dispatch(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<JsonRpcValue> {
-    if let Some(software) = surface_owner(name) {
-        return execute_surface(&software, name, args, ctx).await;
-    }
     if let Some((backing, software)) = backing_for(name) {
         refuse_reentry(ctx, &software, name)?;
         let owned = name.to_owned();
@@ -1437,14 +1193,6 @@ pub fn invoke_plugin(
     args: &JsonRpcValue,
     ctx: &ToolCtx,
 ) -> Option<Result<JsonRpcValue>> {
-    if let Some(software) = surface_owner(name) {
-        return Some(utils::reactor::block_on(execute_surface(
-            &software,
-            name,
-            args.clone(),
-            ctx,
-        )));
-    }
     let (backing, software) = backing_for(name)?;
     if let Err(e) = refuse_reentry(ctx, &software, name) {
         return Some(Err(e));
@@ -1503,7 +1251,7 @@ fn test_tool_def(name: &str, overrides: &JsonRpcValue) -> ToolDef {
         "description": "",
         "input_schema": { "type": "object" },
         "output_schema": { "type": "object" },
-        "role": "admin",
+        "role": ToolRole::Admin.as_str(),
         "risk": "medium",
         "flags": [],
         "reaches": [],
@@ -1600,67 +1348,6 @@ mod surface_tests {
     }
 
     #[test]
-    fn surface_tools_apply_the_floor_and_reject_manifest_duplicates() {
-        let surface = openapi::surface::ApiSurface::parse(&surface_json("main", "floorp")).unwrap();
-        let derived =
-            surface_tools("floorp", std::slice::from_ref(&surface), &HashMap::new()).unwrap();
-        let tool = |n: &str| derived.iter().find(|t| t.name == n).unwrap();
-        assert_eq!(tool("floorp.get").policy.role, "read");
-        assert_eq!(tool("floorp.make").policy.role, "admin");
-        assert!(tool("floorp.make").policy.is_data_mutation());
-        assert!(tool("floorp.make").policy.is_local_only());
-        let schema = &tool("floorp.get").input_schema;
-        assert_eq!(
-            schema.pointer("/properties/endpoint/type"),
-            Some(&sj::json!("string"))
-        );
-        assert!(
-            schema["required"]
-                .as_array()
-                .unwrap()
-                .contains(&sj::json!("endpoint"))
-        );
-
-        let manifest = HashMap::from([(
-            "floorp.get".to_owned(),
-            test_tool_def("floorp.get", &sj::json!({})),
-        )]);
-        assert!(surface_tools("floorp", std::slice::from_ref(&surface), &manifest).is_err());
-
-        let mut hidden = surface;
-        hidden.ops[1].internal = true;
-        let derived = surface_tools("floorp", &[hidden], &HashMap::new()).unwrap();
-        assert_eq!(derived.len(), 1);
-        assert!(derived.iter().all(|t| t.name != "floorp.make"));
-    }
-
-    #[test]
-    fn a_data_mutation_surface_write_is_reachable_by_a_can_mutate_member() {
-        let mut surface =
-            openapi::surface::ApiSurface::parse(&surface_json("main", "mutp")).unwrap();
-        surface.ops[1].policy.data_mutation = true;
-        let derived =
-            surface_tools("mutp", std::slice::from_ref(&surface), &HashMap::new()).unwrap();
-        let write = derived.iter().find(|t| t.name == "mutp.make").unwrap();
-        assert!(write.policy.is_data_mutation());
-        assert!(!write.policy.read_unconfirmed());
-        dispatch::tool_roles::install_plugin_tools([(write.name.clone(), write.policy)]);
-        let required = dispatch::tool_roles::required_role(&write.name);
-        let data_mutation = dispatch::tool_roles::is_data_mutation(&write.name);
-        dispatch::tool_roles::remove_plugin_tools([write.name.as_str()]);
-        assert_eq!(required, "admin");
-        assert!(data_mutation);
-        assert!(dispatch::tool_roles::authorize(
-            dispatch::tool_roles::CallerGrant::new("member", true),
-            dispatch::tool_roles::ToolRequirement::new(required, data_mutation),
-        ));
-        assert!(!dispatch::tool_roles::authorize(
-            dispatch::tool_roles::CallerGrant::new("member", false),
-            dispatch::tool_roles::ToolRequirement::new(required, data_mutation),
-        ));
-    }
-
-    #[test]
     fn reaches_must_name_an_op_in_the_plugins_own_surfaces() {
         let surface = openapi::surface::ApiSurface::parse(&surface_json("main", "reachp")).unwrap();
         let tool = |reaches: &[&str]| -> HashMap<String, ToolDef> {
@@ -1718,13 +1405,13 @@ mod surface_tests {
         let pins = declared_tool_calls(
             &HashMap::new(),
             &[
-                security_backend(&["system.topology", "guest.*"]),
+                security_backend(&["routes.list", "guest.*"]),
                 security_backend(&[]),
             ],
         );
         assert_eq!(pins.len(), 1);
         let entries = &pins["security.__backend.os-pkg"];
-        assert!(entries.contains("system.topology") && entries.contains("guest.*"));
+        assert!(entries.contains("routes.list") && entries.contains("guest.*"));
         assert!(check_tool_call_pins("p", &pins, &pins).is_ok());
         let err = check_tool_call_pins("p", &pins, &ToolCallPins::new())
             .unwrap_err()
@@ -1734,7 +1421,7 @@ mod surface_tests {
 
     #[test]
     fn a_bad_backend_tool_calls_entry_is_refused() {
-        let ok = [security_backend(&["guest.read_packages", "docker.*"])];
+        let ok = [security_backend(&["workloads.get", "docker.*"])];
         assert!(check_tool_calls("p", &HashMap::new(), &ok).is_ok());
         for bad in ["*", "a.*.b", ".*", ""] {
             let defs = [security_backend(&[bad])];
@@ -1769,7 +1456,7 @@ mod surface_tests {
 
     #[test]
     fn backend_invocations_carry_the_declared_tool_calls() {
-        let calls = vec!["guest.read_packages".to_owned()];
+        let calls = vec!["workloads.get".to_owned()];
         let inv = with_declared_tool_calls(Some(spec::surfaces::Invocation::system()), &calls);
         assert_eq!(inv.unwrap().tool_calls(), calls.as_slice());
         assert!(with_declared_tool_calls(None, &calls).is_none());
@@ -1791,9 +1478,9 @@ mod surface_tests {
                 "surface": "main",
                 "kind": "openapi",
                 "ops": [
-                    op("bkv.make", "POST", "/x", "admin"),
+                    op("bkv.make", "POST", "/x", ToolRole::Admin.as_str()),
                     op("bkv.peek", "GET", "/x", "read"),
-                    op("bkv.admin_peek", "GET", "/y", "admin"),
+                    op("bkv.admin_peek", "GET", "/y", ToolRole::Admin.as_str()),
                 ]
             })
             .to_string(),
@@ -1807,7 +1494,7 @@ mod surface_tests {
             contract::invocation_scope::VerbCaller {
                 user_id: "u-ann".into(),
                 username: "ann".into(),
-                role: "admin".into(),
+                role: ToolRole::Admin.as_str().into(),
                 can_mutate: true,
             },
             role,
@@ -1842,16 +1529,20 @@ mod surface_tests {
         let passed =
             |e: &anyhow::Error| !forbidden(e) && format!("{e:#}").contains("invalid arguments");
 
-        let allowed = api("bkv.make", targeted(verb(true, "admin")), &reaches);
+        let allowed = api(
+            "bkv.make",
+            targeted(verb(true, ToolRole::Admin.as_str())),
+            &reaches,
+        );
         assert!(passed(&allowed), "{allowed:#}");
         assert!(forbidden(&api(
             "bkv.make",
-            targeted(verb(true, "admin")),
+            targeted(verb(true, ToolRole::Admin.as_str())),
             &[]
         )));
         assert!(forbidden(&api(
             "bkv.make",
-            targeted(verb(false, "admin")),
+            targeted(verb(false, ToolRole::Admin.as_str())),
             &reaches
         )));
         assert!(forbidden(&api(
@@ -1860,7 +1551,7 @@ mod surface_tests {
             &reaches
         )));
 
-        let (read_a, write_b) = sync_core_verb(verb(true, "admin"), || {
+        let (read_a, write_b) = sync_core_verb(verb(true, ToolRole::Admin.as_str()), || {
             sync_targeting("unit", "b", || (capture("unit", "a"), capture("unit", "b")))
         });
         assert!(!read_a.as_ref().unwrap().targeted());
@@ -1868,7 +1559,9 @@ mod surface_tests {
         assert!(forbidden(&api("bkv.make", read_a, &reaches)));
         assert!(passed(&api("bkv.make", write_b, &reaches)));
 
-        let fan_out = sync_core_verb(verb(true, "admin"), || capture("unit", "c"));
+        let fan_out = sync_core_verb(verb(true, ToolRole::Admin.as_str()), || {
+            capture("unit", "c")
+        });
         assert!(forbidden(&api("bkv.make", fan_out, &reaches)));
 
         let any_verb = || sync_core_verb(verb(false, "any"), || capture("unit", "a"));
@@ -2015,7 +1708,10 @@ mod extra_domain_tests {
             &sj::json!({ "role": "any", "core_planned": true, "dry_run_aware": true }),
         ));
         assert!(dispatch::tool_roles::plugin_dry_run_aware(name));
-        assert_eq!(dispatch::tool_roles::known_role(name), Some("admin"));
+        assert_eq!(
+            dispatch::tool_roles::known_role(name),
+            Some(ToolRole::Admin.as_str())
+        );
         dispatch::tool_roles::remove_plugin_tools([name]);
     }
 
@@ -2131,15 +1827,8 @@ mod loader_tests {
     }
 
     #[test]
-    fn every_expected_domain_is_submitted() {
-        let submitted = submitted_domains();
-        for domain in SEAM_DOMAINS {
-            assert!(
-                submitted.contains(domain),
-                "expected domain '{domain}' must be submitted"
-            );
-        }
-        assert!(unresolved_seam_domains(SEAM_DOMAINS).is_empty());
+    fn every_submitted_domain_resolves() {
+        assert!(unresolved_seam_domains(&submitted_domains()).is_empty());
     }
 
     #[test]
@@ -2159,7 +1848,7 @@ mod loader_tests {
 
     #[test]
     fn each_builtin_domain_registers_and_deregisters() {
-        for domain in SEAM_DOMAINS {
+        for domain in &submitted_domains() {
             let ctor = SeamDomain::find(domain).expect("builtin resolves");
             let name = format!("loader-test-{domain}");
             let def = BackendDef {
@@ -2291,7 +1980,7 @@ mod loader_tests {
         let realizer = contract::route::REALIZERS
             .providers()
             .into_iter()
-            .find(|r| r.provider() == name)
+            .find(|r| r.name() == name)
             .expect("realizer proxy registered");
         assert_eq!(realizer.kinds(), vec!["fqdn".to_owned()]);
         let held = || {
@@ -2299,11 +1988,11 @@ mod loader_tests {
                 contract::network::NETWORKS
                     .providers()
                     .iter()
-                    .any(|p| p.provider() == name),
+                    .any(|p| p.name() == name),
                 contract::network::RULES
                     .providers()
                     .iter()
-                    .any(|p| p.provider() == name),
+                    .any(|p| p.name() == name),
             )
         };
         assert_eq!(held(), (true, true));
@@ -2314,7 +2003,7 @@ mod loader_tests {
             !contract::route::REALIZERS
                 .providers()
                 .iter()
-                .any(|r| r.provider() == name)
+                .any(|r| r.name() == name)
         );
         assert_eq!(held(), (false, false));
     }
@@ -2449,7 +2138,7 @@ mod loader_tests {
 
     #[test]
     fn own_name_domains_refuse_another_plugins_name() {
-        for domain in SEAM_DOMAINS {
+        for domain in &submitted_domains() {
             if name_scope(domain) == NameScope::Claimed {
                 continue;
             }
@@ -2511,7 +2200,7 @@ mod loader_tests {
 
     #[test]
     fn no_two_plugins_share_a_domain_name_pair() {
-        for domain in SEAM_DOMAINS {
+        for domain in &submitted_domains() {
             let names = match name_scope(domain) {
                 NameScope::Agent => vec!["dup-a".to_owned(), "acme/dup-a".to_owned()],
                 NameScope::Namespaced => vec!["dup-a/item".to_owned()],
@@ -2537,7 +2226,7 @@ mod loader_tests {
 
     #[test]
     fn reserved_names_are_refused_in_every_domain() {
-        for domain in SEAM_DOMAINS {
+        for domain in &submitted_domains() {
             let err = register_backends_with(
                 "orca",
                 &[def(domain, "orca")],
@@ -2836,23 +2525,23 @@ mod loader_tests {
                 .map(|(t, e)| (t.to_string(), e.iter().map(ToString::to_string).collect()))
                 .collect()
         };
-        let pinned = pins(&[("p.deploy", &["service.create", "deploy.list"])]);
-        check_tool_call_pins("p", &pins(&[("p.deploy", &["service.create"])]), &pinned).unwrap();
+        let pinned = pins(&[("p.deploy", &["workloads.create", "workloads.list"])]);
+        check_tool_call_pins("p", &pins(&[("p.deploy", &["workloads.create"])]), &pinned).unwrap();
         check_tool_call_pins("p", &ToolCallPins::new(), &pinned).unwrap();
-        let err = check_tool_call_pins("p", &pins(&[("p.deploy", &["service.update"])]), &pinned)
+        let err = check_tool_call_pins("p", &pins(&[("p.deploy", &["workloads.patch"])]), &pinned)
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("quarantined") && err.contains("service.update"),
+            err.contains("quarantined") && err.contains("workloads.patch"),
             "{err}"
         );
-        let err = check_tool_call_pins("p", &pins(&[("p.other", &["deploy.list"])]), &pinned)
+        let err = check_tool_call_pins("p", &pins(&[("p.other", &["workloads.list"])]), &pinned)
             .unwrap_err()
             .to_string();
         assert!(err.contains("p.other"), "{err}");
         let err = check_tool_call_pins(
             "p",
-            &pins(&[("p.deploy", &["deploy.list"])]),
+            &pins(&[("p.deploy", &["workloads.list"])]),
             &ToolCallPins::new(),
         )
         .unwrap_err()
@@ -2866,7 +2555,7 @@ mod loader_tests {
         let exe = dir.path().join("orca-plugin-p");
         assert!(read_tool_call_pins(&exe).unwrap().is_empty());
         let mut pins = ToolCallPins::new();
-        pins.insert("p.deploy".into(), ["service.create".to_owned()].into());
+        pins.insert("p.deploy".into(), ["workloads.create".to_owned()].into());
         write_tool_call_pins(&exe, &pins).unwrap();
         assert_eq!(read_tool_call_pins(&exe).unwrap(), pins);
         assert_eq!(
@@ -3587,7 +3276,7 @@ mod loader_tests {
         );
         assert_eq!(
             dispatch::tool_roles::required_role("loaderfakeplugin.ping"),
-            "admin"
+            ToolRole::Admin.as_str()
         );
         assert!(dispatch::tool_roles::is_data_mutation(
             "loaderfakeplugin.ping"
@@ -3675,7 +3364,8 @@ mod loader_tests {
         let report =
             spawn_plugin(&exe, "loaderfakeplugin", &OrcaEnv::default()).expect("fake plugin loads");
         assert_fake_plugin_registered(&report);
-        let ctx = ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
+        let mut ctx = ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
+        ctx.set_owner_cli(true);
         assert_fake_plugin_dispatches(&ctx).await;
         assert_fake_plugin_unloads(&ctx);
     }
@@ -3732,7 +3422,6 @@ mod loader_tests {
                     deploy_target_ids: DeployTargetIds::new(),
                     surfaces: Vec::new(),
                     tool_policies: Vec::new(),
-                    surface_tools: Vec::new(),
                 },
             );
             drop(reg);
@@ -3800,7 +3489,7 @@ mod loader_tests {
         );
         assert_eq!(
             dispatch::tool_roles::required_role("loaderfakeplugin.ping"),
-            "admin"
+            ToolRole::Admin.as_str()
         );
 
         assert!(unload_plugin("loaderfakeplugin") >= 1);

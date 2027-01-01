@@ -86,7 +86,7 @@ pub fn destinations(lan_v4: &[String], local: &[LocalNet]) -> Vec<SocketAddrV4> 
     out
 }
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub struct WakeSent {
     pub macs: Vec<String>,
     pub sent_to: Vec<String>,

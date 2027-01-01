@@ -1,4 +1,4 @@
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(args, copy, eq, ord, ignore_case, rename_all = "kebab-case")]
 pub enum RoleName {
     Any,
     Read,
@@ -7,21 +7,6 @@ pub enum RoleName {
     User,
     Admin,
     SuperAdmin,
-}
-
-impl RoleName {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Any => "any",
-            Self::Read => "read",
-            Self::ReadOnly => "read-only",
-            Self::Member => "member",
-            Self::User => "user",
-            Self::Admin => "admin",
-            Self::SuperAdmin => "super-admin",
-        }
-    }
 }
 
 #[must_use]
@@ -62,7 +47,7 @@ pub fn grants(role: &str, capability: Capability) -> bool {
     }
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum CallerRole {
     Any,
     Unranked,

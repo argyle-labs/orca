@@ -3,7 +3,7 @@ use std::fmt;
 use crate::OrcaError;
 use crate::json_any::JsonAny;
 
-#[derive::orca_struct(eq, description = "One operator action.")]
+#[orca_macros::object(eq, description = "One operator action.")]
 pub struct ManualStep {
     pub title: String,
     pub detail: String,
@@ -25,7 +25,7 @@ pub struct ManualStep {
     pub run_as: Option<String>,
 }
 
-#[derive::orca_struct(eq, description = "The access the blocked call lacked.")]
+#[orca_macros::object(eq, description = "The access the blocked call lacked.")]
 #[orca(tag = "type")]
 pub enum MissingAccess {
     Permission {
@@ -39,14 +39,14 @@ pub enum MissingAccess {
     RootOnly { setting: String, superuser: String },
 }
 
-#[derive::orca_struct(eq, description = "Where a value passed back on completion is kept.")]
+#[orca_macros::object(eq, description = "Where a value passed back on completion is kept.")]
 #[orca(tag = "type")]
 pub enum SaveTarget {
     Secret { name: String },
     Setting { key: String },
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "A value the operator passes back when the steps are done."
 )]
@@ -61,13 +61,13 @@ pub struct CompletionInput {
     pub arg: Option<String>,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca_macros::object(eq, verbatim)]
 pub struct FollowUpCall {
     pub tool: String,
     pub args: JsonAny,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     omit_empty,
     eq,
     default,
@@ -82,7 +82,7 @@ pub struct Completion {
     pub retry: Option<FollowUpCall>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "Ordered operator steps that unblock a capability orca cannot apply itself."
 )]
@@ -190,7 +190,7 @@ impl ManualSteps {
     }
 }
 
-#[derive::orca_struct(description = "The way out of a blocked state.")]
+#[orca_macros::object(description = "The way out of a blocked state.")]
 #[orca(tag = "type")]
 pub enum Remediation {
     #[orca(description = "A granted or declared op orca can run: invoke `tool` with `args`.")]
@@ -201,7 +201,7 @@ pub enum Remediation {
     Manual(ManualSteps),
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     description = "A state that needs attention, with what orca knows about why and the ways out, best first."
 )]
 pub struct Remedy {
@@ -211,7 +211,7 @@ pub struct Remedy {
     #[orca(optional)]
     pub cause: Option<String>,
     #[orca(
-        description = "The fixes, best first. An `automatic` one runs `tool` with `args`: call it with `dryRun: true` for a plan, then `plan.apply`."
+        description = "The fixes, best first. An `automatic` one runs `tool` with `args`: call it with `dryRun: true` for a plan, then `activities.patch`."
     )]
     pub actions: Vec<Remediation>,
 }
@@ -302,7 +302,7 @@ impl fmt::Display for Remediation {
                 if let Some(id) = &m.action_id {
                     writeln!(
                         f,
-                        "Pending action {id}: `orca action complete --id {id}` when done"
+                        "Pending action {id}: `orca activities patch --id {id} --state completed` when done"
                     )?;
                 }
                 if let Some(u) = &m.unblocks {
@@ -316,39 +316,16 @@ impl fmt::Display for Remediation {
 
 pub const ACTION_REQUIRED_FIELD: &str = "actionRequired";
 
-#[derive::orca_struct(copy, eq)]
+#[orca_macros::object(args, copy, eq)]
 pub enum ActionState {
     Pending,
-    #[orca(description = "Claimed by one `action.complete` while its check and retry run.")]
+    #[orca(description = "Claimed by one completing patch while its check and retry run.")]
     Running,
     Completed,
     Dismissed,
 }
 
-impl ActionState {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Running => "running",
-            Self::Completed => "completed",
-            Self::Dismissed => "dismissed",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "pending" => Some(Self::Pending),
-            "running" => Some(Self::Running),
-            "completed" => Some(Self::Completed),
-            "dismissed" => Some(Self::Dismissed),
-            _ => None,
-        }
-    }
-}
-
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "A persisted [`ManualSteps`] the operator still has to carry out."
 )]
@@ -376,7 +353,7 @@ pub struct ActionItem {
     pub updated_at: i64,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     description = "Success-path answer for a status/availability query whose capability is unavailable. A failing call uses [`OrcaError::blocked`] instead."
 )]
 pub struct Blocked {

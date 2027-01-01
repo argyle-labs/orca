@@ -9,24 +9,20 @@ use std::collections::HashMap;
 use thiserror::Error;
 use utils::json::GraphqlValue;
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 pub struct GraphQlResponse {
-    #[serde(default)]
+    #[orca(default)]
     pub data: GraphqlValue,
-    #[serde(default)]
+    #[orca(default)]
     pub errors: Vec<GraphQlError>,
-    #[serde(default)]
     pub extensions: Option<GraphqlValue>,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 pub struct GraphQlError {
     pub message: String,
-    #[serde(default)]
     pub path: Option<GraphqlValue>,
-    #[serde(default)]
     pub locations: Option<GraphqlValue>,
-    #[serde(default)]
     pub extensions: Option<GraphqlValue>,
 }
 
@@ -211,7 +207,7 @@ impl<'a> QueryRequest<'a> {
     }
 }
 
-#[derive::orca_struct(omit_empty, serialize_only, no_schema, copy, rename_all = "camelCase")]
+#[orca_macros::object(omit_empty, serialize_only, no_schema, copy, rename_all = "camelCase")]
 pub struct QueryPayload<'a> {
     pub query: &'a str,
     pub variables: Option<&'a GraphqlValue>,
@@ -252,7 +248,10 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/graphql"))
-            .and(header("Content-Type", "application/json"))
+            .and(header(
+                "Content-Type",
+                utils::mime::ContentType::Json.as_str(),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"ok": true}})))
             .mount(&server)
             .await;

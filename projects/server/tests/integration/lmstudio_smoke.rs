@@ -613,7 +613,6 @@ async fn lmstudio_mcp_run_agent_offload() {
         .expect("HOME not set");
     let home = home.display();
     let config = contract::config::Config {
-        anthropic_api_key: None,
         lmstudio_url: LMS_URL.to_owned(),
         ollama_url: String::new(),
         default_model: contract::config::Model::LMStudio {

@@ -38,7 +38,7 @@ Traits are Rust's answer to interfaces and type classes. A trait defines behavio
 
 **Why read this third:** The core abstraction of orca — the model backend — is a trait. Understanding traits explains why `ClaudeBackend` and `LMStudioBackend` can be used interchangeably, why `derive` macros work, and how `serde` serialization is plugged in.
 
-**Key orca examples:** `ModelBackend` trait in [`projects/model/src/backend/mod.rs`](../../../projects/model/src/backend/mod.rs), `#[derive::orca_struct]` on every data type, `OutputSink` as `Arc<Mutex<Box<dyn Write + Send>>>`.
+**Key orca examples:** `ModelBackend` trait in [`projects/model/src/backend/mod.rs`](../../../projects/model/src/backend/mod.rs), `#[orca::object]` on every data type, `OutputSink` as `Arc<Mutex<Box<dyn Write + Send>>>`.
 
 ---
 

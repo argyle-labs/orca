@@ -3,13 +3,13 @@ use std::path::PathBuf;
 
 use crate::openapi_specs;
 
-#[derive::orca_struct(copy)]
+#[orca::object(copy)]
 pub struct SpecFilesPresence {
     pub full: bool,
     pub public: bool,
 }
 
-#[derive::orca_struct(omit_empty)]
+#[orca::object(omit_empty)]
 pub struct SpecMetaRow {
     pub repo: String,
     pub project: String,
@@ -24,7 +24,7 @@ pub struct SpecMetaRow {
     pub files: SpecFilesPresence,
 }
 
-#[derive::orca_struct(omit_empty)]
+#[orca::object(omit_empty)]
 pub struct DbSpecRow {
     pub name: String,
     pub url: Option<String>,
@@ -34,7 +34,7 @@ pub struct DbSpecRow {
     pub enabled: bool,
 }
 
-#[derive::orca_struct(omit_empty)]
+#[orca::object(omit_empty)]
 pub struct RegisterSpecResult {
     pub name: String,
     pub url: Option<String>,
@@ -44,7 +44,7 @@ pub struct RegisterSpecResult {
     pub enabled: bool,
 }
 
-#[derive::orca_struct(verbatim)]
+#[orca::object(verbatim)]
 pub struct SyncMcpSpecsResult {
     pub server: String,
     pub synced: u32,
@@ -67,15 +67,15 @@ fn specs_dir_from(custom: Option<String>, home: Option<String>) -> PathBuf {
     )
 }
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
+#[orca::object(omit_empty, no_schema, verbatim)]
 pub struct SpecEntry {
     pub repo: String,
     pub project: String,
     pub description: Option<String>,
     pub source: String,
-    #[serde(rename = "baseUrl")]
+    #[orca(rename = "baseUrl")]
     pub base_url: Option<String>,
-    #[serde(rename = "capturedAt")]
+    #[orca(rename = "capturedAt")]
     pub captured_at: Option<String>,
 }
 
@@ -128,11 +128,11 @@ impl SpecRegistry {
 pub mod scaffold {
     use super::SpecEntry;
 
-    #[derive::orca_struct(serialize_only, no_schema, verbatim)]
+    #[orca::object(serialize_only, no_schema, verbatim)]
     pub struct OpenApiScaffold {
         pub openapi: &'static str,
         pub info: ScaffoldInfo,
-        #[serde(rename = "x-orca")]
+        #[orca(rename = "x-orca")]
         pub x_orca: ScaffoldOrigin,
         pub servers: Vec<ScaffoldServer>,
         pub paths: EmptyObject,
@@ -140,14 +140,14 @@ pub mod scaffold {
         pub tags: Vec<ScaffoldTag>,
     }
 
-    #[derive::orca_struct(serialize_only, no_schema, verbatim)]
+    #[orca::object(serialize_only, no_schema, verbatim)]
     pub struct ScaffoldInfo {
         pub title: String,
         pub version: &'static str,
         pub description: String,
     }
 
-    #[derive::orca_struct(serialize_only, no_schema, rename_all = "camelCase")]
+    #[orca::object(serialize_only, no_schema, rename_all = "camelCase")]
     pub struct ScaffoldOrigin {
         pub repo: String,
         pub project: String,
@@ -156,22 +156,22 @@ pub mod scaffold {
         pub captured_at: String,
     }
 
-    #[derive::orca_struct(serialize_only, no_schema, verbatim)]
+    #[orca::object(serialize_only, no_schema, verbatim)]
     pub struct ScaffoldServer {
         pub url: String,
         pub description: &'static str,
     }
 
-    #[derive::orca_struct(serialize_only, no_schema, copy, default, verbatim)]
+    #[orca::object(serialize_only, no_schema, copy, default, verbatim)]
     pub struct EmptyObject {}
 
-    #[derive::orca_struct(serialize_only, no_schema, copy, default, rename_all = "camelCase")]
+    #[orca::object(serialize_only, no_schema, copy, default, rename_all = "camelCase")]
     pub struct ScaffoldComponents {
         pub schemas: EmptyObject,
         pub security_schemes: EmptyObject,
     }
 
-    #[derive::orca_struct(serialize_only, no_schema, copy, verbatim)]
+    #[orca::object(serialize_only, no_schema, copy, verbatim)]
     pub struct ScaffoldTag {
         pub name: &'static str,
         pub description: &'static str,
@@ -238,19 +238,16 @@ mod ops {
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::path::Path;
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct RegistryMeta {
-        #[serde(default)]
         repo: Option<String>,
-        #[serde(default)]
         project: Option<String>,
-        #[serde(default, rename = "baseUrl")]
+        #[orca(rename = "baseUrl")]
         base_url: Option<String>,
-        #[serde(default)]
         source: Option<String>,
     }
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct PathsOnly {
         paths: BTreeMap<String, Option<serde::de::IgnoredAny>>,
     }

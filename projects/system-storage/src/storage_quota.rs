@@ -6,12 +6,11 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use utils::sync::LockExt;
 
-use derive_tool::orca_tool;
 use notifications::{Event, EventClass, Severity};
 
 use crate::storage_lease::{LeaseSnapshot, LeaseStore};
 use system::periodic::{self, PeriodicSpec, Record};
-use system::policy_scope::{Scope, ScopeWrite, member_classes, trusted_by_name, writer_is_admin};
+use system::policy_scope::{Scope, member_classes, trusted_by_name, writer_is_admin};
 
 pub const CONFIG_KEY: &str = "storage.quota.config";
 pub const CONFIG_NOUN: &str = "storage.quota";
@@ -22,12 +21,10 @@ const LEGACY_RUNNER_CACHE_CAP_KEY: &str = "ci.runner.cache.cap_gb";
 const LEGACY_RUNNER_CACHE_DEFAULT_CAP_GB: u64 = 10;
 const DEFAULT_FLOOR_PCT: u8 = 15;
 const MAX_FLOOR_PCT: u8 = 90;
-const MAX_LEASE_SECS: u64 = 30 * 24 * 3600;
 const DEFAULT_FLOOR_MIN_AGE_SECS: u64 = 6 * 3600;
-const DEFAULT_FLOOR_MAX_BYTES: u64 = 50 * 1024 * 1024 * 1024;
+const DEFAULT_FLOOR_MAX_BYTES: u64 = 50 * 1024 * utils::bytes::MIB;
 const DEFAULT_FLOOR_MAX_UNITS: u32 = 20;
 const TICK_INTERVAL: Duration = Duration::from_mins(30);
-const LIST_TTL: Duration = Duration::from_mins(1);
 const WALK_WORKERS: usize = 4;
 const LOCK_FILES: &[&str] = &[".cargo-lock", ".package-cache", ".lock", ".orca-in-use"];
 const LOCK_PROBE_DEPTH: usize = 3;
@@ -39,7 +36,7 @@ const TOMBSTONE_PREFIX: &str = ".orca-evicting-";
 const ENFORCE_LOCK_FILE: &str = "storage-quota.lock";
 const CARGO_MARKERS: &[&str] = &["CACHEDIR.TAG", ".rustc_info.json"];
 const SCCACHE_DIR_NAMES: &[&str] = &["sccache", "Mozilla.sccache"];
-const GIB: u64 = 1024 * 1024 * 1024;
+const GIB: u64 = 1024 * utils::bytes::MIB;
 const DAY_SECS: u64 = 86_400;
 const DOCKER_DATA_ROOT: &str = "/var/lib/docker";
 pub(crate) const SYSTEM_DIRS: &[&str] = &[
@@ -67,7 +64,7 @@ static ENFORCE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static LIST_CACHE: Mutex<Option<(Instant, String, StorageQuotaListOutput)>> = Mutex::new(None);
 static LIST_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-#[derive::orca_struct(copy, eq, hash, rename_all = "kebab-case")]
+#[orca::object(copy, eq, hash, rename_all = "kebab-case")]
 pub enum PathClass {
     CargoTarget,
     CiCache,
@@ -83,7 +80,7 @@ impl PathClass {
     }
 }
 
-#[derive::orca_struct(args)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct QuotaConfig {
     #[arg(long)]
@@ -130,12 +127,12 @@ pub struct QuotaConfig {
     pub prune_dangling_images: Option<bool>,
     #[arg(long)]
     #[orca(skip_if_none)]
-    #[orca(description = "Longest `storage.lock` lease this member grants. Default 24h.")]
+    #[orca(description = "Longest storage lease this member grants. Default 24h.")]
     pub max_lease_secs: Option<u64>,
     #[arg(long)]
     #[orca(skip_if_none)]
     #[orca(
-        description = "Let the scheduled janitor delete on its own. Default false: it proposes the plan to a grant holder, who applies it with `storage.quota.enforce`."
+        description = "Let the scheduled janitor delete on its own. Default false: it proposes the plan to a grant holder to apply."
     )]
     pub auto_apply: Option<bool>,
 }
@@ -170,7 +167,7 @@ impl QuotaConfig {
     }
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct ClassBudget {
     pub class: PathClass,
     pub budget_bytes: u64,
@@ -189,7 +186,7 @@ fn parse_budget(s: &str) -> Result<ClassBudget, String> {
     serde_json::from_str(s).map_err(|e| format!("invalid budget JSON: {e}"))
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct RefusedRoot {
     pub path: String,
     pub reason: String,
@@ -923,7 +920,7 @@ fn class_used(scan: &Scan, class_idx: usize) -> u64 {
         .sum()
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct FloorShortfall {
     pub volume: String,
     pub need_bytes: u64,
@@ -1065,7 +1062,7 @@ fn plan_evictions(scan: &Scan, limits: FloorLimits, now_unix: u64) -> Plan {
     state.plan
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca::object(copy, eq, rename_all = "kebab-case")]
 pub enum EvictionOutcome {
     Planned,
     Deleted,
@@ -1074,7 +1071,7 @@ pub enum EvictionOutcome {
     Failed,
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct Eviction {
     pub path: String,
     pub class: PathClass,
@@ -1651,14 +1648,14 @@ fn parse_stored(scope: &str, raw: &str, local: &str) -> anyhow::Result<QuotaConf
     Ok(cfg)
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
-#[serde(default)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
+#[orca(default)]
 struct LegacyBudgetMembers {
     budgets: Vec<LegacyBudgetMember>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
-#[serde(default)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
+#[orca(default)]
 struct LegacyBudgetMember {
     member: Option<String>,
 }
@@ -1862,7 +1859,6 @@ fn merge_layers(layers: &[(String, QuotaConfig)]) -> Option<QuotaConfig> {
 }
 
 struct Loaded {
-    layers: Vec<String>,
     config: QuotaConfig,
 }
 
@@ -1907,10 +1903,7 @@ fn load_config(home: Option<&Path>) -> anyhow::Result<(Option<Loaded>, Vec<Strin
     );
     let mut ignored = ignored;
     ignored.extend(unparseable);
-    let loaded = merge_layers(&layers).map(|config| Loaded {
-        layers: layers.into_iter().map(|(n, _)| n).collect(),
-        config,
-    });
+    let loaded = merge_layers(&layers).map(|config| Loaded { config });
     Ok((loaded, ignored))
 }
 
@@ -1918,11 +1911,7 @@ pub(crate) fn canonical_home(home: Option<&Path>) -> Option<PathBuf> {
     home.and_then(|h| std::fs::canonicalize(h).ok())
 }
 
-#[derive::orca_struct(args, copy)]
-#[orca(default)]
-pub struct StorageQuotaListArgs {}
-
-#[derive::orca_struct]
+#[orca::object]
 pub struct ClassReport {
     pub class: PathClass,
     pub budget_bytes: u64,
@@ -1935,7 +1924,7 @@ pub struct ClassReport {
     pub crossing: Vec<String>,
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct VolumeReport {
     pub mount: String,
     pub total_bytes: u64,
@@ -1944,7 +1933,7 @@ pub struct VolumeReport {
     pub below_floor: bool,
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct StorageQuotaListOutput {
     pub configured: bool,
     pub enabled: bool,
@@ -1967,71 +1956,6 @@ pub struct StorageQuotaListOutput {
     pub volumes: Vec<VolumeReport>,
 }
 
-fn report(
-    cfg: &QuotaConfig,
-    layers: Vec<String>,
-    ignored_layers: Vec<String>,
-    scan: &Scan,
-) -> StorageQuotaListOutput {
-    let floor_pct = cfg.floor_pct();
-    let classes = scan
-        .classes
-        .iter()
-        .enumerate()
-        .map(|(idx, c)| {
-            let used_bytes = class_used(scan, idx);
-            ClassReport {
-                class: c.class,
-                budget_bytes: c.budget_bytes,
-                used_bytes,
-                over_budget: used_bytes > c.budget_bytes,
-                roots: c.roots.iter().map(|r| r.display().to_string()).collect(),
-                refused: c.refused.clone(),
-                crossing: scan
-                    .units
-                    .iter()
-                    .filter(|u| u.class_idx == idx && u.guards.crosses)
-                    .map(|u| u.path.display().to_string())
-                    .collect(),
-            }
-        })
-        .collect();
-    let mut volumes: Vec<VolumeReport> = scan
-        .volumes
-        .iter()
-        .map(|(mount, v)| {
-            let floor = floor_bytes(v.total, floor_pct);
-            VolumeReport {
-                mount: mount.clone(),
-                total_bytes: v.total,
-                avail_bytes: v.avail,
-                floor_bytes: floor,
-                below_floor: v.avail < floor,
-            }
-        })
-        .collect();
-    volumes.sort_by(|a, b| a.mount.cmp(&b.mount));
-    StorageQuotaListOutput {
-        configured: true,
-        enabled: cfg.enabled(),
-        layers,
-        ignored_layers,
-        floor_pct,
-        refused_bases: scan.refused_bases.clone(),
-        classes,
-        volumes,
-    }
-}
-
-fn cached_list(key: &str) -> Option<StorageQuotaListOutput> {
-    LIST_CACHE
-        .lock()
-        .ok()?
-        .as_ref()
-        .filter(|(at, k, _)| k == key && at.elapsed() < LIST_TTL)
-        .map(|(_, _, out)| out.clone())
-}
-
 fn invalidate_list_cache() {
     if let Ok(mut g) = LIST_CACHE.lock() {
         LIST_GENERATION.fetch_add(1, Ordering::SeqCst);
@@ -2039,114 +1963,7 @@ fn invalidate_list_cache() {
     }
 }
 
-fn store_list(generation: u64, key: String, out: &StorageQuotaListOutput) {
-    if let Ok(mut g) = LIST_CACHE.lock()
-        && LIST_GENERATION.load(Ordering::SeqCst) == generation
-    {
-        *g = Some((Instant::now(), key, out.clone()));
-    }
-}
-
-#[orca_tool(
-    id = "a5c6b426-8219-71c6-94be-9b225cbedcd9",
-    domain = "storage.quota",
-    verb = "list",
-    description = "Usage of each declared path class against its budget, and free space of every volume a root lives on against the free floor. Reads only; results are cached for a minute."
-)]
-async fn storage_quota_list(
-    _args: StorageQuotaListArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageQuotaListOutput> {
-    let out = quota_list(ctx.config.env.home.as_deref()).await?;
-    if ctx.owner_cli()
-        || ctx
-            .relay_caller()
-            .is_some_and(|c| c.satisfies(contract::roles::RoleName::Admin.as_str()))
-    {
-        Ok(out)
-    } else {
-        Ok(without_policy(out))
-    }
-}
-
-fn without_policy(out: StorageQuotaListOutput) -> StorageQuotaListOutput {
-    StorageQuotaListOutput {
-        configured: false,
-        enabled: false,
-        layers: Vec::new(),
-        ignored_layers: Vec::new(),
-        floor_pct: 0,
-        refused_bases: Vec::new(),
-        classes: out
-            .classes
-            .into_iter()
-            .map(|c| ClassReport {
-                class: c.class,
-                budget_bytes: 0,
-                used_bytes: c.used_bytes,
-                over_budget: false,
-                roots: Vec::new(),
-                refused: Vec::new(),
-                crossing: Vec::new(),
-            })
-            .collect(),
-        volumes: out
-            .volumes
-            .into_iter()
-            .map(|v| VolumeReport {
-                mount: v.mount,
-                total_bytes: v.total_bytes,
-                avail_bytes: v.avail_bytes,
-                floor_bytes: 0,
-                below_floor: false,
-            })
-            .collect(),
-    }
-}
-
-async fn quota_list(home: Option<&Path>) -> anyhow::Result<StorageQuotaListOutput> {
-    let home = canonical_home(home);
-    let (loaded, ignored_layers) = load_config(home.as_deref())?;
-    let Some(Loaded {
-        layers,
-        config: cfg,
-    }) = loaded
-    else {
-        return Ok(StorageQuotaListOutput {
-            configured: false,
-            enabled: false,
-            layers: Vec::new(),
-            ignored_layers,
-            floor_pct: DEFAULT_FLOOR_PCT,
-            refused_bases: Vec::new(),
-            classes: Vec::new(),
-            volumes: Vec::new(),
-        });
-    };
-    let key = format!(
-        "{}|{}|{}",
-        layers.join(","),
-        ignored_layers.join(","),
-        serde_json::to_string(&cfg)?
-    );
-    if let Some(hit) = cached_list(&key) {
-        return Ok(hit);
-    }
-    let generation = LIST_GENERATION.load(Ordering::SeqCst);
-    let out = tokio::task::spawn_blocking(move || {
-        let s = scan(&cfg, home.as_deref(), None, &mut local_volumes());
-        report(&cfg, layers, ignored_layers, &s)
-    })
-    .await?;
-    store_list(generation, key, &out);
-    Ok(out)
-}
-
-#[derive::orca_struct(args, copy)]
-#[orca(default)]
-pub struct StorageQuotaEnforceArgs {}
-
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct StorageQuotaEnforceOutput {
     pub dry_run: bool,
     pub evictions: Vec<Eviction>,
@@ -2173,7 +1990,7 @@ pub struct StorageQuotaEnforceOutput {
     pub expired_leases: Vec<crate::storage_lease::Lease>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct BuildCachePrune {
     #[orca(
         optional,
@@ -2221,7 +2038,7 @@ async fn prune_build_caches(
     out
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct DanglingImagePrune {
     #[orca(
         optional,
@@ -2610,7 +2427,7 @@ async fn notify_enforce_outcome(out: &StorageQuotaEnforceOutput) {
         EventClass::Alert,
         severity,
         enforce_title(out, &host),
-        "storage.quota.enforce",
+        "storage.quota",
     )
     .with_host(host)
     .with_body(body);
@@ -2618,54 +2435,6 @@ async fn notify_enforce_outcome(out: &StorageQuotaEnforceOutput) {
         if let Err(e) = outcome.result {
             tracing::warn!(backend = %outcome.backend, error = %e, "storage quota notification failed");
         }
-    }
-}
-
-#[orca_tool(
-    id = "a0634e73-477a-7da8-bb06-9a57462373b9",
-    domain = "storage.quota",
-    verb = "enforce",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Delete items older than their class's max age, then least-recently-used items in rebuildable path classes (`cargo-target`, `ci-cache`, `sccache`, `tmp`) until every class is within budget, then (bounded by min age and per-run caps) until every volume is above the free floor. Never touches anything outside a declared root, and skips items whose cargo/CI lock is held. With `buildCacheKeepBytes` set, also prunes the build cache of every container runtime that supports it; with `pruneDanglingImages`, removes their dangling images. `dryRun` lists exactly what would be deleted and deletes nothing.\n\nEach directory item is renamed to a tombstone while its cargo/CI locks are held, so a build that starts after that recreates the item fresh rather than writing into the tree being deleted. An item modified after the scan but before its removal begins is skipped; a writer that holds no lock while the item is being removed is not protected. Tombstones left by an interrupted run are deleted on the next executing run."
-)]
-async fn storage_quota_enforce(
-    _args: StorageQuotaEnforceArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageQuotaEnforceOutput> {
-    let home = canonical_home(ctx.config.env.home.as_deref());
-    let loaded = load_config(home.as_deref())?.0.ok_or_else(|| {
-        anyhow::anyhow!("no storage quota configured; set one with storage.quota.config.upsert")
-    })?;
-    enforce(loaded.config, ctx.config.env.home.clone(), ctx.dry_run()).await
-}
-
-#[derive(Debug)]
-struct BaseRefused {
-    path: String,
-    reason: String,
-}
-
-impl std::fmt::Display for BaseRefused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a base was refused")
-    }
-}
-
-impl std::error::Error for BaseRefused {}
-
-fn base_refused(path: &str, reason: &str) -> anyhow::Error {
-    anyhow::Error::new(BaseRefused {
-        path: path.to_owned(),
-        reason: reason.to_owned(),
-    })
-}
-
-fn reveal_refusal_in_dev(err: anyhow::Error, dev_mode: contract::config::DevMode) -> anyhow::Error {
-    match err.downcast_ref::<BaseRefused>() {
-        Some(r) if dev_mode.is_on() => anyhow::anyhow!("base `{}` refused: {}", r.path, r.reason),
-        _ => err,
     }
 }
 
@@ -2694,121 +2463,12 @@ pub(crate) fn check_base_structure(base: &str, home: Option<&Path>) -> Result<()
     Ok(())
 }
 
-fn validate(cfg: &QuotaConfig, home: Option<&Path>, check_bases: bool) -> anyhow::Result<()> {
-    if let Some(p) = cfg.floor_pct
-        && p > MAX_FLOOR_PCT
-    {
-        anyhow::bail!("floorPct {p} exceeds the maximum of {MAX_FLOOR_PCT}");
-    }
-    if let Some(secs) = cfg.max_lease_secs
-        && !(1..=MAX_LEASE_SECS).contains(&secs)
-    {
-        anyhow::bail!("maxLeaseSecs {secs} must be between 1 and {MAX_LEASE_SECS}");
-    }
-    if cfg.bases.is_empty() && !cfg.budgets.is_empty() {
-        anyhow::bail!("at least one base is required");
-    }
-    if check_bases {
-        let (_, refused) = resolve_bases(&cfg.bases, home);
-        if let Some(r) = refused.first() {
-            return Err(base_refused(&r.path, &r.reason));
-        }
-    } else {
-        for b in &cfg.bases {
-            if let Err(reason) = check_base_structure(b, home) {
-                return Err(base_refused(b, reason));
-            }
-        }
-    }
-    for b in &cfg.budgets {
-        if b.roots.is_empty() {
-            anyhow::bail!("{:?} budget has no roots", b.class);
-        }
-        for r in &b.roots {
-            glob::Pattern::new(&utils::path::expand_tilde(r))
-                .map_err(|e| anyhow::anyhow!("root `{r}` is not a valid glob: {e}"))?;
-        }
-    }
-    Ok(())
-}
-
-#[derive::orca_struct(omit_empty, args, no_clone)]
-#[orca(default)]
-pub struct StorageQuotaConfigUpsertArgs {
-    #[arg(long)]
-    #[orca(
-        description = "`fleet`, `class:<name>` (e.g. `class:ci-runner`) or `member:<id>`; the most specific scope wins per field and per path class. Defaults to this member."
-    )]
-    pub scope: Option<String>,
-    #[command(flatten)]
-    #[orca(flatten)]
-    pub config: QuotaConfig,
-}
-
-#[derive::orca_struct(omit_empty, no_clone)]
-pub struct StorageQuotaConfigUpsertOutput {
-    pub scope: String,
-    pub config: QuotaConfig,
-    pub warning: Option<String>,
-}
-
-#[orca_tool(
-    id = "f07add29-6e28-79d9-9991-cde35314c510",
-    domain = "storage.quota.config",
-    verb = "upsert",
-    role = "admin",
-    description = "Replace the storage quota config at one scope after validating it: bases may not be `/`, `$HOME`, its ancestors or system directories (fleet and class bases are checked for shape only, as existence is per member), the floor is capped at 90%, and every root must be a valid path or glob. Only rows this member wrote count; replicated rows are ignored."
-)]
-fn storage_quota_config_upsert(
-    args: StorageQuotaConfigUpsertArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageQuotaConfigUpsertOutput> {
-    let write = ScopeWrite::resolve(args.scope.as_deref())?;
-    let here = write.scope == Scope::Member(write.local.clone());
-    validate(
-        &args.config,
-        canonical_home(ctx.config.env.home.as_deref()).as_deref(),
-        here,
-    )
-    .map_err(|e| reveal_refusal_in_dev(e, ctx.config.dev_mode))?;
-    let json = serde_json::to_string(&args.config)?;
-    db::pool::with_pooled_or_open(|conn| {
-        write.store(conn, CONFIG_NOUN, &json, ctx)?;
-        if here {
-            db::settings::delete(conn, CONFIG_KEY)?;
-        }
-        Ok(())
-    })?;
-    invalidate_list_cache();
-    Ok(StorageQuotaConfigUpsertOutput {
-        scope: write.scope.token(),
-        config: args.config,
-        warning: write.warning,
-    })
-}
-
-pub(crate) fn max_lease_secs(home: Option<&Path>) -> anyhow::Result<u64> {
-    let configured = load_config(canonical_home(home).as_deref())?
-        .0
-        .and_then(|l| l.config.max_lease_secs);
-    Ok(configured.unwrap_or(crate::storage_lease::DEFAULT_MAX_LEASE_SECS))
-}
-
 fn janitor_roots_of(cfg: &QuotaConfig, bases: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
     let mut roots = bases.to_vec();
     for b in cfg.budgets.iter().filter(|b| b.class.rebuildable()) {
         roots.extend(resolve_roots(b.class, &b.roots, bases, home).0);
     }
     roots
-}
-
-pub(crate) fn janitor_roots(home: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
-    let home = canonical_home(home);
-    let Some(loaded) = load_config(home.as_deref())?.0 else {
-        return Ok(Vec::new());
-    };
-    let (bases, _) = resolve_bases(&loaded.config.bases, home.as_deref());
-    Ok(janitor_roots_of(&loaded.config, &bases, home.as_deref()))
 }
 
 async fn janitor_tick(home: Option<PathBuf>) -> anyhow::Result<()> {
@@ -2894,7 +2554,7 @@ async fn propose(out: &StorageQuotaEnforceOutput, items: &[String]) {
             .map(|d| d.reclaimed_bytes)
             .sum::<u64>();
     let body = scrub::scrub_line(&format!(
-        "Storage janitor on {host} proposes removing {} item(s), freeing about {} MiB; nothing was deleted. Review with `storage.quota.enforce --dry-run`, apply with `storage.quota.enforce`.",
+        "Storage janitor on {host} proposes removing {} item(s), freeing about {} MiB; nothing was deleted; a grant holder reviews and applies the plan.",
         items.len(),
         reclaimable / 1_048_576,
     ))
@@ -2903,7 +2563,7 @@ async fn propose(out: &StorageQuotaEnforceOutput, items: &[String]) {
         EventClass::Alert,
         Severity::Warn,
         format!("storage quota janitor proposes a cleanup on {host}"),
-        "storage.quota.enforce",
+        "storage.quota",
     )
     .with_host(host)
     .with_body(body);
@@ -3177,24 +2837,6 @@ mod tests {
     }
 
     #[test]
-    fn budget_accounting_sums_every_unit_of_a_class() {
-        let (_d, base) = tmp_base();
-        target_with_profiles(&base);
-        let c = cfg(
-            &base,
-            PathClass::CargoTarget,
-            u64::MAX,
-            vec![format!("{}/*/target", base.display())],
-        );
-        let s = scan_with_no_leases(&c, None, true);
-        let r = report(&c, Vec::new(), Vec::new(), &s);
-        assert_eq!(r.classes.len(), 1);
-        assert_eq!(s.units.len(), 3);
-        assert!(r.classes[0].used_bytes >= 3 * 64 * 1024);
-        assert!(!r.classes[0].over_budget);
-    }
-
-    #[test]
     fn evicts_oldest_first_until_under_budget() {
         let (_d, base) = tmp_base();
         let target = target_with_profiles(&base);
@@ -3329,87 +2971,6 @@ mod tests {
     }
 
     #[test]
-    fn crossing_units_are_neither_counted_nor_evicted() {
-        let mut big = unit("mnt", 1, 1_000_000);
-        big.guards.crosses = true;
-        let s = synthetic(vec![big, unit("a", 5, 100)], 500, 10_000);
-        let plan = plan_evictions(&s, OPEN, 100);
-        assert!(plan.evict.is_empty());
-        let c = QuotaConfig::default();
-        let r = report(&c, Vec::new(), Vec::new(), &s);
-        assert_eq!(r.classes[0].used_bytes, 100);
-        assert_eq!(r.classes[0].crossing, vec!["/b/r/mnt".to_owned()]);
-    }
-
-    #[test]
-    fn a_lease_above_a_root_configured_after_it_locks_nothing() {
-        let (_d, base) = tmp_base();
-        let root = std::fs::canonicalize(&base).unwrap().join("ci");
-        opted_in(&root);
-        write(&root.join("unit/data"), 1024);
-        let c = cfg(
-            &base,
-            PathClass::CiCache,
-            0,
-            vec![root.display().to_string()],
-        );
-        let (_state, leases) = own_store();
-        leases.grant(&base, "test", 60, 60).unwrap();
-        let s = scan_honouring(&c, None, Some(&leases));
-        assert_eq!(names_of(&s), vec!["unit"]);
-        assert!(s.units.iter().all(|u| !u.guards.locked));
-    }
-
-    #[test]
-    fn a_lease_locks_a_unit_of_every_class_at_scan() {
-        let (_d, base) = tmp_base();
-        let disk = std::fs::canonicalize(&base).unwrap().join("vm/disk.img");
-        write(&disk, 4096);
-        let c = cfg(
-            &base,
-            PathClass::VmDisk,
-            0,
-            vec![disk.display().to_string()],
-        );
-        crate::storage_lease::refuse_covering(
-            &disk,
-            &janitor_roots_of(&c, &resolve_bases(&c.bases, None).0, None),
-        )
-        .unwrap();
-        let (_state, leases) = own_store();
-        leases.grant(&disk, "test", 60, 60).unwrap();
-        let honoured = scan_honouring(&c, None, Some(&leases));
-        assert!(!honoured.units.is_empty());
-        assert!(honoured.units.iter().all(|u| u.guards.locked));
-    }
-
-    #[test]
-    fn non_rebuildable_class_is_reported_never_evicted() {
-        let (_d, base) = tmp_base();
-        write(&base.join("vm/disk.img"), 4096);
-        let c = cfg(
-            &base,
-            PathClass::VmDisk,
-            0,
-            vec![base.join("vm/disk.img").display().to_string()],
-        );
-        let s = scan_with_no_leases(&c, None, true);
-        assert!(report(&c, Vec::new(), Vec::new(), &s).classes[0].over_budget);
-        assert!(
-            plan_evictions(
-                &s,
-                FloorLimits {
-                    floor_pct: 90,
-                    ..OPEN
-                },
-                0
-            )
-            .evict
-            .is_empty()
-        );
-    }
-
-    #[test]
     fn unsafe_roots_are_refused() {
         let (_d, base) = tmp_base();
         let home = base.join("home");
@@ -3431,79 +2992,6 @@ mod tests {
         assert_eq!(roots, vec![home.join("code/x")]);
         #[cfg(unix)]
         assert_eq!(refused.len(), 5);
-    }
-
-    #[test]
-    fn unsafe_bases_are_refused_and_their_roots_with_them() {
-        let (_d, base) = tmp_base();
-        let home = base.join("home");
-        std::fs::create_dir_all(home.join("Documents")).unwrap();
-        opted_in(&home.join("Documents"));
-        let c = QuotaConfig {
-            bases: vec![
-                home.display().to_string(),
-                base.display().to_string(),
-                "/".to_owned(),
-                "/etc".to_owned(),
-                "/usr".to_owned(),
-            ],
-            floor_pct: Some(0),
-            budgets: vec![ClassBudget {
-                class: PathClass::Tmp,
-                budget_bytes: 0,
-                roots: vec![home.join("Documents").display().to_string()],
-                max_age_secs: None,
-            }],
-            ..QuotaConfig::default()
-        };
-        let s = scan_with_no_leases(&c, Some(&home), true);
-        assert_eq!(s.refused_bases.len(), 5);
-        assert!(s.classes[0].roots.is_empty());
-        assert_eq!(
-            s.classes[0].refused[0].reason,
-            "outside every configured base"
-        );
-        assert!(s.units.is_empty());
-        assert!(validate(&c, Some(&home), true).is_err());
-        assert!(validate(&c, Some(&home), false).is_err());
-        let mut ok = c;
-        ok.bases = vec![
-            home.join("Documents")
-                .parent()
-                .unwrap()
-                .join("code")
-                .display()
-                .to_string(),
-        ];
-        std::fs::create_dir_all(home.join("code")).unwrap();
-        assert!(validate(&ok, Some(&home), true).is_ok());
-    }
-
-    #[test]
-    fn max_lease_secs_is_checked_at_write() {
-        let with = |secs| QuotaConfig {
-            max_lease_secs: Some(secs),
-            ..QuotaConfig::default()
-        };
-        assert!(validate(&with(0), None, false).is_err());
-        assert!(validate(&with(MAX_LEASE_SECS + 1), None, false).is_err());
-        assert!(validate(&with(1), None, false).is_ok());
-        assert!(validate(&with(MAX_LEASE_SECS), None, false).is_ok());
-    }
-
-    #[test]
-    fn fleet_bases_are_checked_structurally_at_write() {
-        let home = Path::new("/home/ann");
-        let with = |base: &str| QuotaConfig {
-            bases: vec![base.to_owned()],
-            ..QuotaConfig::default()
-        };
-        for bad in ["relative/dir", "/srv/../etc", "/", "/home", "/etc", "/usr"] {
-            assert!(validate(&with(bad), Some(home), false).is_err(), "{bad}");
-        }
-        for ok in ["/srv/runner", "/home/ann/code", "/does/not/exist/yet"] {
-            assert!(validate(&with(ok), Some(home), false).is_ok(), "{ok}");
-        }
     }
 
     #[test]
@@ -3961,35 +3449,6 @@ mod tests {
         let ev = apply(&unlocked, &plan, &HashMap::new(), false);
         assert_eq!(ev[0].outcome, EvictionOutcome::SkippedLocked);
         assert!(root.join("ws/data").exists());
-    }
-
-    #[test]
-    fn in_use_flock_and_storage_lease_each_keep_a_unit() {
-        let (_d, base) = tmp_base();
-        let root = std::fs::canonicalize(&base).unwrap().join("ci");
-        opted_in(&root);
-        write(&root.join("flocked/.orca-in-use"), 0);
-        write(&root.join("leased/data"), 1024);
-        let c = cfg(
-            &base,
-            PathClass::CiCache,
-            0,
-            vec![root.display().to_string()],
-        );
-        let holder = File::open(root.join("flocked/.orca-in-use")).unwrap();
-        holder.lock().unwrap();
-        let (_state, leases) = own_store();
-        let unleased = scan_honouring(&c, None, Some(&leases));
-        let plan = plan_evictions(&unleased, OPEN, 0).evict;
-        assert_eq!(names_of(&unleased), vec!["flocked", "leased"]);
-        assert!(unleased.units[0].guards.locked && !unleased.units[1].guards.locked);
-        leases.grant(&root.join("leased"), "test", 60, 60).unwrap();
-        let honoured = scan_honouring(&c, None, Some(&leases));
-        assert!(honoured.units.iter().all(|u| u.guards.locked));
-        let ev = super::apply(&unleased, &plan, &HashMap::new(), false, &leases);
-        assert_eq!(ev.len(), 1, "{ev:?}");
-        assert_eq!(ev[0].outcome, EvictionOutcome::SkippedLocked, "{ev:?}");
-        assert!(root.join("leased/data").exists());
     }
 
     #[cfg(unix)]
@@ -4795,64 +4254,6 @@ mod tests {
     }
 
     #[test]
-    fn ci_runner_class_gets_the_default_until_a_class_row_exists() {
-        let classes = vec![CI_RUNNER_CLASS.to_owned()];
-        let layers = layers_for(
-            &HashMap::new(),
-            None,
-            None,
-            &LocalMember {
-                id: "m",
-                classes: &classes,
-                home: Some(Path::new("/home/runner")),
-            },
-        )
-        .0;
-        assert_eq!(layers.len(), 1);
-        assert_eq!(layers[0].0, "class:ci-runner (default)");
-        let c = merge_layers(&layers).unwrap();
-        assert!(c.enabled());
-        assert!(c.build_cache_keep_bytes.is_some());
-        assert_eq!(c.prune_dangling_images, Some(true));
-        assert!(c.budgets.iter().all(|b| b.max_age_secs.is_some()));
-        assert!(c.budgets.iter().any(|b| b.class == PathClass::Sccache));
-        validate(&c, None, false).unwrap();
-
-        let custom = QuotaConfig {
-            enabled: Some(false),
-            ..QuotaConfig::default()
-        };
-        let st = stored(&[("class:ci-runner", &custom)]);
-        let layers = layers_for(
-            &st,
-            None,
-            None,
-            &LocalMember {
-                id: "m",
-                classes: &classes,
-                home: None,
-            },
-        )
-        .0;
-        assert_eq!(layers[0].0, "class:ci-runner");
-        assert!(!merge_layers(&layers).unwrap().enabled());
-        assert!(
-            layers_for(
-                &HashMap::new(),
-                None,
-                None,
-                &LocalMember {
-                    id: "m",
-                    classes: &[],
-                    home: None
-                }
-            )
-            .0
-            .is_empty()
-        );
-    }
-
-    #[test]
     fn ci_runner_default_auto_applies_unless_the_member_opts_out() {
         let classes = vec![CI_RUNNER_CLASS.to_owned()];
         let layers = layers_for(
@@ -4885,48 +4286,6 @@ mod tests {
         )
         .0;
         assert!(!merge_layers(&layers).unwrap().auto_apply());
-    }
-
-    #[test]
-    fn ci_runner_default_roots_come_from_the_runner_config_and_env() {
-        let (_d, base) = tmp_base();
-        let orca_home = base.join("orca");
-        let runner_home = base.join("runner");
-        let cfg_dir = orca_home.join(crate::ci_runner::MACOS_CONFIG_DIR);
-        std::fs::create_dir_all(&cfg_dir).unwrap();
-        std::fs::write(cfg_dir.join(".runner"), "{}").unwrap();
-        std::fs::write(
-            cfg_dir.join("config.yaml"),
-            "runner:\n  envs:\n    SCCACHE_LOCAL_DIR: /srv/ci/sccache\n",
-        )
-        .unwrap();
-        let paths = RunnerPaths::derive(Some(&orca_home), Some(&runner_home));
-        assert_eq!(paths.sccache, Some(PathBuf::from("/srv/ci/sccache")));
-        let c = ci_runner_default(&paths);
-        let sccache = c
-            .budgets
-            .iter()
-            .find(|b| b.class == PathClass::Sccache)
-            .unwrap();
-        assert_eq!(sccache.roots, vec!["/srv/ci/sccache".to_owned()]);
-        assert!(c.bases.contains(&"/srv/ci".to_owned()));
-        let slot = runner_home.join(crate::ci_runner::MACOS_SLOT_SUBPATH);
-        let cargo: Vec<_> = c
-            .budgets
-            .iter()
-            .filter(|b| b.class == PathClass::CargoTarget)
-            .collect();
-        if cfg!(target_os = "macos") {
-            assert_eq!(cargo.len(), 1);
-            assert_eq!(
-                cargo[0].roots,
-                vec![slot.join("*/*/*").display().to_string()]
-            );
-            assert!(c.bases.contains(&slot.display().to_string()));
-        } else {
-            assert!(cargo.is_empty());
-        }
-        validate(&c, None, false).unwrap();
     }
 
     #[test]
@@ -5344,77 +4703,6 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(list_cache)]
-    fn admin_upsert_is_loaded_and_a_planted_fleet_row_is_ignored() {
-        use contract::config::{Config, Model};
-        let dir = tempfile::tempdir().unwrap();
-        system::host_identity::init(dir.path()).ok();
-        db::with_thread_db_path(&dir.path().join("quota.db"), || {
-            let conn = db::open_default().unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u-ann",
-                    username: "ann",
-                    password_hash: "x",
-                    role: "admin",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
-            .unwrap();
-            let local = system::host_identity::machine_id().to_owned();
-            db::config_store::set(
-                &conn,
-                &local,
-                db::config_store::RowKey {
-                    host_owner: &local,
-                    noun: CONFIG_NOUN,
-                    name: "class:x",
-                },
-                "{}",
-                "u-bob",
-            )
-            .unwrap();
-            let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(Config {
-                anthropic_api_key: None,
-                lmstudio_url: String::new(),
-                ollama_url: String::new(),
-                default_model: Model::LMStudio {
-                    id: String::new(),
-                    url: String::new(),
-                },
-                app_dir: dir.path().to_path_buf(),
-                memory_root: dir.path().to_path_buf(),
-                db_path: dir.path().join("ctx.db"),
-                ports: contract::config::Ports::default(),
-                env: contract::config::OrcaEnv::default(),
-                dev_mode: contract::config::DevMode::Off,
-            }));
-            ctx.set_verified_caller(Some(contract::CallerIdentity {
-                user_id: "u-ann".into(),
-                username: "ann".into(),
-                role: "admin".into(),
-                can_mutate: true,
-            }));
-            let out = storage_quota_config_upsert(
-                StorageQuotaConfigUpsertArgs {
-                    scope: Some("fleet".into()),
-                    config: QuotaConfig {
-                        enabled: Some(false),
-                        ..QuotaConfig::default()
-                    },
-                },
-                &ctx,
-            )
-            .unwrap();
-            assert!(out.warning.is_some_and(|w| w.contains("#1249")));
-            let (loaded, ignored) = load_config(None).unwrap();
-            assert!(loaded.unwrap().layers.contains(&"fleet".to_owned()));
-            assert_eq!(ignored, vec![format!("class:x@{local}")]);
-        });
-    }
-
-    #[test]
     fn scope_write_check_refuses_other_members_and_warns_on_shared_layers() {
         let err = scope_write_check(&Scope::Member("other".into()), "me").unwrap_err();
         assert!(err.to_string().contains("must name this member"), "{err}");
@@ -5426,139 +4714,5 @@ mod tests {
             let w = scope_write_check(&s, "me").unwrap().unwrap();
             assert!(w.contains(&s.token()) && w.contains("#1249"), "{w}");
         }
-    }
-
-    #[test]
-    fn upsert_args_flatten_the_config_beside_the_scope() {
-        let a: StorageQuotaConfigUpsertArgs = serde_json::from_str(
-            r#"{"scope":"class:ci-runner","enabled":true,"buildCacheKeepBytes":5,
-                "budgets":[{"class":"sccache","budgetBytes":1,"roots":["~/.cache/sccache"],"maxAgeSecs":60}]}"#,
-        )
-        .unwrap();
-        assert_eq!(a.scope.as_deref(), Some("class:ci-runner"));
-        assert_eq!(a.config.enabled, Some(true));
-        assert_eq!(a.config.build_cache_keep_bytes, Some(5));
-        assert_eq!(a.config.budgets[0].class, PathClass::Sccache);
-        assert_eq!(a.config.budgets[0].max_age_secs, Some(60));
-    }
-
-    #[test]
-    fn non_admin_list_keeps_usage_and_drops_policy() {
-        let refused = || RefusedRoot {
-            path: "/srv/x".into(),
-            reason: "outside every base".into(),
-        };
-        let out = without_policy(StorageQuotaListOutput {
-            configured: true,
-            enabled: true,
-            layers: vec!["fleet".into()],
-            ignored_layers: vec!["member:m@x".into()],
-            floor_pct: DEFAULT_FLOOR_PCT,
-            refused_bases: vec![refused()],
-            classes: vec![ClassReport {
-                class: PathClass::Tmp,
-                budget_bytes: 10,
-                used_bytes: 20,
-                over_budget: true,
-                roots: vec!["/srv/tmp".into()],
-                refused: vec![refused()],
-                crossing: vec!["/srv/tmp/mnt".into()],
-            }],
-            volumes: vec![VolumeReport {
-                mount: "/srv".into(),
-                total_bytes: 100,
-                avail_bytes: 5,
-                floor_bytes: 10,
-                below_floor: true,
-            }],
-        });
-        assert!(!out.configured && !out.enabled && out.floor_pct == 0);
-        assert!(out.layers.is_empty() && out.ignored_layers.is_empty());
-        assert!(out.refused_bases.is_empty());
-        let class = &out.classes[0];
-        assert_eq!((class.class, class.used_bytes), (PathClass::Tmp, 20));
-        assert_eq!((class.budget_bytes, class.over_budget), (0, false));
-        assert!(class.roots.is_empty() && class.refused.is_empty() && class.crossing.is_empty());
-        let volume = &out.volumes[0];
-        assert_eq!(
-            (
-                volume.mount.as_str(),
-                volume.total_bytes,
-                volume.avail_bytes
-            ),
-            ("/srv", 100, 5)
-        );
-        assert_eq!((volume.floor_bytes, volume.below_floor), (0, false));
-    }
-
-    #[test]
-    #[serial_test::serial(list_cache)]
-    fn list_store_is_dropped_after_invalidation() {
-        let out = StorageQuotaListOutput {
-            configured: true,
-            enabled: true,
-            layers: Vec::new(),
-            ignored_layers: Vec::new(),
-            floor_pct: DEFAULT_FLOOR_PCT,
-            refused_bases: Vec::new(),
-            classes: Vec::new(),
-            volumes: Vec::new(),
-        };
-        let key = "list-generation-test".to_owned();
-        let stale = LIST_GENERATION.load(Ordering::SeqCst);
-        invalidate_list_cache();
-        store_list(stale, key.clone(), &out);
-        assert!(cached_list(&key).is_none());
-        let fresh = LIST_GENERATION.load(Ordering::SeqCst);
-        store_list(fresh, key.clone(), &out);
-        assert!(cached_list(&key).is_some());
-        invalidate_list_cache();
-    }
-}
-
-#[cfg(test)]
-mod mesh_relay_tests {
-    use std::sync::Arc;
-
-    fn viewer() -> contract::CallerIdentity {
-        contract::CallerIdentity {
-            user_id: "u_vic".into(),
-            username: "vic".into(),
-            role: "viewer".into(),
-            can_mutate: true,
-        }
-    }
-
-    #[serial_test::serial(env)]
-    #[tokio::test]
-    async fn a_relayed_viewer_gets_no_quota_policy() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::fresh_home();
-        system::host_identity::init(home.path()).ok();
-        dispatch::init().expect("core-verb key claimable in this test process");
-        mesh::dispatcher::install(Arc::new(system::test_caller::ctx_as(home.path(), "admin")));
-        let out = mesh::dispatcher::dispatch(
-            "storage.quota.list",
-            serde_json::json!({}),
-            None,
-            Some(viewer()),
-            "peer",
-        )
-        .await
-        .unwrap();
-        assert_eq!(out["floorPct"], serde_json::json!(0), "{out}");
-    }
-
-    #[serial_test::serial(env)]
-    #[tokio::test]
-    async fn the_host_operator_keeps_quota_policy_off_the_mesh() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::fresh_home();
-        system::host_identity::init(home.path()).ok();
-        let host = system::test_caller::ctx_as(home.path(), "admin");
-        let out = dispatch::dispatch("storage.quota.list", serde_json::json!({}), &host)
-            .await
-            .unwrap();
-        assert_ne!(out["floorPct"], serde_json::json!(0), "{out}");
     }
 }

@@ -1,8 +1,6 @@
 use std::path::Path;
 use std::time::Duration;
 
-use derive_tool::orca_tool;
-
 use crate::power::provider::{NicWol, PowerProvider};
 use system::journal_tools::{self, JournalEntry, JournalReadArgs};
 
@@ -13,14 +11,14 @@ const ARPHRD_ETHER: &str = "1";
 const LOGIND_BUDGET: Duration = Duration::from_secs(3);
 const WOL_BUDGET: Duration = Duration::from_secs(15);
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub struct MemSleep {
     #[orca(description = "The bracketed mode `mem` suspends into, e.g. `s2idle` or `deep`.")]
     pub current: Option<String>,
     pub options: Vec<String>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct AcpiWakeup {
     pub device: String,
     pub s_state: String,
@@ -28,7 +26,7 @@ pub struct AcpiWakeup {
     pub sysfs: Option<String>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct DeviceWakeup {
     pub bus: String,
     pub device: String,
@@ -36,7 +34,7 @@ pub struct DeviceWakeup {
     pub enabled: bool,
 }
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub struct NicWake {
     pub iface: String,
     #[orca(description = "Wake-on letters in effect: `g` magic packet, `d` disabled.")]
@@ -48,7 +46,7 @@ pub struct NicWake {
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct LogindInhibitor {
     pub what: String,
     pub who: String,
@@ -58,19 +56,19 @@ pub struct LogindInhibitor {
     pub uid: u32,
 }
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub struct LogindState {
     pub inhibitors: Vec<LogindInhibitor>,
     pub block_inhibited: String,
     pub delay_inhibited: String,
     pub idle_hint: bool,
-    #[orca(description = "Microseconds since the Unix epoch; 0 when never idle.")]
-    pub idle_since_hint_usec: u64,
+    #[orca(optional, description = "Absent when never idle.")]
+    pub idle_since_hint: Option<utils::time::Timestamp>,
     pub idle_action: String,
     pub idle_action_usec: u64,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default)]
 pub struct PowerInspectOutput {
     pub mem_sleep: Option<MemSleep>,
     #[orca(description = "`/sys/power/state`: the sleep states the kernel offers.")]
@@ -83,10 +81,6 @@ pub struct PowerInspectOutput {
     pub sleep_events: Vec<JournalEntry>,
     pub errors: Vec<String>,
 }
-
-#[derive::orca_struct(args, copy)]
-#[orca(default)]
-pub struct PowerInspectArgs {}
 
 #[must_use]
 pub fn parse_mem_sleep(text: &str) -> MemSleep {
@@ -269,7 +263,7 @@ async fn read_wol(
     }
 }
 
-async fn inspect() -> PowerInspectOutput {
+pub async fn inspect() -> PowerInspectOutput {
     let root = Path::new("/");
     let mut out = PowerInspectOutput::default();
     read_sysfs(root, &mut out);
@@ -293,20 +287,6 @@ async fn inspect() -> PowerInspectOutput {
     out
 }
 
-#[orca_tool(
-    id = "7e7d1596-ee3f-7d45-a3b0-d9cd0458d13e",
-    domain = "system.power",
-    verb = "inspect",
-    role = "read",
-    description = "Why this host (or a peer via `--peer`) will or will not sleep: kernel sleep modes, ACPI and per-device wake sources, wired NIC Wake-on, logind inhibitors and idle settings, and recent suspend/resume events."
-)]
-async fn system_power_inspect(
-    _args: PowerInspectArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<PowerInspectOutput> {
-    Ok(inspect().await)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,14 +303,6 @@ mod tests {
         let path = root.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(target, path).unwrap();
-    }
-
-    #[test]
-    fn power_inspect_requires_the_read_role() {
-        assert_eq!(
-            dispatch::required_role("system.power.inspect"),
-            Some("read")
-        );
     }
 
     #[test]

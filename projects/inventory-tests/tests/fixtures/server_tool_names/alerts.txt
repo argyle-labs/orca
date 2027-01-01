@@ -1,0 +1,5 @@
+alerts.bulk_patch
+alerts.create
+alerts.get
+alerts.list
+alerts.patch

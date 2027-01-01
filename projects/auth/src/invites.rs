@@ -2,9 +2,8 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use contract::grants::GrantDef;
-use derive_tool::orca_tool;
 use rand::Rng;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use utils::hash;
 
 const TOKEN_PREFIX: &str = "orca_inv_";
@@ -14,7 +13,7 @@ const MAX_USES: u32 = 100;
 const PUBLIC_URL_SETTING: &str = "web.public_url";
 const MAX_NOTE_CHARS: usize = 500;
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca::object(eq, rename_all = "snake_case")]
 #[orca(tag = "kind")]
 pub enum SendTo {
     Email { address: String },
@@ -58,10 +57,10 @@ impl SendTo {
     }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "Device access the invitee is meant to get through the `network.access` seam. Stored only: nothing is provisioned until that seam exists."
+    description = "Device access the invitee is meant to get through the `network.access` seam. Stored only: nothing is provisioned until that seam exists.",
 )]
 pub struct DeviceAccess {
     pub provider: String,
@@ -76,46 +75,7 @@ fn valid_device_word(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_:.".contains(&b))
 }
 
-#[derive::orca_struct(
-    copy,
-    eq,
-    rename_all = "snake_case",
-    description = "State of a seam this slice records but cannot act on yet."
-)]
-pub enum SeamStatus {
-    NotAvailable,
-}
-
-#[derive::orca_struct(eq)]
-pub struct GrantPreview {
-    pub id: String,
-    pub preview: String,
-}
-
-impl From<&GrantDef> for GrantPreview {
-    fn from(g: &GrantDef) -> Self {
-        Self {
-            id: g.id.into(),
-            preview: g.preview.into(),
-        }
-    }
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
-pub struct DeviceAccessPreview {
-    pub access: DeviceAccess,
-    pub status: SeamStatus,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
-pub struct Delivery {
-    pub send_to: SendTo,
-    pub status: SeamStatus,
-}
-
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum InviteStatus {
     Pending,
     Used,
@@ -123,8 +83,7 @@ pub enum InviteStatus {
     Revoked,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct Redemption {
     pub user_id: String,
     pub username: String,
@@ -149,38 +108,23 @@ pub fn validate_grants(ids: &[String], inviter_role: &str) -> Result<Vec<&'stati
         bail!("an invite carries exactly one role grant");
     };
     if contract::roles::role_rank(role.role) > contract::roles::role_rank(inviter_role) {
-        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
-            "auth.invite.create",
+        return Err(contract::refusal::denied(
+            "users.create",
             &format!(
                 "grant '{}' outranks the inviter's role '{inviter_role}'",
                 role.id
             ),
-        ))
+        )
         .into());
     }
     Ok(defs)
 }
 
-fn role_of(grants: &[String]) -> Option<&'static str> {
+pub(crate) fn role_of(grants: &[String]) -> Option<&'static str> {
     match grants {
         [id] => contract::grants::lookup(id).map(|g| g.role),
         _ => None,
     }
-}
-
-fn previews(grants: &[String]) -> Vec<GrantPreview> {
-    grants
-        .iter()
-        .map(|id| {
-            contract::grants::lookup(id).map_or_else(
-                || GrantPreview {
-                    id: id.clone(),
-                    preview: "Not in the grant catalog; accepting this invite is refused.".into(),
-                },
-                Into::into,
-            )
-        })
-        .collect()
 }
 
 pub fn parse_expires_in(s: &str) -> Result<Duration> {
@@ -218,7 +162,7 @@ fn signup_link(base: Option<&str>, token: &str) -> String {
     format!("{base}/signup#invite={token}")
 }
 
-fn rfc3339_from_millis(ms: i64) -> String {
+pub(crate) fn rfc3339_from_millis(ms: i64) -> String {
     utils::time::Timestamp::from_unix_millis(ms)
         .map(|t| t.to_rfc3339())
         .unwrap_or_default()
@@ -428,7 +372,7 @@ pub struct Redeemed {
 }
 
 pub fn redeem(
-    conn: &mut Connection,
+    conn: &Connection,
     token: &str,
     username: &str,
     now_ms: i64,
@@ -436,7 +380,7 @@ pub fn redeem(
     if !identities::users::is_valid_username(username) {
         return Err(RedeemError::InvalidUsername);
     }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = conn.unchecked_transaction()?;
     let consumed: Option<ConsumedInvite> = tx
         .query_row(
             "UPDATE invites SET uses = uses + 1
@@ -501,138 +445,6 @@ pub fn redeem(
     })
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct InviteCreateArgs {
-    #[arg(long = "grant", required = true, action = clap::ArgAction::Append)]
-    #[orca(
-        description = "Grant catalog id to give the invitee, e.g. `role:user`. Repeatable; exactly one role grant is required and nothing else is implied."
-    )]
-    #[arg(
-        help = "Grant catalog id to give the invitee, e.g. `role:user`. Repeatable; exactly one role grant is required and nothing else is implied."
-    )]
-    pub grants: Vec<String>,
-    #[arg(long)]
-    #[orca(
-        optional,
-        description = "Private note for admins, e.g. who the invite is for."
-    )]
-    #[arg(help = "Private note for admins, e.g. who the invite is for.")]
-    pub note: Option<String>,
-    #[arg(long)]
-    #[orca(
-        optional,
-        description = "Lifetime as `<n>h` or `<n>d`, at most 30d. Default 7d."
-    )]
-    #[arg(help = "Lifetime as `<n>h` or `<n>d`, at most 30d. Default 7d.")]
-    pub expires_in: Option<String>,
-    #[arg(long)]
-    #[orca(
-        optional,
-        description = "Accounts the link can create, 1 to 100. Default 1."
-    )]
-    #[arg(help = "Accounts the link can create, 1 to 100. Default 1.")]
-    pub max_uses: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        optional,
-        description = "Email address or E.164 phone number to deliver the link to. Stored; delivery is not available yet."
-    )]
-    #[arg(
-        help = "Email address or E.164 phone number to deliver the link to. Stored; delivery is not available yet."
-    )]
-    pub send_to: Option<String>,
-    #[arg(long)]
-    #[orca(
-        optional,
-        description = "Network-access provider for the invitee's devices, e.g. `tailscale`. Stored; provisioning is not available yet."
-    )]
-    #[arg(
-        help = "Network-access provider for the invitee's devices, e.g. `tailscale`. Stored; provisioning is not available yet."
-    )]
-    pub device_provider: Option<String>,
-    #[arg(long = "device-tag", action = clap::ArgAction::Append)]
-    #[orca(
-        default,
-        description = "Provider tag scoping that device access. Repeatable."
-    )]
-    #[arg(help = "Provider tag scoping that device access. Repeatable.")]
-    pub device_tags: Vec<String>,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
-pub struct InviteCreateOutput {
-    pub id: String,
-    #[orca(
-        description = "`<web.public_url>/signup#invite=<token>`, returned exactly once. The token rides in the fragment so it never reaches a server log. A bare path when `web.public_url` is unset."
-    )]
-    pub link: String,
-    pub expires_at: String,
-    pub max_uses: u32,
-    #[orca(description = "Exactly what the invitee will be able to do.")]
-    pub grants: Vec<GrantPreview>,
-    #[orca(optional)]
-    pub device_access: Option<DeviceAccessPreview>,
-    #[orca(optional)]
-    pub delivery: Option<Delivery>,
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct InviteListArgs {
-    #[arg(long)]
-    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct]
-pub struct InviteSummary {
-    pub id: String,
-    pub status: InviteStatus,
-    pub created_by: String,
-    #[orca(optional)]
-    pub note: Option<String>,
-    pub grants: Vec<GrantPreview>,
-    #[orca(optional)]
-    pub send_to: Option<SendTo>,
-    #[orca(optional)]
-    pub device_access: Option<DeviceAccess>,
-    pub max_uses: u32,
-    pub uses: u32,
-    pub redeemed_by: Vec<Redemption>,
-    pub created_at: String,
-    pub expires_at: String,
-    #[orca(optional)]
-    pub revoked_at: Option<String>,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
-pub struct InviteListOutput {
-    pub invites: Vec<InviteSummary>,
-    #[orca(skip_if_none)]
-    pub next_cursor: Option<String>,
-    #[orca(skip_if_none)]
-    pub total: Option<u64>,
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct InviteDeleteArgs {
-    pub id: utils::id::Id,
-}
-
-#[derive::orca_struct(copy, verbatim)]
-pub struct InviteDeleteOutput {
-    pub revoked: bool,
-}
-
 fn clean_note(raw: &str) -> Result<Option<String>> {
     let note: String = raw.chars().filter(|c| !c.is_control()).collect();
     let note = note.trim();
@@ -666,31 +478,31 @@ fn device_access_from(
     }))
 }
 
-#[orca_tool(
-    id = "9ece3653-1fa7-7024-80b0-0b3b97136d5f",
-    domain = "auth.invite",
-    verb = "create",
-    role = "admin",
-    data_mutation = false,
-    description = "Create an invite link that signs up one person (or up to `max_uses`) holding exactly the listed grants. The link is returned once; only its hash is stored."
-)]
-fn auth_invite_create(
-    args: InviteCreateArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<InviteCreateOutput> {
-    let caller = ctx
-        .relay_caller()
-        .filter(|c| !c.user_id.is_empty() && !c.username.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("an invite needs a signed-in inviter"))?;
-    let defs = validate_grants(&args.grants, &caller.role)?;
-    let expires_in = parse_expires_in(args.expires_in.as_deref().unwrap_or(DEFAULT_EXPIRES_IN))?;
-    let max_uses = args.max_uses.unwrap_or(1);
+pub(crate) struct InviteDraft {
+    pub(crate) grants: Vec<String>,
+    pub(crate) note: Option<String>,
+    pub(crate) expires_in: Option<String>,
+    pub(crate) max_uses: Option<u32>,
+    pub(crate) send_to: Option<String>,
+    pub(crate) device_access: Option<DeviceAccess>,
+}
+
+pub(crate) fn issue(
+    draft: InviteDraft,
+    caller: &contract::CallerIdentity,
+) -> Result<(String, String)> {
+    let expires_in = parse_expires_in(draft.expires_in.as_deref().unwrap_or(DEFAULT_EXPIRES_IN))?;
+    let max_uses = draft.max_uses.unwrap_or(1);
     if !(1..=MAX_USES).contains(&max_uses) {
         bail!("max_uses must be between 1 and {MAX_USES}");
     }
-    let send_to = args.send_to.as_deref().map(SendTo::parse).transpose()?;
-    let device_access = device_access_from(args.device_provider.as_deref(), args.device_tags)?;
-    let note = args.note.as_deref().map(clean_note).transpose()?.flatten();
+    let send_to = draft.send_to.as_deref().map(SendTo::parse).transpose()?;
+    let device_access = draft
+        .device_access
+        .map(|access| device_access_from(Some(&access.provider), access.tags))
+        .transpose()?
+        .flatten();
+    let note = draft.note.as_deref().map(clean_note).transpose()?.flatten();
 
     let mut raw = [0u8; 32];
     rand::rng().fill_bytes(&mut raw);
@@ -698,7 +510,6 @@ fn auth_invite_create(
     let id = utils::id::new();
     let now = utils::time::now();
     let expires = now.plus(expires_in);
-    let grants: Vec<String> = defs.iter().map(|d| d.id.to_owned()).collect();
 
     let conn = db::open_default()?;
     insert(
@@ -709,7 +520,7 @@ fn auth_invite_create(
             created_by: &caller.user_id,
             created_by_name: &caller.username,
             note: note.as_deref(),
-            grants: &grants,
+            grants: &draft.grants,
             send_to: send_to.as_ref(),
             device_access: device_access.as_ref(),
             max_uses,
@@ -718,85 +529,8 @@ fn auth_invite_create(
         },
     )?;
     let base = db::settings::get(&conn, PUBLIC_URL_SETTING)?;
-    tracing::info!(target: "audit", caller = %caller.username, invite_id = %id, grants = ?grants, max_uses, expires_at = %expires.to_rfc3339(), send_to = send_to.is_some(), device_access = device_access.is_some(), "invite create");
-    Ok(InviteCreateOutput {
-        id,
-        link: signup_link(base.as_deref(), &token),
-        expires_at: expires.to_rfc3339(),
-        max_uses,
-        grants: defs.into_iter().map(GrantPreview::from).collect(),
-        device_access: device_access.map(|access| DeviceAccessPreview {
-            access,
-            status: SeamStatus::NotAvailable,
-        }),
-        delivery: send_to.map(|send_to| Delivery {
-            send_to,
-            status: SeamStatus::NotAvailable,
-        }),
-    })
-}
-
-#[orca_tool(
-    id = "69b7343b-24e9-7ce8-a1e5-fed51b71d51f",
-    domain = "auth.invite",
-    verb = "list",
-    role = "admin",
-    description = "List invites with their status, grants, and who redeemed them. Never returns a token or its hash."
-)]
-fn auth_invite_list(args: InviteListArgs, ctx: &contract::ToolCtx) -> Result<InviteListOutput> {
-    let conn = db::open_default()?;
-    let now_ms = utils::time::now_millis_since_epoch();
-    let invites: Vec<InviteSummary> = list(&conn)?
-        .into_iter()
-        .map(|r| InviteSummary {
-            status: r.status(now_ms),
-            grants: previews(&r.grants),
-            id: r.id,
-            created_by: r.created_by_name,
-            note: r.note,
-            send_to: r.send_to,
-            device_access: r.device_access,
-            max_uses: r.max_uses,
-            uses: r.uses,
-            redeemed_by: r.redemptions,
-            created_at: rfc3339_from_millis(r.created_at_ms),
-            expires_at: rfc3339_from_millis(r.expires_at_ms),
-            revoked_at: r.revoked_at_ms.map(rfc3339_from_millis),
-        })
-        .collect();
-    let caller = ctx.relay_caller().map(|c| c.username).unwrap_or_default();
-    tracing::info!(target: "audit", caller = %caller, count = invites.len(), "invite list");
-    let page = contract::paging::Page::from_slice(
-        invites,
-        &contract::paging::PageParams {
-            limit: args.limit,
-            cursor: args.cursor,
-        },
-    );
-    Ok(InviteListOutput {
-        invites: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-    })
-}
-
-#[orca_tool(
-    id = "43ee1df7-1631-717b-9254-fb70dd91a064",
-    domain = "auth.invite",
-    verb = "delete",
-    role = "admin",
-    data_mutation = false,
-    description = "Revoke an invite so its link signs no one up. Accounts it already created are untouched. `revoked=false` if the id is unknown or already revoked."
-)]
-fn auth_invite_delete(
-    InviteDeleteArgs { id }: InviteDeleteArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<InviteDeleteOutput> {
-    let conn = db::open_default()?;
-    let revoked = revoke(&conn, &id, utils::time::now_millis_since_epoch())?;
-    let caller = ctx.relay_caller().map(|c| c.username).unwrap_or_default();
-    tracing::info!(target: "audit", caller = %caller, invite_id = %id, revoked, "invite revoke");
-    Ok(InviteDeleteOutput { revoked })
+    tracing::info!(target: "audit", caller = %caller.username, invite_id = %id, grants = ?draft.grants, max_uses, expires_at = %expires.to_rfc3339(), send_to = send_to.is_some(), device_access = device_access.is_some(), "invite create");
+    Ok((id, signup_link(base.as_deref(), &token)))
 }
 
 #[cfg(test)]
@@ -873,14 +607,14 @@ mod tests {
     #[test]
     fn a_deleted_inviter_voids_the_invite() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         identities::users::delete_by_id(&conn, "u_admin").unwrap();
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
         conn.execute("UPDATE invites SET revoked_at = NULL", [])
             .unwrap();
         assert!(matches!(
-            redeem(&mut conn, &token, "kim", now()),
+            redeem(&conn, &token, "kim", now()),
             Err(RedeemError::Invalid)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
@@ -889,14 +623,14 @@ mod tests {
     #[test]
     fn a_demoted_inviter_voids_invites_above_their_new_rank() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:admin"], 1, now() + HOUR_MS);
         identities::users::set_role(&conn, "u_admin", "user", "t2").unwrap();
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
         conn.execute("UPDATE invites SET revoked_at = NULL", [])
             .unwrap();
         assert!(matches!(
-            redeem(&mut conn, &token, "lee", now()),
+            redeem(&conn, &token, "lee", now()),
             Err(RedeemError::Invalid)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
@@ -926,10 +660,10 @@ mod tests {
     #[test]
     fn redeem_refuses_a_bad_username_without_consuming() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         assert!(matches!(
-            redeem(&mut conn, &token, "\u{430}lice", now()),
+            redeem(&conn, &token, "\u{430}lice", now()),
             Err(RedeemError::InvalidUsername)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
@@ -981,7 +715,7 @@ mod tests {
     #[test]
     fn replication_neither_carries_invites_nor_restores_a_demoted_inviter() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:admin"], 1, now() + HOUR_MS);
         let mut bundle = db::replicate::export_all(&conn).unwrap();
         assert!(!bundle.contains_key("invites"));
@@ -1001,7 +735,7 @@ mod tests {
         );
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
         assert!(matches!(
-            redeem(&mut conn, &token, "quinn", now()),
+            redeem(&conn, &token, "quinn", now()),
             Err(RedeemError::Invalid)
         ));
     }
@@ -1018,9 +752,9 @@ mod tests {
     #[test]
     fn redeem_creates_user_with_exactly_the_invite_role_and_no_password() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:read-only"], 1, now() + HOUR_MS);
-        let r = redeem(&mut conn, &token, "alice", now()).unwrap();
+        let r = redeem(&conn, &token, "alice", now()).unwrap();
         assert_eq!(r.user.role, "read-only");
         let auth = identities::users::find_auth_by_username(&conn, "alice")
             .unwrap()
@@ -1038,10 +772,10 @@ mod tests {
     #[test]
     fn expired_invite_is_refused_and_nothing_is_created() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 1, now() - 1);
         assert!(matches!(
-            redeem(&mut conn, &token, "bob", now()),
+            redeem(&conn, &token, "bob", now()),
             Err(RedeemError::Invalid)
         ));
         assert!(
@@ -1055,12 +789,12 @@ mod tests {
     #[test]
     fn exhausted_invite_is_refused() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 2, now() + HOUR_MS);
-        redeem(&mut conn, &token, "a1", now()).unwrap();
-        redeem(&mut conn, &token, "a2", now()).unwrap();
+        redeem(&conn, &token, "a1", now()).unwrap();
+        redeem(&conn, &token, "a2", now()).unwrap();
         assert!(matches!(
-            redeem(&mut conn, &token, "a3", now()),
+            redeem(&conn, &token, "a3", now()),
             Err(RedeemError::Invalid)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 2);
@@ -1069,13 +803,13 @@ mod tests {
     #[test]
     fn revoked_invite_is_refused() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         let id = list(&conn).unwrap()[0].id.clone();
         assert!(revoke(&conn, &id, now()).unwrap());
         assert!(!revoke(&conn, &id, now()).unwrap());
         assert!(matches!(
-            redeem(&mut conn, &token, "carol", now()),
+            redeem(&conn, &token, "carol", now()),
             Err(RedeemError::Invalid)
         ));
         assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
@@ -1085,10 +819,10 @@ mod tests {
     #[test]
     fn unknown_token_is_refused_like_every_other_failure() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         assert!(matches!(
-            redeem(&mut conn, "orca_inv_nope", "dan", now()),
+            redeem(&conn, "orca_inv_nope", "dan", now()),
             Err(RedeemError::Invalid)
         ));
     }
@@ -1096,7 +830,7 @@ mod tests {
     #[test]
     fn taken_username_rolls_the_use_back() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         identities::users::insert(
             &conn,
             &identities::users::NewUser {
@@ -1110,20 +844,20 @@ mod tests {
         .unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         assert!(matches!(
-            redeem(&mut conn, &token, "Erin", now()),
+            redeem(&conn, &token, "Erin", now()),
             Err(RedeemError::UsernameTaken)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
-        redeem(&mut conn, &token, "erin2", now()).unwrap();
+        redeem(&conn, &token, "erin2", now()).unwrap();
     }
 
     #[test]
     fn grants_outside_the_catalog_are_refused_at_redeem() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["service:sonarr:request"], 1, now() + HOUR_MS);
         assert!(matches!(
-            redeem(&mut conn, &token, "frank", now()),
+            redeem(&conn, &token, "frank", now()),
             Err(RedeemError::Invalid)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
@@ -1141,9 +875,9 @@ mod tests {
             let (path, token, barrier) =
                 (path.clone(), token.clone(), std::sync::Arc::clone(&barrier));
             handles.push(std::thread::spawn(move || {
-                let mut conn = db::open_unencrypted(&path).unwrap();
+                let conn = db::open_unencrypted(&path).unwrap();
                 barrier.wait();
-                redeem(&mut conn, &token, &format!("racer{i}"), now())
+                redeem(&conn, &token, &format!("racer{i}"), now())
             }));
         }
         let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
@@ -1175,13 +909,13 @@ mod tests {
     #[test]
     fn redeemable_inviter_names_the_inviter_only_while_open() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         assert_eq!(
             redeemable_inviter(&conn, &token, now()).unwrap().as_deref(),
             Some("admin")
         );
-        redeem(&mut conn, &token, "gina", now()).unwrap();
+        redeem(&conn, &token, "gina", now()).unwrap();
         assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
     }
 
@@ -1204,10 +938,7 @@ mod tests {
         let err = validate_grants(&["role:admin".to_owned()], "user").unwrap_err();
         let text = err.to_string();
         assert!(text.contains("permission denied"), "{text}");
-        assert!(
-            !text.contains("admin") || contract::refusal::detail_enabled(),
-            "{text}"
-        );
+        assert!(!text.contains("admin"), "{text}");
     }
 
     #[test]

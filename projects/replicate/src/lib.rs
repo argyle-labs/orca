@@ -22,4 +22,34 @@ pub const fn allow_peer_delete(_: &::rusqlite::Connection, _: &str) -> bool {
 
 ::inventory::collect!(ReplicatedRegistration);
 
+#[derive(Debug, Clone, Copy)]
+pub struct SignedEntity {
+    pub name: &'static str,
+}
+
+::inventory::collect!(SignedEntity);
+
+#[must_use]
+pub fn is_signed(name: &str) -> bool {
+    ::inventory::iter::<SignedEntity>().any(|e| e.name == name)
+}
+
+pub type ApplyFn = fn(&::rusqlite::Connection);
+
+#[derive(Debug, Clone, Copy)]
+pub struct ReplicatedApplyHook {
+    pub table: &'static str,
+    pub apply: ApplyFn,
+}
+
+::inventory::collect!(ReplicatedApplyHook);
+
+pub fn run_apply_hooks(conn: &::rusqlite::Connection, table: &str) {
+    for hook in ::inventory::iter::<ReplicatedApplyHook> {
+        if hook.table == table {
+            (hook.apply)(conn);
+        }
+    }
+}
+
 pub mod replicate_table;

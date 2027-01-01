@@ -8,9 +8,11 @@ use contract::{BoxFuture, ToolCtx};
 
 pub use contract::backup::BackupOutcome;
 
-#[derive::orca_seam(
+#[orca::seam(
+    description = "Captures one kind of service's data as a backup payload and restores it.",
     path = contract::seam,
     domain = DOMAIN_KIND,
+    feeds = "backups",
     register = register_provider,
     deregister = deregister_provider,
     scope = Claimed,
@@ -21,41 +23,38 @@ pub use contract::backup::BackupOutcome;
     map_err = super::proxy::seam_error,
 )]
 pub trait BackupProvider: Send + Sync {
-    #[orca_seam(name)]
-    fn kind(&self) -> &str;
+    fn name(&self) -> &str;
 
-    #[orca_seam(field = title)]
     fn title(&self) -> &str {
-        self.kind()
+        self.name()
     }
 
-    #[orca_seam(proxy)]
+    #[orca(proxy)]
     fn instances(&self) -> Result<Vec<String>> {
         Ok(vec!["default".to_owned()])
     }
 
-    #[orca_seam(named, after = super::proxy::layout_or_flat)]
+    #[orca(named, after = super::proxy::layout_or_flat)]
     fn layout(&self, instance: &str) -> Vec<String> {
-        vec![self.kind().to_owned(), instance.to_owned()]
+        vec![self.name().to_owned(), instance.to_owned()]
     }
 
-    #[orca_seam(field = syncable)]
     fn syncable(&self) -> bool {
         false
     }
 
     fn backup<'a>(
         &'a self,
-        #[orca_seam(rename = "payload_dir")] payload_dir: &'a Path,
+        #[orca(rename = "payload_dir")] payload_dir: &'a Path,
         instance: &'a str,
-        #[orca_seam(skip)] ctx: &'a ToolCtx,
+        #[orca(skip)] ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<BackupOutcome>>;
 
     fn restore<'a>(
         &'a self,
-        #[orca_seam(rename = "payload_dir")] payload_dir: &'a Path,
+        #[orca(rename = "payload_dir")] payload_dir: &'a Path,
         instance: &'a str,
-        #[orca_seam(skip)] ctx: &'a ToolCtx,
+        #[orca(skip)] ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<()>>;
 }
 
@@ -64,8 +63,8 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn BackupProvider>>>> =
 
 pub fn register_provider(provider: Arc<dyn BackupProvider>) {
     let mut g = GLOBAL.write_now();
-    let kind = provider.kind().to_owned();
-    if let Some(slot) = g.iter_mut().find(|p| p.kind() == kind) {
+    let kind = provider.name().to_owned();
+    if let Some(slot) = g.iter_mut().find(|p| p.name() == kind) {
         *slot = provider;
     } else {
         g.push(provider);
@@ -77,13 +76,13 @@ pub fn providers() -> Vec<Arc<dyn BackupProvider>> {
 }
 
 pub fn provider(kind: &str) -> Option<Arc<dyn BackupProvider>> {
-    GLOBAL.read_now().iter().find(|p| p.kind() == kind).cloned()
+    GLOBAL.read_now().iter().find(|p| p.name() == kind).cloned()
 }
 
 pub fn deregister_provider(kind: &str) -> bool {
     let mut g = GLOBAL.write_now();
     let before = g.len();
-    g.retain(|p| p.kind() != kind);
+    g.retain(|p| p.name() != kind);
     before != g.len()
 }
 
@@ -97,7 +96,7 @@ mod tests {
     }
 
     impl BackupProvider for Fake {
-        fn kind(&self) -> &str {
+        fn name(&self) -> &str {
             &self.kind
         }
         fn instances(&self) -> Result<Vec<String>> {
@@ -136,13 +135,13 @@ mod tests {
         assert!(provider(kind).is_none());
         register_provider(Arc::new(Fake { kind: kind.into() }));
         let p = provider(kind).expect("registered");
-        assert_eq!(p.kind(), kind);
+        assert_eq!(p.name(), kind);
         assert_eq!(p.instances().unwrap(), vec!["a".to_owned(), "b".to_owned()]);
         assert_eq!(p.title(), kind, "title defaults to kind");
 
-        let before = providers().iter().filter(|p| p.kind() == kind).count();
+        let before = providers().iter().filter(|p| p.name() == kind).count();
         register_provider(Arc::new(Fake { kind: kind.into() }));
-        let after = providers().iter().filter(|p| p.kind() == kind).count();
+        let after = providers().iter().filter(|p| p.name() == kind).count();
         assert_eq!(before, 1);
         assert_eq!(after, 1);
 

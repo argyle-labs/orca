@@ -18,7 +18,7 @@ impl HostPlatform {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, verbatim)]
 pub enum MountProgram {
     LinuxMount,
     LinuxUmount,
@@ -48,7 +48,7 @@ impl MountProgram {
     }
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct ProgramCall {
     pub program: MountProgram,
     pub argv: Vec<String>,
@@ -63,7 +63,7 @@ impl ProgramCall {
     }
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub enum MountInvocation {
     OneShot(ProgramCall),
     Daemon(ProgramCall),
@@ -78,7 +78,7 @@ impl MountInvocation {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, verbatim)]
 pub enum CredentialDelivery {
     None,
     SealedFile,
@@ -90,7 +90,7 @@ pub struct MountCapabilities {
     pub credentials: CredentialDelivery,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, verbatim)]
 pub enum MountFeature {
     ReadOnly,
     LazyUnmount,

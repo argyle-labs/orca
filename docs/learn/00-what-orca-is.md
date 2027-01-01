@@ -26,16 +26,17 @@ See [`../single-binary.md`](../single-binary.md).
 
 ## Claim 2 — One verb, three surfaces
 
-A domain crate declares a verb once, with the `#[orca_tool]` macro. That one
-declaration emits:
+A domain crate declares a resource once, with `#[orca::object(resource = ...)]`
+([the orca macros](../orca-macros.md)). That one declaration emits:
 
 | Surface | What you get |
 |---|---|
-| CLI | `orca <noun> <verb>` as a clap subcommand |
-| REST | `/api/v1/<tool>` on `:12000` / `:12443`, and an OpenAPI entry |
+| CLI | `orca <resource> <verb>` as a clap subcommand |
+| REST | `/v1/<resource>` on `:12000` / `:12443`, and an OpenAPI entry |
 | MCP | a JSON-RPC tool an agentic client can call |
 
-The macro is the *sole* emitter of the OpenAPI path entries, which is why the
+Plugins add no surface: they implement seams that feed these resources. The
+macro is the sole emitter of the OpenAPI path entries, which is why the
 spec is never hand-maintained and never drifts from the code.
 
 This is the single most important structural fact about the codebase. It means
@@ -48,7 +49,7 @@ out-of-process plugin (**peacock**) that consumes the REST surface like any
 other client. That constraint is what keeps the API honest: anything the UI
 can do, the CLI and MCP can do, because there is nowhere else to put logic.
 
-Count of `orca_tool` references across the workspace, as of this writing: 343,
+Count of `orca::tool` references across the workspace, as of this writing: 343,
 concentrated most heavily in `projects/system` — lifecycle is the largest
 domain.
 
@@ -108,9 +109,9 @@ the spine above. `CRATE_RESPONSIBILITIES.md` is the north star for where code
 1. Confirm the binary and its version:
    `orca --version`
 2. Pick any noun from `orca --help` and find the crate that owns it:
-   `grep -rl "orca_tool" --include="*.rs" projects/ | xargs grep -l "<noun>"`
+   `grep -rl "resource = \"<noun>\"" --include="*.rs" projects/`
    You should land in a domain crate, never in `projects/server`.
-3. Ask the live daemon for the fleet's shape: `orca system list`. Each row is
+3. Ask the live daemon for the fleet's shape: `orca systems list`. Each row is
    a host running this same binary.
 4. Open `projects/db/src/ports.rs` and trace `http_port()`. Name the three
    resolution tiers without re-reading this lesson.

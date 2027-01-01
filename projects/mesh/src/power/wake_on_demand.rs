@@ -241,7 +241,7 @@ pub async fn open(link: Arc<dyn MemberLink>, request: WorkRequest<'_>) -> Result
     } = request;
     anyhow::ensure!(
         power_state::model_ports(peer_id)?.contains(&port),
-        "system {peer_id} does not serve models on port {port}; it lists its ports with system.power.config.upsert --model-ports"
+        "system {peer_id} does not serve models on port {port}"
     );
     ensure_awake(Arc::clone(&link), peer_id, action, wait).await?;
     power_state::refuse_if_asleep(peer_id)?;

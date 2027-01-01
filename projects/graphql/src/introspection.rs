@@ -2,7 +2,7 @@ use anyhow::Result;
 use graphql_parser::query::Type as GqlType;
 use utoipa::ToSchema;
 
-#[derive::orca_struct(omit_empty)]
+#[orca_macros::object(omit_empty)]
 #[derive(ToSchema)]
 pub struct GraphQlField {
     pub name: String,
@@ -12,7 +12,7 @@ pub struct GraphQlField {
     pub required: bool,
 }
 
-#[derive::orca_struct(verbatim)]
+#[orca_macros::object(verbatim)]
 #[derive(ToSchema)]
 pub struct GraphQlOperation {
     pub name: String,
@@ -23,7 +23,7 @@ pub struct GraphQlOperation {
     pub deprecated: bool,
 }
 
-#[derive::orca_struct(verbatim)]
+#[orca_macros::object(verbatim)]
 #[derive(ToSchema)]
 pub struct GraphQlType {
     pub name: String,
@@ -32,7 +32,7 @@ pub struct GraphQlType {
     pub fields: Vec<GraphQlField>,
 }
 
-#[derive::orca_struct(verbatim)]
+#[orca_macros::object(verbatim)]
 #[derive(ToSchema)]
 pub struct GraphQlEnum {
     pub name: String,
@@ -41,7 +41,7 @@ pub struct GraphQlEnum {
     pub values: Vec<String>,
 }
 
-#[derive::orca_struct(verbatim)]
+#[orca_macros::object(verbatim)]
 #[derive(ToSchema)]
 pub struct GraphQlInfo {
     pub repo: String,

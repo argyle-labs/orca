@@ -1,9 +1,8 @@
 use crate::StorageError;
-use derive::orca_async;
 use std::sync::{Arc, LazyLock, RwLock};
 use utils::sync::RwLockExt;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "Which way a replication relationship moves data. `bidirectional` = every member sends and receives; `one_way` = only `source` sends and every other member receives."
@@ -43,7 +42,7 @@ impl ReplicationMode {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "One member of a replication relationship, addressed by the endpoint id or name the provider registered and/or one of that endpoint's routes. A provider resolves `endpoint` first and falls back to matching `route` against its endpoints' routes; it never treats a route as an endpoint name."
 )]
@@ -72,7 +71,7 @@ impl ReplicationMember {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -84,7 +83,7 @@ pub enum MemberMode {
     ReceiveOnly,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -100,7 +99,7 @@ pub enum MemberState {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "One error a member reports for the replicated folder, with the path it concerns."
 )]
@@ -110,7 +109,7 @@ pub struct MemberError {
     pub message: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "Observed state of one member of a replication relationship."
 )]
@@ -131,7 +130,7 @@ pub struct MemberStatus {
     pub errors: Vec<MemberError>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "Observed sync health of one replication relationship, measured host-local and on-demand (never a poll-cache). The failover gate consults [`audit`] over this reading; `last_sync_ms` / `detail` are for display."
 )]
@@ -159,7 +158,7 @@ pub struct ReplicationStatus {
     pub members: Vec<MemberStatus>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -174,7 +173,7 @@ pub enum RepairAction {
     RecreatePath,
 }
 
-#[derive::orca_struct(eq, description = "What a `reconcile` or `repair` call changed.")]
+#[orca_macros::object(eq, description = "What a `reconcile` or `repair` call changed.")]
 pub struct ReplicationChange {
     pub provider: String,
     #[orca(description = "Members the provider changed.")]
@@ -183,7 +182,7 @@ pub struct ReplicationChange {
     pub detail: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -201,7 +200,7 @@ pub enum AuditCheck {
     PathMissing,
 }
 
-#[derive::orca_struct(eq, description = "One failed audit check.")]
+#[orca_macros::object(eq, description = "One failed audit check.")]
 pub struct AuditFinding {
     pub check: AuditCheck,
     #[orca(optional, description = "The member it concerns, if any.")]
@@ -209,7 +208,7 @@ pub struct AuditFinding {
     pub detail: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "Result of auditing a replication relationship against its declared mode. `passed` is true only when there are no findings."
 )]
@@ -357,7 +356,7 @@ fn finding(check: AuditCheck, member: &str, detail: &str) -> AuditFinding {
     }
 }
 
-#[orca_async]
+#[orca_macros::seam]
 pub trait ReplicationStatusProvider: Send + Sync {
     fn name(&self) -> &str;
 
@@ -456,20 +455,20 @@ pub const STATUS_OP: &str = "status";
 pub const RECONCILE_OP: &str = "reconcile";
 pub const REPAIR_OP: &str = "repair";
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 struct ReplicationStatusArgs {
     folder: String,
     members: Vec<ReplicationMember>,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 struct ReplicationReconcileArgs {
     folder: String,
     members: Vec<ReplicationMember>,
     mode: ReplicationMode,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 struct ReplicationRepairArgs {
     folder: String,
     members: Vec<ReplicationMember>,
@@ -561,7 +560,7 @@ impl ReplicationStatusProxy {
 }
 
 #[cfg(feature = "in-process")]
-#[orca_async]
+#[orca_macros::seam]
 impl ReplicationStatusProvider for ReplicationStatusProxy {
     fn name(&self) -> &str {
         &self.name
@@ -745,7 +744,7 @@ mod proxy_tests {
         name: String,
     }
 
-    #[orca_async]
+    #[orca_macros::seam]
     impl ReplicationStatusProvider for FakeSync {
         fn name(&self) -> &str {
             &self.name

@@ -94,13 +94,13 @@ pub fn self_fenced() -> bool {
     })
 }
 
-#[derive::orca_struct(copy, eq)]
+#[orca::object(copy, eq)]
 pub enum PowerState {
     Asleep,
     Awake,
 }
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 #[orca(default)]
 pub struct WakeTarget {
     #[orca(description = "MACs of the member's interfaces armed for magic-packet wake.")]
@@ -115,10 +115,10 @@ pub struct WakeTarget {
     pub model_ports: Option<Vec<u16>>,
 }
 
-#[derive::orca_struct(no_schema, rename_all = "camelCase")]
+#[orca::object(no_schema, rename_all = "camelCase")]
 pub struct PowerStateParams {
     pub state: PowerState,
-    #[serde(default)]
+    #[orca(default)]
     pub wake: WakeTarget,
 }
 
@@ -129,11 +129,7 @@ pub struct PeerAsleep {
 
 impl std::fmt::Display for PeerAsleep {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "system {} is asleep; wake it with system.power.wake",
-            self.peer_id
-        )
+        write!(f, "system {} is asleep", self.peer_id)
     }
 }
 
@@ -266,6 +262,7 @@ pub fn record_asleep(peer_id: &str, asserted: &WakeTarget) -> Result<()> {
         Ok(())
     })?;
     db::reachability::mark_asleep(peer_id, Instant::now());
+    crate::roster_facts::refresh();
     tracing::info!("[mesh] system {peer_id} is asleep; no traffic goes to it until it wakes");
     Ok(())
 }
@@ -275,6 +272,7 @@ pub fn record_awake(peer_id: &str) -> Result<()> {
         db::settings::delete(conn, &format!("{ASLEEP_PREFIX}{peer_id}"))?;
         Ok(())
     })?;
+    crate::roster_facts::refresh();
     if db::reachability::mark_awake(peer_id, Instant::now()) {
         tracing::info!("[mesh] system {peer_id} is awake");
         db::reachability::notify_reachable(peer_id);
@@ -375,6 +373,35 @@ pub fn asleep_since(peer_id: &str) -> Result<Option<i64>> {
     Ok(raw.and_then(|s| s.parse().ok()))
 }
 
+pub fn all_asleep_since() -> Result<std::collections::HashMap<String, i64>> {
+    let rows =
+        db::pool::with_pooled_or_open(|conn| db::settings::list_prefix(conn, ASLEEP_PREFIX))?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(key, since)| {
+            Some((
+                key.strip_prefix(ASLEEP_PREFIX)?.to_owned(),
+                since.parse().ok()?,
+            ))
+        })
+        .collect())
+}
+
+pub fn all_wake_macs() -> Result<std::collections::HashMap<String, Vec<String>>> {
+    let rows =
+        db::pool::with_pooled_or_open(|conn| db::settings::list_prefix(conn, WAKE_TARGET_PREFIX))?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(key, raw)| {
+            let target: WakeTarget = serde_json::from_str(&raw).ok()?;
+            Some((
+                key.strip_prefix(WAKE_TARGET_PREFIX)?.to_owned(),
+                target.macs,
+            ))
+        })
+        .collect())
+}
+
 pub fn wake_target(peer_id: &str) -> Result<Option<WakeTarget>> {
     let raw = db::pool::with_pooled_or_open(|conn| {
         db::settings::get(conn, &format!("{WAKE_TARGET_PREFIX}{peer_id}"))
@@ -383,7 +410,7 @@ pub fn wake_target(peer_id: &str) -> Result<Option<WakeTarget>> {
         .transpose()
 }
 
-#[derive::orca_struct(omit_empty)]
+#[orca::object(omit_empty)]
 pub struct AnnounceResult {
     pub id: String,
     pub error: Option<String>,
@@ -466,7 +493,6 @@ mod tests {
             record_asleep(&peer, &WakeTarget::default()).unwrap();
             let err = refuse_if_asleep(&peer).unwrap_err();
             assert!(is_asleep_error(&err));
-            assert!(err.to_string().contains("system.power.wake"));
             record_awake(&peer).unwrap();
             refuse_if_asleep(&peer).unwrap();
         });

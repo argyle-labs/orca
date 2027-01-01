@@ -1,0 +1,17 @@
+{
+  "Tagged_for_ShareItem.backend": "0.2.28",
+  "Tagged_for_ShareItem.credentialMasked": "0.2.28",
+  "Tagged_for_ShareItem.enabled": "0.2.28",
+  "Tagged_for_ShareItem.exported": "0.2.28",
+  "Tagged_for_ShareItem.fstype": "0.2.28",
+  "Tagged_for_ShareItem.health": "0.2.28",
+  "Tagged_for_ShareItem.id": "0.2.28",
+  "Tagged_for_ShareItem.mesh": "0.2.28",
+  "Tagged_for_ShareItem.mounts": "0.2.28",
+  "Tagged_for_ShareItem.name": "0.2.28",
+  "Tagged_for_ShareItem.options": "0.2.28",
+  "Tagged_for_ShareItem.repaired": "0.2.28",
+  "Tagged_for_ShareItem.replication": "0.2.28",
+  "Tagged_for_ShareItem.routes": "0.2.28",
+  "Tagged_for_ShareItem.syncTargets": "0.2.28"
+}

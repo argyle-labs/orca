@@ -70,7 +70,7 @@ fn resolve_global<T>(
         .and_then(|row| parse(&row.json))
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct HostStatusRow {
     pub snapshot_at_unix: i64,
     pub payload_json: String,

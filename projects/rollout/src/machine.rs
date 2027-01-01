@@ -1,6 +1,6 @@
 use crate::plan::{PlanState, RollTargetStatus, RolloutPlan};
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -26,7 +26,7 @@ pub enum ControlAction {
     Force,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "snake_case",

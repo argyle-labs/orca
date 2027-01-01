@@ -1,17 +1,2 @@
-service.create
-service.detail
-service.health
-service.instance.audit
 service.instance.create
-service.instance.delete
-service.instance.detail
-service.instance.endpoint.create
-service.instance.endpoint.delete
-service.instance.endpoint.list
-service.instance.endpoint.update
-service.instance.list
 service.instance.update
-service.list
-service.overview
-service.update
-service.view

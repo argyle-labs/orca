@@ -16,7 +16,6 @@ pub mod supervisor;
 pub mod system_detail_view;
 pub mod system_id;
 pub mod system_info;
-pub mod system_info_tool;
 pub mod system_info_types;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_caller;

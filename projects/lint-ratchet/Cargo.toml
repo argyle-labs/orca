@@ -11,7 +11,7 @@ name = "lint-ratchet"
 path = "src/main.rs"
 
 [dependencies]
-derive = { workspace = true }
+orca-macros = { workspace = true }
 environment = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -11,17 +11,17 @@ pub const DEFAULT_POLL_SECS: u64 = 300;
 pub const DEFAULT_CREDENTIAL_USERNAME: &str = "git";
 const POLL_RANGE: std::ops::RangeInclusive<u64> = 30..=86_400;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[orca::object(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum Scheme {
     Https,
     Ssh,
     File,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "The git repository that declares this fleet's configuration. orca watches it, validates and plans every new commit, and applies it or holds it for an approver."
+    description = "The git repository that declares this fleet's configuration. orca watches it, validates and plans every new commit, and applies it or holds it for an approver.",
 )]
 pub struct ConfigRepo {
     #[orca(
@@ -86,7 +86,7 @@ impl ConfigRepo {
     }
 }
 
-#[derive::orca_struct(args)]
+#[orca::object(args)]
 pub struct ConfigRepoUpsertArgs {
     #[arg(long)]
     #[orca(

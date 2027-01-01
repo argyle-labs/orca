@@ -1,6 +1,6 @@
 # Self-update restart
 
-After `system.update` swaps the binary in place, the daemon restarts itself
+After an update ([`POST /v1/systems/{id}/update`](api/systems.md#systems_update_create)) swaps the binary in place, the daemon restarts itself
 onto the new binary. `system::update::schedule_self_restart` spawns a short
 shell helper that performs the restart while the daemon keeps serving until the
 helper replaces it.

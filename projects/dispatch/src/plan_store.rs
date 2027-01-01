@@ -36,12 +36,53 @@ struct RecordedPlan {
 
 static PLANS: LazyLock<Mutex<HashMap<Id, RecordedPlan>>> = LazyLock::new(Default::default);
 
-#[derive::orca_struct(description = "The outcome of applying a reviewed plan.")]
+#[orca::object(description = "The outcome of applying a reviewed plan.")]
 pub struct PlanApplied {
     pub plan_id: Id,
     pub tool: String,
     #[orca(description = "The verb's own output.")]
     pub result: contract::JsonAny,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordedPlanView {
+    pub plan_id: Id,
+    pub tool: String,
+    pub summary: String,
+    pub changes: Vec<PlannedChange>,
+    pub confirmation: Confirmation,
+    pub refusals: Vec<PlanRefusal>,
+    pub expires_at_ms: i64,
+}
+
+#[must_use]
+pub fn held_by(ctx: &ToolCtx) -> Vec<RecordedPlanView> {
+    let Some(owner) = ctx.verified_caller().map(|c| c.user_id.clone()) else {
+        return Vec::new();
+    };
+    let now = utils::time::now_millis_since_epoch();
+    plans()
+        .iter()
+        .filter(|(_, p)| p.owner == owner && p.expires_at_ms > now)
+        .map(|(plan_id, p)| RecordedPlanView {
+            plan_id: plan_id.clone(),
+            tool: p.tool.clone(),
+            summary: p.summary.clone(),
+            changes: p.changes.clone(),
+            confirmation: p.confirmation.clone(),
+            refusals: p.refusals.clone(),
+            expires_at_ms: p.expires_at_ms,
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn dismiss(plan_id: &Id, ctx: &ToolCtx) -> bool {
+    let Some(owner) = ctx.verified_caller().map(|c| c.user_id.clone()) else {
+        return false;
+    };
+    let now = utils::time::now_millis_since_epoch();
+    take_live(plan_id, now, &owner).is_some()
 }
 
 fn recordable_owner(ctx: &ToolCtx) -> Option<String> {
@@ -114,7 +155,7 @@ pub(crate) fn record(tool: &str, args: &Value, ctx: &ToolCtx, result: Value) -> 
     });
     if let Some((id, expires_at_ms)) = plan_id {
         plan.plan_id = Some(id);
-        plan.expires_at_ms = Some(expires_at_ms);
+        plan.expires_at = Some(utils::time::Timestamp::at_unix_millis(expires_at_ms));
     }
     serde_json::to_value(&plan).unwrap_or(result)
 }
@@ -187,7 +228,7 @@ fn take_live(plan_id: &Id, now: i64, owner: &str) -> Option<RecordedPlan> {
 fn take_for(plan_id: &Id, ctx: &ToolCtx, confirmation: Option<&str>) -> Result<RecordedPlan> {
     let Some(owner) = ctx.verified_caller().map(|c| c.user_id.clone()) else {
         return Err(OrcaError::forbidden(
-            "plan.apply needs a signed-in caller: plans belong to the user who made them",
+            "applying a plan needs a signed-in caller: plans belong to the user who made them",
         )
         .with_code(contract::ErrorCode::PlanCallerRequired)
         .into());
@@ -344,7 +385,9 @@ mod tests {
         );
         assert_eq!(out["risk"], "medium");
         assert_eq!(out["confirmation"], json!({ "kind": "click" }));
-        assert!(out["expiresAtMs"].as_i64().unwrap() > utils::time::now_millis_since_epoch());
+        let expires: utils::time::Timestamp =
+            serde_json::from_value(out["expiresAt"].clone()).expect("expiresAt");
+        assert!(expires > utils::time::now());
         let id: Id = serde_json::from_value(out["planId"].clone()).expect("planId");
         let recorded = plans().remove(&id).expect("recorded");
         assert_eq!(recorded.args, json!({ "x": 1 }));

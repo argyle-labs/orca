@@ -1,7 +1,9 @@
 use super::Session;
 use crate::sessions::ledger::fmt_tokens;
+use ::model::discovery::backend_models;
 use ::model::{
-    ClaudeBackend, LMStudioBackend, Message, ModelBackend, build_backend, estimate_context_window,
+    LMStudioBackend, Message, ModelBackend, RemoteBackend, TaskKind, build_backend,
+    estimate_context_window, select_for_task,
 };
 use anyhow::{Context, Result};
 use colored::Colorize;
@@ -257,20 +259,8 @@ impl Session {
             Err(_) => self.out(&"  LM Studio: not reachable".dimmed().to_string()),
         }
 
-        if self.config.anthropic_api_key.is_some() {
-            for m in [
-                "claude-sonnet-4-6",
-                "claude-opus-4-6",
-                "claude-haiku-4-5-20251001",
-            ] {
-                all.push((format!("claude:{m}"), m.to_owned()));
-            }
-        } else {
-            self.out(
-                &"  Claude: no API key (run `orca login`)"
-                    .dimmed()
-                    .to_string(),
-            );
+        for m in backend_models().await {
+            all.push((format!("backend:{}:{}", m.backend, m.id), m.id));
         }
 
         if all.is_empty() {
@@ -283,7 +273,7 @@ impl Session {
             let marker = if current.ends_with(
                 display
                     .trim_start_matches("lmstudio:")
-                    .trim_start_matches("claude:"),
+                    .trim_start_matches("backend:"),
             ) || current == *display
             {
                 "●"
@@ -305,15 +295,22 @@ impl Session {
     }
 
     async fn cmd_escalate(&mut self, question: &str) -> Result<()> {
-        let api_key = self
-            .config
-            .anthropic_api_key
-            .clone()
-            .context("no API key — run `orca login` first")?;
+        let offered = backend_models().await;
+        let target = select_for_task(&offered, TaskKind::Reasoning)
+            .context("no model backend plugin offers a model to escalate to")?;
+        let model = target.id.clone();
 
-        self.out(&"↑ escalating to Claude…".yellow().to_string());
+        self.out(
+            &format!("↑ escalating to {}:{model}…", target.backend)
+                .yellow()
+                .to_string(),
+        );
 
-        let claude = ClaudeBackend::new(api_key, "claude-sonnet-4-6");
+        let remote = RemoteBackend::new(
+            target.backend.clone(),
+            model.clone(),
+            ::model::models::backend_api_key(&target.backend, &model),
+        );
         let msgs = vec![Message::user(question)];
         let cancel = CancellationToken::new();
         let cancel_clone = cancel.clone();
@@ -321,7 +318,7 @@ impl Session {
             tokio::signal::ctrl_c().await.ok();
             cancel_clone.cancel();
         });
-        let response = claude
+        let response = remote
             .chat(
                 ::model::Prompt {
                     messages: &msgs,
@@ -340,17 +337,12 @@ impl Session {
         if let Some(log) = &mut self.log {
             log.append("user", "escalate", question, &["escalation"])
                 .ok();
-            log.append(
-                "assistant",
-                "claude-sonnet-4-6",
-                &response.text,
-                &["escalation"],
-            )
-            .ok();
+            log.append("assistant", &model, &response.text, &["escalation"])
+                .ok();
         }
 
         self.messages.push(Message::user(format!(
-            "[escalated to Claude]\nQuestion: {question}"
+            "[escalated to {model}]\nQuestion: {question}"
         )));
         self.messages.push(Message::Assistant {
             text: Some(response.text),
@@ -598,13 +590,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn escalate_without_api_key_errors() {
+    async fn escalate_without_a_model_backend_errors() {
         let (mut s, _buf, _tmp) = test_session().await;
         let err = s
             .handle_command("/escalate why is the sky blue")
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("no API key"));
+        assert!(
+            err.to_string()
+                .contains("no model backend plugin offers a model")
+        );
     }
 
     #[tokio::test]
@@ -778,18 +773,46 @@ mod tests {
         s.handle_command("/models").await.unwrap();
         let out = session_output(&buf);
         assert!(out.contains("LM Studio: not reachable"));
-        assert!(out.contains("Claude: no API key"));
         assert!(out.contains("no models available"));
     }
 
+    struct Offers;
+    impl contract::model_backend::ModelBackendProvider for Offers {
+        fn name(&self) -> &'static str {
+            "session-offers"
+        }
+        fn catalog(
+            &self,
+            _query: contract::model_backend::CatalogQuery,
+        ) -> contract::BoxFuture<'_, Result<Vec<contract::model_backend::ModelOffer>>> {
+            Box::pin(async {
+                Ok(vec![contract::model_backend::ModelOffer {
+                    id: "big".into(),
+                    supports_tools: true,
+                    is_reasoning: false,
+                    context_window: 1000,
+                    preferred_tasks: vec![TaskKind::Chat],
+                    rank: 1,
+                }])
+            })
+        }
+        fn chat(
+            &self,
+            _request: contract::model_backend::PromptRequest,
+        ) -> contract::BoxFuture<'_, Result<contract::model_backend::ChatReply>> {
+            Box::pin(async { Ok(contract::model_backend::ChatReply::default()) })
+        }
+    }
+
     #[tokio::test]
-    async fn models_command_lists_claude_when_api_key_present() {
+    async fn models_command_lists_what_a_model_backend_offers() {
+        contract::model_backend::register_backend(std::sync::Arc::new(Offers));
         let (mut s, buf, _tmp) = test_session().await;
-        s.config.anthropic_api_key = Some("sk-test".into());
         s.handle_command("/models").await.unwrap();
+        contract::model_backend::deregister_backend("session-offers");
         let out = session_output(&buf);
         assert!(out.contains("Available models:"));
-        assert!(out.contains("claude:claude-sonnet-4-6"));
+        assert!(out.contains("backend:session-offers:big"));
         assert!(out.contains("use /model <spec> to switch"));
     }
 

@@ -1,0 +1,6 @@
+areas.bulk_patch
+areas.create
+areas.delete
+areas.get
+areas.list
+areas.patch

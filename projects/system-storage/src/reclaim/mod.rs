@@ -18,7 +18,7 @@ const REMOVAL_ORDER: [ResourceKind; 4] = [
     ResourceKind::Network,
 ];
 
-#[derive::orca_struct(eq, description = "The build cache step of a reclaim.")]
+#[orca::object(eq, description = "The build cache step of a reclaim.")]
 pub struct BuildCacheStep {
     pub keep_bytes: u64,
     #[orca(
@@ -37,7 +37,7 @@ pub struct BuildCacheStep {
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(no_clone, description = "One provider's reclaim, planned or applied.")]
+#[orca::object(no_clone, description = "One provider's reclaim, planned or applied.")]
 pub struct ProviderReclaim {
     pub provider: String,
     pub dry_run: bool,

@@ -3,6 +3,7 @@
 Thanks for working on orca. This page is the short, current version of how a
 change lands. For a codebase orientation, start with the
 [developer tour](docs/dev/00-tour.md).
+The v1 resource model plan is in [docs/dev/resource-model.md](docs/dev/resource-model.md).
 
 ## Branch & PR workflow
 

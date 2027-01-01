@@ -10,9 +10,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, on};
 use contract::ToolCtx;
 use contract::resource::Method;
+use contract::transport::{CallerTransport, ReplyHeaders};
+use schemars::Schema;
 use tool_registry::resource::{
-    FrameSink, OpenApiDocument, OpenApiOperation, OpenApiResponse, RestRequest, RestRoute,
-    RestWatch, WATCH_FIELD, WatchCaller, openapi, rest_routes, watch_route,
+    ERROR_COMPONENT, FrameSink, OpenApiDocument, OpenApiOperation, OpenApiResponse, OpenApiTag,
+    RestRequest, RestRoute, RestWatch, WATCH_FIELD, WatchCaller, error_responses, openapi,
+    reference, rest_routes, security, watch_route,
 };
 
 use crate::registry::{HttpCaller, UnboundCaller, http_caller_ctx};
@@ -39,6 +42,11 @@ pub struct WatchCall {
 impl WatchCall {
     pub async fn run(self, frames: &mut dyn FrameSink) -> anyhow::Result<()> {
         (self.watch)(self.request, &self.caller, &crate::DISPATCHER, frames).await
+    }
+
+    #[must_use]
+    pub fn role(&self) -> Option<String> {
+        self.caller.ctx.caller().map(|caller| caller.role)
     }
 }
 
@@ -88,6 +96,9 @@ struct V1Request {
     caller: Option<Extension<contract::CallerIdentity>>,
     in_person: Option<Extension<contract::InPersonSession>>,
     unbound: Option<Extension<UnboundCaller>>,
+    peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    tls: Option<Extension<contract::transport::TlsTransport>>,
+    session: Option<Extension<contract::transport::CallerSession>>,
     headers: HeaderMap,
     query: Query<Vec<(String, String)>>,
 }
@@ -102,17 +113,37 @@ const fn filter(method: Method) -> axum::routing::MethodFilter {
 }
 
 fn json_reply(status: StatusCode, body: Vec<u8>) -> Response {
-    (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
+    (
+        status,
+        [(
+            header::CONTENT_TYPE,
+            utils::mime::ContentType::Json.as_str(),
+        )],
+        body,
+    )
+        .into_response()
 }
 
-fn error_reply(err: &anyhow::Error) -> Response {
-    let body = contract::api::ApiError::from(err);
+fn error_reply(err: &anyhow::Error, ctx: &ToolCtx) -> Response {
+    let role = ctx.caller().map(|caller| caller.role);
+    let body = contract::api::ApiError::from(err).for_role(role.as_deref());
     let status =
         StatusCode::from_u16(body.code.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json_reply(status, serde_json::to_vec(&body).unwrap_or_default())
 }
 
-fn request_ctx(state: &V1State, request: V1Request) -> (ToolCtx, Vec<(String, String)>) {
+fn forwarded_for(headers: &HeaderMap) -> Vec<String> {
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(str::to_owned))
+        .collect()
+}
+
+fn request_ctx(
+    state: &V1State,
+    request: V1Request,
+) -> (ToolCtx, Vec<(String, String)>, ReplyHeaders) {
     let correlation_id = request
         .headers
         .get("x-correlation-id")
@@ -120,7 +151,7 @@ fn request_ctx(state: &V1State, request: V1Request) -> (ToolCtx, Vec<(String, St
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let ctx = http_caller_ctx(
+    let mut ctx = http_caller_ctx(
         &state.ctx,
         HttpCaller {
             caller: request.caller.map(|Extension(c)| c),
@@ -129,8 +160,38 @@ fn request_ctx(state: &V1State, request: V1Request) -> (ToolCtx, Vec<(String, St
             correlation_id,
         },
     );
+    let session_id = request.session.map(|Extension(s)| s.0);
+    if let Some(session_id) = &session_id {
+        let fresh = contract::transport::fresh_factors(session_id);
+        ctx.set_step_up(fresh.step_up);
+        ctx.set_second_factor(fresh.second_factor);
+    }
+    if let Some(Extension(axum::extract::ConnectInfo(peer))) = request.peer {
+        ctx.register_service(CallerTransport {
+            peer,
+            tls: request.tls.is_some(),
+            forwarded_for: forwarded_for(&request.headers),
+            session_id,
+            host: request
+                .headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+        });
+    }
+    let reply = ReplyHeaders::default();
+    ctx.register_service(reply.clone());
     let Query(query) = request.query;
-    (ctx, query)
+    (ctx, query, reply)
+}
+
+fn with_reply_headers(mut reply: Response, headers: &ReplyHeaders) -> Response {
+    for (name, value) in headers.take() {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+            reply.headers_mut().append(name, value);
+        }
+    }
+    reply
 }
 
 async fn serve(
@@ -140,16 +201,17 @@ async fn serve(
     request: V1Request,
     body: Bytes,
 ) -> Response {
-    let (ctx, query) = request_ctx(&state, request);
+    let (ctx, query, headers) = request_ctx(&state, request);
     let call = RestRequest {
         id,
         query,
         body: body.to_vec(),
     };
-    let mut reply = match (route.call)(call, &ctx, &crate::DISPATCHER).await {
+    let reply = match (route.call)(call, &ctx, &crate::DISPATCHER).await {
         Ok(out) => json_reply(StatusCode::OK, out),
-        Err(e) => error_reply(&e),
+        Err(e) => error_reply(&e, &ctx),
     };
+    let mut reply = with_reply_headers(reply, &headers);
     if route.sensitive {
         reply.headers_mut().insert(
             header::CACHE_CONTROL,
@@ -189,7 +251,7 @@ async fn serve_or_watch(
         return serve(route, state, None, v1, body).await;
     }
     let headers = v1.headers.clone();
-    let (ctx, mut query) = request_ctx(&state, v1);
+    let (ctx, mut query, _) = request_ctx(&state, v1);
     query.retain(|(key, _)| key != WATCH_FIELD);
     let request = RestRequest {
         id: None,
@@ -197,7 +259,7 @@ async fn serve_or_watch(
         body: Vec::new(),
     };
     if let Err(e) = authorize_watch(route, &request, &ctx).await {
-        return error_reply(&e);
+        return error_reply(&e, &ctx);
     }
     let call = WatchCall {
         watch,
@@ -243,37 +305,54 @@ fn method_router(route: &'static RestRoute) -> MethodRouter<V1State> {
 #[must_use]
 pub fn document() -> OpenApiDocument {
     let mut document = openapi();
+    let error = reference(ERROR_COMPONENT);
+    document.tags.push(OpenApiTag {
+        name: DECLARED_TAG.to_owned(),
+        description: None,
+    });
     for entry in crate::routes::entries().filter(|entry| entry.mount.documented()) {
         document
             .paths
-            .entry(entry.served_path())
+            .entry(entry.path.to_owned())
             .or_default()
-            .insert(entry.method.as_str().to_owned(), declared_operation(entry));
+            .insert(
+                entry.method.as_str().to_owned(),
+                declared_operation(entry, &error),
+            );
     }
     document
 }
 
-fn declared_operation(entry: &crate::routes::RouteEntry) -> OpenApiOperation {
+fn declared_operation(entry: &crate::routes::RouteEntry, error: &Schema) -> OpenApiOperation {
+    let mut responses = error_responses(error);
+    responses.insert(
+        "default".to_owned(),
+        OpenApiResponse {
+            description: entry.name.to_owned(),
+            content: std::collections::BTreeMap::new(),
+        },
+    );
     OpenApiOperation {
         operation_id: entry.name.to_owned(),
         summary: entry.name.to_owned(),
+        description: entry.name.to_owned(),
         tags: vec![DECLARED_TAG.to_owned()],
+        security: match entry.auth {
+            crate::routes::RouteAuth::Public => Vec::new(),
+            crate::routes::RouteAuth::Session | crate::routes::RouteAuth::Role(_) => security(),
+        },
         parameters: Vec::new(),
         request_body: None,
-        responses: std::collections::BTreeMap::from([(
-            "default".to_owned(),
-            OpenApiResponse {
-                description: entry.name.to_owned(),
-                content: std::collections::BTreeMap::new(),
-            },
-        )]),
+        needs: tool_registry::Needs::default(),
+        responses,
         sensitive: false,
+        watch: false,
     }
 }
 
 const DECLARED_TAG: &str = "routes";
 
-#[derive::orca_route(GET, "/v1/openapi.json", auth = Session, mount = Rest, crate = crate)]
+#[orca::route("/v1/openapi.json", auth = Session, mount = Rest, crate = crate)]
 async fn spec() -> Response {
     json_reply(
         StatusCode::OK,

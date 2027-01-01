@@ -1,7 +1,9 @@
 use std::fs;
+
+use environment::{EntryPoint, OrcaEnv};
 use std::path::{Path, PathBuf};
 
-fn main() {
+fn main() -> Result<(), String> {
     let manifest = env!("CARGO_MANIFEST_DIR");
 
     let kind = build_env::build_kind();
@@ -28,9 +30,36 @@ fn main() {
         sha.as_deref().unwrap_or("local")
     );
 
+    let env = OrcaEnv::load(EntryPoint::Tool).map_err(|report| report.to_string())?;
+    let generated = link_all::generate(Path::new(manifest))?;
+    let out_dir = env.out_dir.as_ref().ok_or("OUT_DIR is unset")?;
+    verify_committed(
+        &Path::new(manifest).join("src/link_all.rs"),
+        &out_dir.join("link_all.rs"),
+        &generated.source,
+    )?;
+    for path in &generated.watched {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed={}", build_env::BUILD_KIND);
     println!("cargo:rerun-if-env-changed={}", build_env::BUILD_SHA);
+    Ok(())
+}
+
+fn verify_committed(committed: &Path, emitted: &Path, source: &str) -> Result<(), String> {
+    println!("cargo:rerun-if-changed={}", committed.display());
+    let current =
+        fs::read_to_string(committed).map_err(|e| format!("read {}: {e}", committed.display()))?;
+    if current == source {
+        return Ok(());
+    }
+    fs::write(emitted, source).map_err(|e| format!("write {}: {e}", emitted.display()))?;
+    Err(format!(
+        "link_all.rs is stale: run `cp {} {}` and commit",
+        emitted.display(),
+        committed.display()
+    ))
 }
 
 fn repo_root(manifest: &str) -> PathBuf {

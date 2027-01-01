@@ -168,10 +168,10 @@ pub fn record(conn: &Connection, outcome: &WatchOutcome, now: i64) -> Result<Wat
     let mut recorded = WatchRecorded::default();
     for row in &outcome.releases {
         if let Some(err) = &row.error {
-            let key = format!("feed:{}:{}", row.artifact.key(), row.channel.as_marker());
+            let key = format!("feed:{}:{}", row.artifact.key(), row.channel.as_str());
             if store::should_notify(conn, &key, err, now)? {
                 recorded.notices.push((
-                    format!("{} ({})", row.artifact.label(), row.channel.as_marker()),
+                    format!("{} ({})", row.artifact.label(), row.channel.as_str()),
                     err.clone(),
                 ));
             }
@@ -443,7 +443,7 @@ async fn watch_tick(base: Arc<contract::ToolCtx>) -> Result<()> {
                 "{} {} planned ({})",
                 plan.artifact.label(),
                 plan.version,
-                plan.channel.as_marker()
+                plan.channel.as_str()
             ),
             plan_summary(plan),
         )

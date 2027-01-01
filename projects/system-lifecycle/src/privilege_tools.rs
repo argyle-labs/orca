@@ -1,8 +1,7 @@
-use derive_tool::orca_tool;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-#[derive::orca_struct(description = "One parsed privilege rule, from either sudoers or doas.")]
+#[orca::object(description = "One parsed privilege rule, from either sudoers or doas.")]
 pub struct PrivilegeRule {
     #[orca(description = "File the rule came from.")]
     pub source: String,
@@ -24,7 +23,7 @@ pub struct PrivilegeRule {
     pub raw: String,
 }
 
-#[derive::orca_struct(description = "A finding worth acting on.")]
+#[orca::object(description = "A finding worth acting on.")]
 pub struct PrivilegeFinding {
     #[orca(
         description = "Machine-readable class: `dangling_target`, `sole_grant`, `nopasswd_all`, or `no_group_grant`."
@@ -40,7 +39,7 @@ pub struct PrivilegeFinding {
     pub detail: String,
 }
 
-#[derive::orca_struct(default, description = "Result of an audit on one host.")]
+#[orca::object(default, description = "Result of an audit on one host.")]
 pub struct PrivilegeAudit {
     pub host: String,
     #[orca(description = "Every rule parsed, in discovery order.")]
@@ -53,16 +52,6 @@ pub struct PrivilegeAudit {
     pub unreadable: Vec<String>,
     #[orca(description = "True when every discovered file was readable.")]
     pub complete: bool,
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct IdentityPrivilegeAuditArgs {
-    #[arg(long)]
-    #[orca(
-        description = "Override the filesystem root to audit. Primarily for tests; defaults to `/`."
-    )]
-    pub root: Option<String>,
 }
 
 fn strip_comment(line: &str) -> &str {
@@ -380,60 +369,213 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
     }
 }
 
-#[orca_tool(
-    id = "95841d87-3b23-7907-9b52-d9b0616abd34",
-    domain = "identity.privilege",
-    verb = "audit",
-    role = "read",
-    remote_admin = true,
-    description = "Report every sudo/doas grant on the host this runs on, flagging dangling targets and sole grants. Pure filesystem read: `audit` is a read-shaped verb, so it is neither gated nor a mutation. `role = \"read\"` because the grant list maps out which accounts can become root."
-)]
-fn identity_privilege_audit(
-    args: IdentityPrivilegeAuditArgs,
-    ctx: &contract::ToolCtx,
-) -> PrivilegeAudit {
-    let root = args
-        .root
-        .filter(|_| ctx.service::<mesh::RelayingPeer>().is_err());
-    let live = root.is_none();
-    let root = PathBuf::from(root.unwrap_or_else(|| "/".to_owned()));
-    let mut audit = audit_root(&root, system::host_identity::hostname().to_owned());
-    if live {
-        #[cfg(target_os = "linux")]
-        for check in crate::sysadmin::sudoers_drift() {
-            audit.findings.push(sudoers_finding(check));
-        }
-        audit.findings.sort_by_key(|f| severity_rank(&f.severity));
+const AUDIT: &str = "identity-privilege";
+
+fn live_audit() -> PrivilegeAudit {
+    let mut audit = audit_root(Path::new("/"), system::host_identity::hostname().to_owned());
+    #[cfg(target_os = "linux")]
+    for check in crate::sysadmin::sudoers_drift() {
+        audit.findings.push(sudoers_finding(check));
     }
+    audit.findings.sort_by_key(|f| severity_rank(&f.severity));
     audit
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct IdentityPrivilegeRepairArgs {
-    #[arg(long)]
-    pub service_user: Option<String>,
+fn audit_findings() -> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>>
+{
+    Box::pin(async {
+        Ok(live_audit()
+            .findings
+            .into_iter()
+            .map(|f| contract::diagnostics::Finding {
+                id: format!(
+                    "{}:{}:{}",
+                    f.kind,
+                    f.principal,
+                    f.source.clone().unwrap_or_default()
+                ),
+                provider: AUDIT.to_owned(),
+                severity: match f.severity.as_str() {
+                    "high" => contract::diagnostics::Severity::Crit,
+                    "medium" => contract::diagnostics::Severity::Warn,
+                    _ => contract::diagnostics::Severity::Info,
+                },
+                title: format!("{} grant for {}", f.kind, f.principal),
+                detail: f.detail,
+                repair: None,
+            })
+            .collect())
+    })
 }
 
-const fn neutralize_privilege_repair(_args: &mut IdentityPrivilegeRepairArgs) {}
+pub fn register_audit() {
+    contract::diagnostics::register_audit(AUDIT, audit_findings);
+}
 
-#[orca_tool(
-    id = "cd0ddf68-e6da-7ccd-b0f1-0ae5e3332788",
-    domain = "identity.privilege",
-    verb = "repair",
-    role = "admin",
-    local_only = true,
-    data_mutation = false,
-    core_planned = false,
-    dry_run_aware = true,
-    dry_run_neutralize = neutralize_privilege_repair,
-    description = "Rewrite only `/etc/sudoers.d/orca` (and its Unraid flash copy and boot block) for the service user. `dryRun` returns the current and rendered bodies and their line diff without writing.",
+#[orca::object(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "What a repair fixes."
 )]
-fn identity_privilege_repair(
-    args: IdentityPrivilegeRepairArgs,
+pub enum RepairKind {
+    #[default]
+    #[orca(description = "The sudoers drop-in and, on a workstation, the power grants.")]
+    Privilege,
+    #[orca(description = "Remove rebuildable data: caches, build output, idle worktrees.")]
+    DiskCleanup,
+    #[orca(description = "Cap and rotate runaway logs.")]
+    LogRepair,
+}
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Repair one thing on a system; `dryRun` returns the plan."
+)]
+pub struct RepairBody {
+    #[arg(long)]
+    #[orca(description = "Why the repair runs; kept in the audit log.")]
+    pub reason: String,
+    #[arg(long, value_enum, default_value = "privilege")]
+    #[orca(default)]
+    pub kind: RepairKind,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "`privilege`: the service user; defaults to the one the sudoers drop-in names."
+    )]
+    pub service_user: Option<String>,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub cleanup: system_storage::disk_guard::DiskCleanupArgs,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub logs: system_storage::log_guard::DiskLogsRepairArgs,
+}
+
+#[orca::object(
+    default,
+    description = "What a privilege repair found and changed: the sudoers drop-in and, on a workstation, the power grants."
+)]
+pub struct PrivilegeRepair {
+    pub sudoers: crate::sysadmin::SudoersRepairPlan,
+    #[orca(default)]
+    pub granted: Vec<String>,
+    #[orca(default)]
+    pub not_granted: Vec<String>,
+}
+
+#[orca::object(verbatim, description = "What a repair did, by kind.")]
+#[orca(untagged)]
+pub enum RepairOutput {
+    Privilege(PrivilegeRepair),
+    DiskCleanup(system_storage::disk_guard::DiskCleanupReport),
+    LogRepair(system_storage::log_guard::LogRepairReport),
+}
+
+#[orca::object(plain, sub_of = "systems/repair")]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemsRepair;
+
+fn power_grants(user: &str) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    let grants = mesh::power::grants::install(user)?;
+    Ok((grants.granted, grants.not_granted))
+}
+
+fn repair_privilege(user: Option<String>, execute: bool) -> anyhow::Result<PrivilegeRepair> {
+    let sudoers = crate::sysadmin::sudoers_repair(user, execute)?;
+    let (granted, not_granted) = if execute {
+        power_grants(&sudoers.user)?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    Ok(PrivilegeRepair {
+        sudoers,
+        granted,
+        not_granted,
+    })
+}
+
+const fn applied(value: RepairOutput) -> contract::api::Mutation<RepairOutput> {
+    contract::api::Mutation::Applied { value }
+}
+
+fn planned(plan: contract::plan::ExecutionPlan) -> contract::api::Mutation<RepairOutput> {
+    contract::api::Mutation::Plan {
+        plan: Box::new(plan),
+    }
+}
+
+async fn repair_here(
+    body: RepairBody,
     ctx: &contract::ToolCtx,
-) -> anyhow::Result<crate::sysadmin::SudoersRepairPlan> {
-    crate::sysadmin::sudoers_repair(args.service_user, !ctx.dry_run())
+) -> anyhow::Result<contract::api::Mutation<RepairOutput>> {
+    use system_storage::{disk_guard, log_guard};
+    let execute = !ctx.dry_run();
+    Ok(match body.kind {
+        RepairKind::Privilege => applied(RepairOutput::Privilege(repair_privilege(
+            body.service_user,
+            execute,
+        )?)),
+        RepairKind::DiskCleanup => {
+            let cfg = tokio::task::spawn_blocking(disk_guard::load).await?;
+            let env = disk_guard::CleanupEnv::from_ctx(ctx)
+                .ok_or_else(|| anyhow::anyhow!("this system has no home directory to clean"))?;
+            if !execute {
+                return Ok(planned(
+                    disk_guard::surveyed_plan(body.cleanup, cfg, env).await?,
+                ));
+            }
+            let report = if body.cleanup.items.is_empty() {
+                disk_guard::clean(body.cleanup.selected(), cfg, env).await?
+            } else {
+                disk_guard::execute(body.cleanup.items, cfg, env).await?
+            };
+            applied(RepairOutput::DiskCleanup(report))
+        }
+        RepairKind::LogRepair if !execute => planned(log_guard::repair_plan(&body.logs)?),
+        RepairKind::LogRepair => {
+            let actions = if body.logs.actions.is_empty() {
+                let cfg = tokio::task::spawn_blocking(disk_guard::load).await?;
+                log_guard::auto_actions(&log_guard::audit(&cfg).await.findings)
+            } else {
+                body.logs.actions
+            };
+            applied(RepairOutput::LogRepair(log_guard::repair(actions).await))
+        }
+    })
+}
+
+impl contract::resource::SubResource for SystemsRepair {
+    type Of = mesh::MeshInstance;
+    type Body = RepairBody;
+    type Output = RepairOutput;
+    const SENSITIVE: bool = true;
+
+    fn reason(body: &RepairBody) -> Option<&str> {
+        Some(&body.reason)
+    }
+
+    fn post(
+        key: mesh::systems::SystemKey,
+        body: RepairBody,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, anyhow::Result<contract::api::Mutation<RepairOutput>>> {
+        Box::pin(async move {
+            if key.id.as_str() != system::host_identity::machine_id() {
+                let id = key.id.to_string();
+                let args = orca::tool_registry::resource::PostArgs { key, body };
+                return dispatch::cli::exec_remote::<
+                    orca::tool_registry::resource::SubPostTool<Self>,
+                >(&id, args, ctx)
+                .await;
+            }
+            repair_here(body, ctx).await
+        })
+    }
 }
 
 #[cfg(test)]
