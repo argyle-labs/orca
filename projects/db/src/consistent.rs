@@ -150,12 +150,23 @@ fn op<R: TableRow>(op: RowOp) -> TableOp {
     }
 }
 
+fn key_column<R: TableRow>() -> &'static str {
+    R::KEY.first().copied().unwrap_or_default()
+}
+
+fn sole_key<R: TableRow>(row: &R) -> rusqlite::Result<rusqlite::types::Value> {
+    row.key()?
+        .into_iter()
+        .next()
+        .ok_or(rusqlite::Error::InvalidQuery)
+}
+
 pub fn registered<R: TableRow>() -> Result<&'static ConsistentTable> {
     let table = ::inventory::iter::<ConsistentTable>()
         .find(|table| table.table == R::TABLE)
         .ok_or_else(|| anyhow::anyhow!("`{}` is not a consistent table", R::TABLE))?;
     anyhow::ensure!(
-        table.columns == R::WRITTEN && table.key == R::KEY,
+        table.columns == R::WRITTEN && table.key == key_column::<R>(),
         "`{}` declares columns that differ from its row",
         R::TABLE
     );
@@ -180,14 +191,14 @@ impl TableOp {
             .map(|(column, cell)| ((*column).to_owned(), cell))
             .collect();
         Ok(op::<R>(RowOp::Update {
-            key: row.key()?.into(),
+            key: sole_key(row)?.into(),
             set,
         }))
     }
 
     pub fn compare_delete<R: TableRow>(row: &R) -> rusqlite::Result<Self> {
         Ok(op::<R>(RowOp::CompareDelete {
-            key: row.key()?.into(),
+            key: sole_key(row)?.into(),
             expected: cells(row)?,
         }))
     }
@@ -873,7 +884,11 @@ impl ConsistentTables {
             key.table,
             R::TABLE
         );
-        let sql = format!("{} WHERE {} = ?1", select_sql(R::TABLE, R::COLUMNS), R::KEY);
+        let sql = format!(
+            "{} WHERE {} = ?1",
+            select_sql(R::TABLE, R::COLUMNS),
+            key_column::<R>()
+        );
         let row = conn
             .prepare_cached(&sql)?
             .query_row([Value::from(key.key.clone())], |row| R::read(row))
@@ -1046,7 +1061,9 @@ fn read<R: TableRow>(columns: &[(&str, Value)]) -> Result<Vec<R>> {
 
 impl<R: TableRow> Consistent<R> {
     pub fn get<K: ToSql>(key: &K) -> Result<Option<R>> {
-        Ok(read::<R>(&[(R::KEY, value(key)?)])?.into_iter().next())
+        Ok(read::<R>(&[(key_column::<R>(), value(key)?)])?
+            .into_iter()
+            .next())
     }
 
     pub fn get_linearizable<K: ToSql>(key: &K) -> Result<Option<R>> {

@@ -36,6 +36,7 @@ pub mod service_endpoints;
 pub mod sync_guard;
 
 mod cron_dow;
+mod held;
 pub mod ports;
 pub mod schedule_owners;
 pub mod scheduler_runs;
@@ -793,29 +794,73 @@ fn migrate_up(
         tracing::trace!("nothing to migrate");
     }
     for m in pending {
-        let record = |c: &Connection| {
-            c.execute(
-                "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
-                rusqlite::params![m.version, m.slug, utils::time::now().unix_seconds()],
-            )
-            .map(drop)
-        };
-        let tolerance = Tolerance::declared_by(&m.up)
-            .map_err(|refusal| anyhow::anyhow!("migration {} ({}) {refusal}", m.version, m.slug))?;
-        if let Err(e) = execute_atomically(conn, &m.up, tolerance, record) {
-            let nothing_to_rename = tolerates_missing_table(&m.up)
-                && e.to_string().to_lowercase().contains("no such table");
-            if !nothing_to_rename {
-                return Err(anyhow::anyhow!(
-                    "migration {} ({}) failed: {e}",
-                    m.version,
-                    m.slug
-                ));
-            }
-            record(conn)?;
-        }
-        tracing::info!("migration applied: {} {}", m.version, m.slug);
+        apply_up(conn, m)?;
     }
+    Ok(())
+}
+
+fn apply_up(conn: &Connection, m: &Migration) -> Result<()> {
+    let record = |c: &Connection| {
+        c.execute(
+            "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![m.version, m.slug, utils::time::now().unix_seconds()],
+        )
+        .map(drop)
+    };
+    if declares(&m.up, schema::BACKED_UP_FIRST) {
+        back_up_before(conn, m)?;
+    }
+    let tolerance = Tolerance::declared_by(&m.up)
+        .map_err(|refusal| anyhow::anyhow!("migration {} ({}) {refusal}", m.version, m.slug))?;
+    if let Err(e) = execute_atomically(conn, &m.up, tolerance, record) {
+        let nothing_to_rename = tolerates_missing_table(&m.up)
+            && e.to_string().to_lowercase().contains("no such table");
+        if !nothing_to_rename {
+            return Err(anyhow::anyhow!(
+                "migration {} ({}) failed: {e}",
+                m.version,
+                m.slug
+            ));
+        }
+        record(conn)?;
+    }
+    tracing::info!("migration applied: {} {}", m.version, m.slug);
+    Ok(())
+}
+
+const PLAIN_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+fn is_plain_sqlite(path: &Path) -> Result<bool> {
+    use std::io::Read;
+    let mut header = [0u8; 16];
+    let read = std::fs::File::open(path)?.read(&mut header)?;
+    Ok(read == header.len() && &header == PLAIN_HEADER)
+}
+
+fn back_up_before(conn: &Connection, m: &Migration) -> Result<()> {
+    let Some(db) = conn.path().filter(|p| !p.is_empty()) else {
+        return Ok(());
+    };
+    let live = Path::new(db);
+    let mut backup = std::path::PathBuf::from(format!("{db}.before-{}-{}", m.version, m.slug));
+    if backup.exists() {
+        backup = std::path::PathBuf::from(format!(
+            "{}-{}",
+            backup.display(),
+            utils::time::now_millis_since_epoch()
+        ));
+    }
+    let mut copy = if is_plain_sqlite(live)? {
+        Connection::open(&backup)?
+    } else {
+        connect_keyed(&backup, &db_key_path(live), legacy_key_path().as_deref())?
+    };
+    snapshot::copy_pages(conn, &mut copy, snapshot::BACKUP_BUSY_DEADLINE)?;
+    tracing::info!(
+        "backed up {db} to {} before irreversible migration {}",
+        backup.display(),
+        m.version
+    );
     Ok(())
 }
 

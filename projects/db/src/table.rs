@@ -493,21 +493,25 @@ impl Tx<'_> {
 
     pub fn insert<R: TableRow>(&self, row: &R) -> Result<()> {
         self.0
-            .execute(&insert_sql::<R>(), params_from_iter(row.written()?))?;
+            .execute(&insert_row_sql::<R>(), params_from_iter(row.written()?))?;
         Ok(())
     }
 
     pub fn insert_new<R: TableRow>(&self, row: &R) -> Result<bool> {
         let sql = format!(
             "{} ON CONFLICT({}) DO NOTHING",
-            insert_sql::<R>(),
+            insert_row_sql::<R>(),
             conflict::<R>()
         );
         Ok(self.0.execute(&sql, params_from_iter(row.written()?))? > 0)
     }
 
     pub fn insert_returning<R: TableRow>(&self, row: &R) -> Result<R> {
-        let sql = format!("{} RETURNING {}", insert_sql::<R>(), R::COLUMNS.join(", "));
+        let sql = format!(
+            "{} RETURNING {}",
+            insert_row_sql::<R>(),
+            R::COLUMNS.join(", ")
+        );
         Ok(self
             .0
             .query_row(&sql, params_from_iter(row.written()?), |r| R::read(r))?)
@@ -563,7 +567,7 @@ impl Tx<'_> {
         rows: &[R],
     ) -> Result<()> {
         self.delete_matching::<R>(columns)?;
-        let mut insert = self.0.prepare(&insert_sql::<R>())?;
+        let mut insert = self.0.prepare(&insert_row_sql::<R>())?;
         for row in rows {
             insert.execute(params_from_iter(row.written()?))?;
         }
@@ -579,7 +583,7 @@ impl Tx<'_> {
             .join(", ");
         let sql = format!(
             "{} ON CONFLICT({}) DO UPDATE SET {sets}",
-            insert_sql::<R>(),
+            insert_row_sql::<R>(),
             conflict::<R>()
         );
         self.0.execute(&sql, params_from_iter(row.written()?))?;
@@ -932,7 +936,36 @@ fn where_clause<R: TableRow>(columns: &[(&str, Value)], bound: &mut Vec<Value>) 
     })
 }
 
-fn insert_sql<R: TableRow>() -> String {
+pub(crate) fn select_sql(table: &str, columns: &[&str]) -> String {
+    format!("SELECT {} FROM {table}", columns.join(", "))
+}
+
+pub(crate) fn insert_sql(table: &str, written: &[&str]) -> String {
+    format!(
+        "INSERT INTO {table} ({}) VALUES ({})",
+        written.join(", "),
+        placeholders(written.len())
+    )
+}
+
+pub(crate) fn upsert_sql(table: &str, key: &str, written: &[&str]) -> String {
+    let sets = written
+        .iter()
+        .filter(|c| **c != key)
+        .map(|c| format!("{c} = excluded.{c}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{} ON CONFLICT({key}) DO UPDATE SET {sets}",
+        insert_sql(table, written)
+    )
+}
+
+pub(crate) fn delete_sql(table: &str, key: &str) -> String {
+    format!("DELETE FROM {table} WHERE {key} = ?1")
+}
+
+fn insert_row_sql<R: TableRow>() -> String {
     format!(
         "INSERT INTO {} ({}) VALUES ({})",
         R::TABLE,

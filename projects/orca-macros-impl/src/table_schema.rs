@@ -9,26 +9,45 @@ use crate::sql_row::{TableRowParts, table_row};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ColumnRole {
     Key,
+    Auto,
     Unique,
     Index,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Nulls {
+    #[default]
+    FromType,
+    Optional,
+    Clear,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum OnDelete {
+    #[default]
+    Restrict,
+    Cascade,
 }
 
 #[derive(Default)]
 struct ColumnKeys {
     constraint: Option<ColumnRole>,
-    optional: bool,
+    nulls: Nulls,
     drop: bool,
     references: Option<syn::Path>,
+    on_delete: OnDelete,
     default: Option<ColumnDefault>,
     was: Option<LitStr>,
+    assigned: bool,
 }
 
 enum ColumnDefault {
     Now,
     Sql(String),
+    Expression(String),
 }
 
-const KEYS: &str = "one of key, unique or index, optional, drop, references = Type, default = <literal or now>, was = \"old\"";
+const KEYS: &str = "one of key, unique or index, auto (the store assigns it; with key, an autoincrement key), optional, clear, drop, references = Type, cascade, default = <literal, now or sql(\"(...)\")>, was = \"old\"";
 
 impl ColumnKeys {
     fn constrain(&mut self, meta: &Meta, constraint: ColumnRole) -> syn::Result<()> {
@@ -46,8 +65,15 @@ impl ColumnKeys {
             Meta::Path(p) if p.is_ident("key") => self.constrain(meta, ColumnRole::Key)?,
             Meta::Path(p) if p.is_ident("unique") => self.constrain(meta, ColumnRole::Unique)?,
             Meta::Path(p) if p.is_ident("index") => self.constrain(meta, ColumnRole::Index)?,
-            Meta::Path(p) if p.is_ident("optional") => self.optional = true,
+            Meta::Path(p) if p.is_ident("optional") => {
+                if self.nulls == Nulls::FromType {
+                    self.nulls = Nulls::Optional;
+                }
+            }
+            Meta::Path(p) if p.is_ident("clear") => self.nulls = Nulls::Clear,
             Meta::Path(p) if p.is_ident("drop") => self.drop = true,
+            Meta::Path(p) if p.is_ident("cascade") => self.on_delete = OnDelete::Cascade,
+            Meta::Path(p) if p.is_ident("auto") => self.assigned = true,
             Meta::NameValue(nv) if nv.path.is_ident("references") => {
                 self.references = Some(crate::parse_path(&nv.value)?);
             }
@@ -73,6 +99,20 @@ fn column_default(value: &Expr) -> syn::Result<ColumnDefault> {
         && p.path.is_ident("now")
     {
         return Ok(ColumnDefault::Now);
+    }
+    if let Expr::Call(call) = value
+        && let Expr::Path(f) = &*call.func
+        && f.path.is_ident("sql")
+        && let [expression] = call.args.iter().collect::<Vec<_>>()[..]
+    {
+        let sql = crate::lit_str(expression)?.value();
+        if !(sql.starts_with('(') && sql.ends_with(')')) {
+            return Err(syn::Error::new_spanned(
+                expression,
+                "a `sql(...)` default is a parenthesised SQL expression",
+            ));
+        }
+        return Ok(ColumnDefault::Expression(sql));
     }
     let Expr::Lit(ExprLit { lit, .. }) = value else {
         return Err(syn::Error::new_spanned(
@@ -173,15 +213,35 @@ fn trigger_schema(db: &TokenStream2, list: &MetaList) -> syn::Result<TokenStream
     })
 }
 
+fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+    let last = path.path.segments.last()?;
+    if last.ident != "Option" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
+    };
+    if let syn::GenericArgument::Type(inner) = args.args.first()? {
+        Some(inner)
+    } else {
+        None
+    }
+}
+
 #[derive(Default)]
 struct TableParts {
     changes: Vec<(syn::Ident, syn::Type, String)>,
+    renamed_from: Vec<String>,
     schema: Vec<TokenStream2>,
     dropped: Vec<String>,
     columns: Vec<String>,
     reads: Vec<TokenStream2>,
     written: Vec<syn::Ident>,
-    key_field: Option<syn::Ident>,
+    keys: Vec<syn::Ident>,
+    table_key: Vec<String>,
 }
 
 fn optional_tokens<T: ToTokens>(value: Option<T>) -> TokenStream2 {
@@ -192,6 +252,34 @@ fn optional_tokens<T: ToTokens>(value: Option<T>) -> TokenStream2 {
 }
 
 impl TableParts {
+    fn claim_key(
+        &mut self,
+        ident: &syn::Ident,
+        name: &str,
+        keys: &mut ColumnKeys,
+    ) -> syn::Result<bool> {
+        if self.table_key.iter().any(|k| k == name) {
+            if keys.constraint.is_some() {
+                return Err(syn::Error::new_spanned(
+                    ident,
+                    "a column of the table's `key` takes no `key`, `unique` or `index`",
+                ));
+            }
+            keys.constraint = Some(ColumnRole::Key);
+        }
+        let key = keys.constraint == Some(ColumnRole::Key);
+        if key {
+            if !self.table_key.is_empty() && !self.table_key.iter().any(|k| k == name) {
+                return Err(syn::Error::new_spanned(
+                    ident,
+                    "the table declares its `key`; list this column there",
+                ));
+            }
+            self.keys.push(ident.clone());
+        }
+        Ok(key)
+    }
+
     fn add(&mut self, db: &TokenStream2, field: &mut syn::Field) -> syn::Result<()> {
         let mut keys = ColumnKeys::default();
         split_orca_metas(&mut field.attrs, |meta| keys.claim(&meta))?;
@@ -206,32 +294,34 @@ impl TableParts {
             self.dropped.push(name);
             return Ok(());
         }
-        let key = keys.constraint == Some(ColumnRole::Key);
-        if key && self.key_field.replace(ident.clone()).is_some() {
-            return Err(syn::Error::new_spanned(
-                &ident,
-                "a table has one `key` field",
-            ));
+        let key = self.claim_key(&ident, &name, &mut keys)?;
+        if key && keys.assigned {
+            keys.constraint = Some(ColumnRole::Auto);
         }
         let ty = &field.ty;
         let constraint = optional_tokens(keys.constraint.map(|constraint| {
             let variant = match constraint {
                 ColumnRole::Key => quote!(Key),
+                ColumnRole::Auto => quote!(Auto),
                 ColumnRole::Unique => quote!(Unique),
                 ColumnRole::Index => quote!(Index),
             };
             quote!(#db::schema::Constraint::#variant)
         }));
-        let optional = keys.optional;
-        let references = optional_tokens(
-            keys.references
-                .map(|target| quote!(&<#target as #db::schema::DeclaredTable>::SCHEMA)),
-        );
-        let now = matches!(keys.default, Some(ColumnDefault::Now));
+        let optional = keys.nulls == Nulls::Optional;
+        let (references, cascade) = references(db, &ident, &keys)?;
+        let assigned = keys.assigned
+            || matches!(
+                keys.default,
+                Some(ColumnDefault::Now | ColumnDefault::Expression(_))
+            );
         let default = optional_tokens(keys.default.map(|default| match default {
             ColumnDefault::Now => quote!(#db::schema::NOW),
-            ColumnDefault::Sql(sql) => quote!(#sql),
+            ColumnDefault::Sql(sql) | ColumnDefault::Expression(sql) => quote!(#sql),
         }));
+        if let Some(was) = &keys.was {
+            self.renamed_from.push(was.value());
+        }
         let was = optional_tokens(keys.was);
         self.schema.push(quote! {
             #db::schema::ColumnSchema {
@@ -240,15 +330,26 @@ impl TableParts {
                 nullable: #optional || <#ty as #db::schema::Column>::NULLABLE,
                 constraint: #constraint,
                 references: #references,
+                cascade: #cascade,
+                check: <#ty as #db::schema::Column>::CHECK,
                 default: #default,
                 was: #was,
             }
         });
+        let inner = option_inner(ty);
+        let clear = keys.nulls == Nulls::Clear;
+        if clear && inner.is_none() {
+            return Err(syn::Error::new_spanned(
+                ty,
+                "`clear` needs an `Option` field",
+            ));
+        }
         if !key {
-            self.changes.push((ident.clone(), ty.clone(), name.clone()));
+            let changed = inner.filter(|_| !clear).unwrap_or(ty).clone();
+            self.changes.push((ident.clone(), changed, name.clone()));
         }
         self.reads.push(quote!(#ident: row.get(#name)?));
-        if !now {
+        if !assigned {
             self.written.push(ident);
         }
         self.columns.push(name);
@@ -256,20 +357,66 @@ impl TableParts {
     }
 }
 
-fn extras_schema(
+fn references(
     db: &TokenStream2,
-    extras: &[MetaList],
-) -> syn::Result<(Vec<TokenStream2>, Vec<TokenStream2>)> {
-    let mut indexes = Vec::new();
-    let mut triggers = Vec::new();
-    for extra in extras {
-        if extra.path.is_ident("index") {
-            indexes.push(index_schema(db, extra)?);
-        } else {
-            triggers.push(trigger_schema(db, extra)?);
+    ident: &syn::Ident,
+    keys: &ColumnKeys,
+) -> syn::Result<(TokenStream2, bool)> {
+    let cascade = keys.on_delete == OnDelete::Cascade;
+    if cascade && keys.references.is_none() {
+        return Err(syn::Error::new_spanned(
+            ident,
+            "`cascade` needs `references = Row`",
+        ));
+    }
+    let references = optional_tokens(
+        keys.references
+            .as_ref()
+            .map(|target| quote!(&<#target as #db::schema::DeclaredTable>::SCHEMA)),
+    );
+    Ok((references, cascade))
+}
+
+fn conflict_columns(list: &MetaList) -> syn::Result<Vec<String>> {
+    let mut columns = Vec::new();
+    for meta in list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
+        match &meta {
+            Meta::NameValue(nv) if nv.path.is_ident("columns") => {
+                columns = string_list(&nv.value)?.iter().map(LitStr::value).collect();
+            }
+            Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
+                return Err(syn::Error::new_spanned(
+                    &meta,
+                    "a conflict takes only: columns = [\"...\"]",
+                ));
+            }
         }
     }
-    Ok((indexes, triggers))
+    if columns.is_empty() {
+        return Err(syn::Error::new_spanned(list, "a conflict needs `columns`"));
+    }
+    Ok(columns)
+}
+
+#[derive(Default)]
+struct Extras {
+    indexes: Vec<TokenStream2>,
+    triggers: Vec<TokenStream2>,
+    conflict: Vec<String>,
+}
+
+fn extras_schema(db: &TokenStream2, extras: &[MetaList]) -> syn::Result<Extras> {
+    let mut out = Extras::default();
+    for extra in extras {
+        if extra.path.is_ident("index") {
+            out.indexes.push(index_schema(db, extra)?);
+        } else if extra.path.is_ident("conflict") {
+            out.conflict = conflict_columns(extra)?;
+        } else {
+            out.triggers.push(trigger_schema(db, extra)?);
+        }
+    }
+    Ok(out)
 }
 
 fn changeable(
@@ -309,18 +456,87 @@ fn changeable(
     }
 }
 
-pub(crate) fn expand(
+fn locked_columns(lock: &toml::Table, table: &str) -> Vec<String> {
+    lock.get("table")
+        .and_then(|tables| tables.get(table))
+        .and_then(|locked| locked.get("columns"))
+        .and_then(toml::Value::as_array)
+        .map(|columns| {
+            columns
+                .iter()
+                .filter_map(|c| c.get("name").and_then(toml::Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn kept_by_the_lock(table: &LitStr, parts: &TableParts) -> syn::Result<()> {
+    let Some(crate::SchemaLock { lock }) = crate::schema_lock() else {
+        return Ok(());
+    };
+    for column in locked_columns(&lock, &table.value()) {
+        let kept = parts.columns.contains(&column)
+            || parts.dropped.contains(&column)
+            || parts.renamed_from.contains(&column);
+        if !kept {
+            return Err(syn::Error::new_spanned(
+                table,
+                format!(
+                    "column `{column}` is in schema.lock: keep its field, mark it `drop`, or rename it with `was = \"{column}\"`"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn keys_declared(
     table: &LitStr,
-    extras: &[MetaList],
-    mut input: DeriveInput,
-) -> syn::Result<TokenStream2> {
-    let db = crate::crate_path("db");
-    let (indexes, triggers) = extras_schema(&db, extras)?;
-    let mut parts = TableParts::default();
+    row: &syn::Ident,
+    keys: &[syn::Ident],
+    table_key: &[String],
+) -> syn::Result<()> {
+    if keys.is_empty() {
+        return Err(syn::Error::new_spanned(
+            row,
+            "a table needs one `key` field or a `key = [\"a\", \"b\"]`",
+        ));
+    }
+    if !table_key.is_empty() && keys.len() != table_key.len() {
+        return Err(syn::Error::new_spanned(
+            table,
+            "every column in the table's `key` must be a field",
+        ));
+    }
+    if table_key.is_empty() && keys.len() > 1 {
+        return Err(syn::Error::new_spanned(
+            row,
+            "a table has one `key` field; declare a composite key with `key = [\"a\", \"b\"]`",
+        ));
+    }
+    Ok(())
+}
+
+fn columns_of(
+    db: &TokenStream2,
+    table_key: Option<&Expr>,
+    input: &mut DeriveInput,
+) -> syn::Result<TableParts> {
+    let mut parts = TableParts {
+        table_key: table_key
+            .map(string_list)
+            .transpose()?
+            .unwrap_or_default()
+            .iter()
+            .map(LitStr::value)
+            .collect(),
+        ..TableParts::default()
+    };
     let mut fields = 0;
-    for field in named_fields_mut(&mut input) {
+    for field in named_fields_mut(input) {
         fields += 1;
-        parts.add(&db, field)?;
+        parts.add(db, field)?;
     }
     if fields == 0 {
         return Err(syn::Error::new_spanned(
@@ -328,17 +544,42 @@ pub(crate) fn expand(
             "a table needs a struct with named fields",
         ));
     }
+    Ok(parts)
+}
+
+pub(crate) fn expand(
+    table: &LitStr,
+    extras: &[MetaList],
+    table_key: Option<&Expr>,
+    shape: Option<&crate::plugin_struct::PluginStructAttr>,
+    mut input: DeriveInput,
+) -> syn::Result<TokenStream2> {
+    let db = crate::table_db_path();
+    let Extras {
+        indexes,
+        triggers,
+        conflict,
+    } = extras_schema(&db, extras)?;
+    let parts = columns_of(&db, table_key, &mut input)?;
+    kept_by_the_lock(table, &parts)?;
+    if let Some(unknown) = conflict.iter().find(|c| !parts.columns.contains(c)) {
+        return Err(syn::Error::new_spanned(
+            table,
+            format!("conflict column `{unknown}` is not a column of the table"),
+        ));
+    }
     let TableParts {
         changes,
+        renamed_from: _,
         schema,
         dropped,
         columns,
         reads,
         written,
-        key_field,
+        keys,
+        table_key,
     } = parts;
-    let key_field = key_field
-        .ok_or_else(|| syn::Error::new_spanned(&input.ident, "a table needs one `key` field"))?;
+    keys_declared(table, &input.ident, &keys, &table_key)?;
     let ident = &input.ident;
     let vis = &input.vis;
     let changeable = changeable(&db, ident, vis, &changes);
@@ -347,14 +588,17 @@ pub(crate) fn expand(
         ident,
         &TableRowParts {
             table: table.value(),
-            key: key_field.to_string(),
-            key_field,
+            conflict,
+            keys,
             columns,
             reads,
             written,
         },
     );
-    let input = input.to_token_stream();
+    let input = shape.map_or_else(
+        || input.to_token_stream(),
+        |shape| crate::plugin_struct::expand(shape, input.clone()),
+    );
     Ok(quote! {
         #input
 

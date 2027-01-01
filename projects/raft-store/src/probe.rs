@@ -42,12 +42,12 @@ impl ProbeEntry {
 
 impl TableRow for ProbeEntry {
     const TABLE: &'static str = "probe_entries";
-    const KEY: &'static str = "key";
+    const KEY: &'static [&'static str] = &["key"];
     const COLUMNS: &'static [&'static str] = &["key", "value"];
     const WRITTEN: &'static [&'static str] = &["key", "value"];
 
-    fn key(&self) -> db::table::sqlite::Result<SqlValue> {
-        value(&self.key)
+    fn key(&self) -> db::table::sqlite::Result<Vec<SqlValue>> {
+        Ok(vec![value(&self.key)?])
     }
 
     fn written(&self) -> db::table::sqlite::Result<Vec<SqlValue>> {

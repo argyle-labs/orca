@@ -16,7 +16,14 @@ const COMPANIONS: [(&str, &str); 5] = [
 struct Sub {
     name: Ident,
     child: syn::Path,
-    listed: bool,
+    shape: SubShape,
+}
+
+#[derive(Clone, Copy)]
+enum SubShape {
+    Post,
+    List,
+    Get,
 }
 
 #[derive(Default)]
@@ -52,6 +59,7 @@ struct ObjectAttr {
     parent: Option<Parent>,
     parent_guards: ParentGuards,
     table_extras: Vec<MetaList>,
+    table_key: Option<Expr>,
 }
 
 struct Parent {
@@ -92,10 +100,17 @@ impl ObjectAttr {
                     out.resource = Some(crate::lit_str(&nv.value)?);
                 }
                 Meta::List(l) if l.path.is_ident("replicate") => out.replicate = Some(l.clone()),
+                Meta::NameValue(nv) if nv.path.is_ident("key") => {
+                    out.table_key = Some(nv.value.clone());
+                }
                 Meta::NameValue(nv) if nv.path.is_ident("table") => {
                     out.body = ObjectKind::Row(crate::lit_str(&nv.value)?);
                 }
-                Meta::List(l) if l.path.is_ident("index") || l.path.is_ident("trigger") => {
+                Meta::List(l)
+                    if l.path.is_ident("index")
+                        || l.path.is_ident("trigger")
+                        || l.path.is_ident("conflict") =>
+                {
                     out.table_extras.push(l.clone());
                 }
                 Meta::List(l) if l.path.is_ident("table") => {
@@ -103,7 +118,11 @@ impl ObjectAttr {
                 }
                 Meta::List(l) if l.path.is_ident("verbs") => out.parse_verbs(l)?,
                 Meta::Path(p) if p.is_ident("federated") => out.federated = true,
-                Meta::List(l) if l.path.is_ident("sub") || l.path.is_ident("sublist") => {
+                Meta::List(l)
+                    if l.path.is_ident("sub")
+                        || l.path.is_ident("sublist")
+                        || l.path.is_ident("subget") =>
+                {
                     out.subs.extend(parse_subs(l)?);
                 }
                 Meta::List(l) if l.path.is_ident("step_up") => {
@@ -122,7 +141,7 @@ impl ObjectAttr {
         {
             return Err(syn::Error::new_spanned(
                 first,
-                "`index` and `trigger` belong to a `table = \"...\"` row",
+                "`index`, `trigger` and `conflict` belong to a `table = \"...\"` row",
             ));
         }
         Ok(out)
@@ -188,7 +207,13 @@ impl ObjectAttr {
 }
 
 fn parse_subs(list: &MetaList) -> syn::Result<Vec<Sub>> {
-    let listed = list.path.is_ident("sublist");
+    let shape = if list.path.is_ident("sublist") {
+        SubShape::List
+    } else if list.path.is_ident("subget") {
+        SubShape::Get
+    } else {
+        SubShape::Post
+    };
     list.parse_args_with(Punctuated::<syn::MetaNameValue, Token![,]>::parse_terminated)?
         .into_iter()
         .map(|nv| {
@@ -200,7 +225,7 @@ fn parse_subs(list: &MetaList) -> syn::Result<Vec<Sub>> {
             Ok(Sub {
                 name,
                 child: crate::parse_path(&nv.value)?,
-                listed,
+                shape,
             })
         })
         .collect()
@@ -258,7 +283,17 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
             crate::endpoint_resource_attr::expand(table, &item)?
         }
         ObjectKind::Row(table) => {
-            crate::table_schema::expand(table, &attr.table_extras, input.clone())?
+            let shape = &attr.shape;
+            let shape = (!shape.is_empty())
+                .then(|| syn::parse2::<crate::plugin_struct::PluginStructAttr>(quote!(#(#shape),*)))
+                .transpose()?;
+            crate::table_schema::expand(
+                table,
+                &attr.table_extras,
+                attr.table_key.as_ref(),
+                shape.as_ref(),
+                input.clone(),
+            )?
         }
         ObjectKind::Plain => input.to_token_stream(),
         ObjectKind::Shape => {
@@ -302,15 +337,17 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
         |Sub {
              name: sub,
              child: path,
-             listed,
+             shape,
          }| {
             let step_up = attr.guards.step_up.contains(sub);
             let second_factor = attr.guards.second_factor.contains(sub);
             let sub = LitStr::new(&sub.to_string(), Span::call_site());
-            if *listed {
-                quote!(#registry::__orca_sublist!(#path = #name / #sub);)
-            } else {
-                quote!(#registry::__orca_subresource!(#path = #name / #sub, step_up = #step_up, second_factor = #second_factor);)
+            match shape {
+                SubShape::List => quote!(#registry::__orca_sublist!(#path = #name / #sub);),
+                SubShape::Get => quote!(#registry::__orca_subget!(#path = #name / #sub);),
+                SubShape::Post => {
+                    quote!(#registry::__orca_subresource!(#path = #name / #sub, step_up = #step_up, second_factor = #second_factor);)
+                }
             }
         },
     );

@@ -11,12 +11,13 @@ pub struct LockedColumn {
     pub constraint: Option<Constraint>,
     pub references: Option<String>,
     pub default: Option<String>,
+    pub check: Option<String>,
 }
 
 impl LockedColumn {
     #[must_use]
-    pub fn is_key(&self) -> bool {
-        self.constraint == Some(Constraint::Key)
+    pub const fn is_key(&self) -> bool {
+        matches!(self.constraint, Some(Constraint::Key | Constraint::Auto))
     }
 }
 
