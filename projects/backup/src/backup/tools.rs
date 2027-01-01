@@ -280,9 +280,8 @@ pub(crate) fn configured_target_refs() -> Vec<BackupTargetRef> {
         #[orca(default)]
         targets: Vec<BackupTargetRef>,
     }
-    let read = db::pool::with_pooled_or_open(|conn| {
-        db::config_store::get_local(conn, "backup", "targets")
-    });
+    let read =
+        db::pool::Db::process().read(|conn| db::config_store::get_local(conn, "backup", "targets"));
     let refs = match read {
         Ok(Some(row)) => serde_json::from_str::<TargetsRow>(&row.json).map_or_else(
             |e| {
@@ -617,6 +616,17 @@ mod tests {
         );
     }
 
+    fn set_targets_row(json: &str) {
+        let key = db::config_store::RowKey {
+            host_owner: "h",
+            noun: "backup",
+            name: "targets",
+        };
+        db::pool::Db::process()
+            .write(|conn| db::config_store::set(conn, "h", key, json, "h"))
+            .expect("set config row");
+    }
+
     fn with_db<F: FnOnce()>(name: &str, f: F) {
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_fragment_db(&dir.path().join(name), f).expect("open temp db");
@@ -626,20 +636,7 @@ mod tests {
     fn configured_target_refs_reads_a_set_config_row() {
         with_db("cfg_targets.db", || {
             let json = r#"{"targets":[{"kind":"nfs","name":"nas"}]}"#;
-            db::pool::with_pooled_or_open(|conn| {
-                db::config_store::set(
-                    conn,
-                    "h",
-                    db::config_store::RowKey {
-                        host_owner: "h",
-                        noun: "backup",
-                        name: "targets",
-                    },
-                    json,
-                    "h",
-                )
-            })
-            .expect("set config row");
+            set_targets_row(json);
 
             let refs = configured_target_refs();
             assert_eq!(refs.len(), 1);
@@ -653,20 +650,7 @@ mod tests {
     fn configured_target_refs_falls_back_to_local_on_bad_shape() {
         with_db("cfg_targets_bad.db", || {
             let json = r#"{"targets":"not-an-array"}"#;
-            db::pool::with_pooled_or_open(|conn| {
-                db::config_store::set(
-                    conn,
-                    "h",
-                    db::config_store::RowKey {
-                        host_owner: "h",
-                        noun: "backup",
-                        name: "targets",
-                    },
-                    json,
-                    "h",
-                )
-            })
-            .expect("set config row");
+            set_targets_row(json);
 
             let refs = configured_target_refs();
             assert_eq!(refs.len(), 1);
@@ -731,20 +715,7 @@ mod tests {
             let json = format!(
                 r#"{{"targets":[{{"kind":"{kind}","name":"default"}},{{"kind":"missing-kind","name":"nas"}}]}}"#
             );
-            db::pool::with_pooled_or_open(|conn| {
-                db::config_store::set(
-                    conn,
-                    "h",
-                    db::config_store::RowKey {
-                        host_owner: "h",
-                        noun: "backup",
-                        name: "targets",
-                    },
-                    &json,
-                    "h",
-                )
-            })
-            .expect("set config row");
+            set_targets_row(&json);
             let opened = rt().block_on(open_targets(&configured_target_refs(), &ctx(), false));
             assert_eq!(opened.len(), 1, "unknown kind is skipped, known is opened");
             assert_eq!(opened[0].0.kind, kind);
@@ -755,23 +726,24 @@ mod tests {
     #[test]
     fn another_hosts_target_row_is_never_used() {
         with_db("replica_targets.db", || {
-            db::pool::with_pooled_or_open(|conn| {
-                db::config_store::upsert_mesh_row(
-                    conn,
-                    db::config_store::RowKey {
-                        host_owner: "brisk",
-                        noun: "backup",
-                        name: "targets",
-                    },
-                    db::testing::mesh_row_update(
-                        r#"{"targets":[{"kind":"smb","name":"saves"}]}"#,
-                        "2026-01-01T00:00:00Z",
-                        "brisk",
-                        "brisk",
-                    ),
-                )
-            })
-            .expect("seed replica");
+            db::pool::Db::process()
+                .read(|conn| {
+                    db::config_store::upsert_mesh_row(
+                        conn,
+                        db::config_store::RowKey {
+                            host_owner: "brisk",
+                            noun: "backup",
+                            name: "targets",
+                        },
+                        db::testing::mesh_row_update(
+                            r#"{"targets":[{"kind":"smb","name":"saves"}]}"#,
+                            "2026-01-01T00:00:00Z",
+                            "brisk",
+                            "brisk",
+                        ),
+                    )
+                })
+                .expect("seed replica");
             let refs = configured_target_refs();
             assert_eq!(refs, vec![BackupTargetRef::local()], "replica ignored");
         });

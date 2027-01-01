@@ -24,26 +24,28 @@ pub struct RetentionView {
     pub session_events_days: Option<i64>,
 }
 
-pub(crate) fn build_view(conn: &rusqlite::Connection, peer_id: Option<String>) -> RetentionView {
-    let policy = hosts::host_status::retention_for(conn);
-    let (scheduler_runs_per_job, session_events_days) = if peer_id.is_none() {
-        (
-            Some(db::scheduler_runs::retain_per_job(conn)),
-            Some(i64::from(db::maintenance::session_events_retention_days(
-                conn,
-            ))),
-        )
-    } else {
-        (None, None)
-    };
-    RetentionView {
-        peer_id,
-        days: in_units(policy.age_secs, SECS_PER_DAY),
-        max_mb: policy.max_bytes.map(|b| in_units(b, BYTES_PER_MB)),
-        max_rows: policy.max_rows,
-        scheduler_runs_per_job,
-        session_events_days,
-    }
+pub(crate) fn build_view(peer_id: Option<String>) -> anyhow::Result<RetentionView> {
+    db::pool::Db::process().read(|conn| {
+        let policy = hosts::host_status::retention_for(conn);
+        let (scheduler_runs_per_job, session_events_days) = if peer_id.is_none() {
+            (
+                Some(db::scheduler_runs::retain_per_job(conn)),
+                Some(i64::from(db::maintenance::session_events_retention_days(
+                    conn,
+                ))),
+            )
+        } else {
+            (None, None)
+        };
+        Ok(RetentionView {
+            peer_id,
+            days: in_units(policy.age_secs, SECS_PER_DAY),
+            max_mb: policy.max_bytes.map(|b| in_units(b, BYTES_PER_MB)),
+            max_rows: policy.max_rows,
+            scheduler_runs_per_job,
+            session_events_days,
+        })
+    })
 }
 
 const SECS_PER_DAY: i32 = 86_400;
@@ -119,7 +121,7 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
         anyhow::bail!("max-mb must be a finite number, zero or positive");
     }
 
-    db::pool::with_pooled_or_open(|conn| {
+    db::pool::Db::process().tx(|conn| {
         if args.unset {
             hosts::host_status::set_retention_days(conn, &local_host, None)?;
             hosts::host_status::set_retention_max_mb(conn, &local_host, None)?;
@@ -152,7 +154,7 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
         Ok(())
     })?;
 
-    let effective = db::pool::with_pooled_or_open(|conn| Ok(build_view(conn, args.peer.clone())))?;
+    let effective = build_view(args.peer.clone())?;
 
     Ok(RetentionSetOutput { effective })
 }
@@ -166,7 +168,7 @@ pub struct RetentionListOutput {
 }
 
 pub fn retention_list_view() -> anyhow::Result<RetentionListOutput> {
-    let rows = db::pool::with_pooled_or_open(|conn| Ok(vec![build_view(conn, None)]))?;
+    let rows = vec![build_view(None)?];
     Ok(RetentionListOutput { rows })
 }
 

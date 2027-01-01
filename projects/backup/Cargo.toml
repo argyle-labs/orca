@@ -23,7 +23,6 @@ utils = { workspace = true, features = ["reactor"] }
 pki = { workspace = true }
 db = { workspace = true, default-features = true }
 hosts = { workspace = true }
-rusqlite = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time"] }
