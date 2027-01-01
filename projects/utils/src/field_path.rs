@@ -38,23 +38,23 @@ pub fn join(outer: &str, inner: Option<String>) -> Option<String> {
 mod tests {
     use super::*;
 
-    #[derive(Deserialize, Debug)]
+    #[orca_macros::object(deserialize_only, no_schema, no_debug, no_clone, no_default, verbatim)]
     struct Key {
-        #[serde(rename = "id")]
+        #[orca(rename = "id")]
         _id: u32,
     }
 
-    #[derive(Deserialize, Debug)]
+    #[orca_macros::object(deserialize_only, no_schema, no_debug, no_clone, no_default, verbatim)]
     struct Changes {
-        #[serde(rename = "name")]
+        #[orca(rename = "name")]
         _name: Option<u8>,
     }
 
-    #[derive(Deserialize, Debug)]
+    #[orca_macros::object(deserialize_only, no_schema, no_debug, no_clone, no_default, verbatim)]
     struct Args {
-        #[serde(flatten, deserialize_with = "deserialize_flattened")]
+        #[orca(flatten, deserialize_with = "deserialize_flattened")]
         _key: Key,
-        #[serde(flatten, deserialize_with = "deserialize_flattened")]
+        #[orca(flatten, deserialize_with = "deserialize_flattened")]
         _changes: Changes,
     }
 

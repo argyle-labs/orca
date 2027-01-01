@@ -21,7 +21,7 @@ pub fn federation_client_config(
     let mut config = tls::client_config(tls::TlsVersions::Tls13)?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(PinnedCa {
-            pins: Pins::Fixed(ca_fp.to_owned()),
+            pins: CaPins::Fixed(ca_fp.to_owned()),
         }))
         .with_client_cert_resolver(crate::single_cert_resolver(certified));
     config.alpn_protocols = crate::mesh_tls::alpn_list(alpn);
@@ -41,7 +41,7 @@ pub fn federation_server_config(
         crate::mesh_tls::HotReloadResolver::new(pki_dir, crate::mesh_tls::Surface::Federation);
     let mut config = tls::server_config(tls::TlsVersions::Tls13)?
         .with_client_cert_verifier(Arc::new(PinnedCa {
-            pins: Pins::Admitted(admitted),
+            pins: CaPins::Admitted(admitted),
         }))
         .with_cert_resolver(Arc::new(resolver));
     config.alpn_protocols = crate::mesh_tls::alpn_list(alpn);
@@ -75,14 +75,14 @@ fn other_error(e: impl std::fmt::Display) -> rustls::Error {
 }
 
 #[derive(Debug)]
-enum Pins {
+enum CaPins {
     Fixed(String),
     Admitted(AdmittedCaPins),
 }
 
 #[derive(Debug)]
 struct PinnedCa {
-    pins: Pins,
+    pins: CaPins,
 }
 
 impl PinnedCa {
@@ -91,8 +91,8 @@ impl PinnedCa {
         intermediates: &[CertificateDer<'_>],
     ) -> Result<Arc<rustls::RootCertStore>, rustls::Error> {
         match &self.pins {
-            Pins::Fixed(ca_fp) => pinned_roots(intermediates, std::slice::from_ref(ca_fp)),
-            Pins::Admitted(admitted) => pinned_roots(intermediates, &admitted()),
+            CaPins::Fixed(ca_fp) => pinned_roots(intermediates, std::slice::from_ref(ca_fp)),
+            CaPins::Admitted(admitted) => pinned_roots(intermediates, &admitted()),
         }
     }
 }
