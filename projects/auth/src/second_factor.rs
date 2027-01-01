@@ -58,10 +58,6 @@ fn pending_key(user_id: &str) -> String {
     format!("auth.totp_pending.{user_id}")
 }
 
-fn last_step_key(user_id: &str) -> String {
-    format!("auth.totp_last_step.{user_id}")
-}
-
 fn totp(secret: Vec<u8>, digits: u8) -> Option<Totp> {
     Builder::new()
         .with_algorithm(Algorithm::SHA1)
@@ -86,13 +82,8 @@ fn accept(conn: &db::Conn, user_id: &str, secret: &str, code: &str) -> anyhow::R
     let Some(step) = matching_step(secret, code, now_secs()) else {
         return Ok(false);
     };
-    let last =
-        db::settings::get(conn, &last_step_key(user_id))?.and_then(|s| s.parse::<u64>().ok());
-    if last.is_some_and(|last| step <= last) {
-        return Ok(false);
-    }
-    db::settings::set(conn, &last_step_key(user_id), &step.to_string())?;
-    Ok(true)
+    let step_at_millis = i64::try_from(step.saturating_mul(STEP_SECS * 1000))?;
+    db::user_two_factor::claim_totp_step(conn, user_id, step_at_millis)
 }
 
 pub(crate) fn totp_accepted(conn: &db::Conn, user_id: &str, code: &str) -> anyhow::Result<bool> {
@@ -389,6 +380,29 @@ mod tests {
         let code = code_at(now_secs());
         assert!(accept(&conn, "u1", &base32_key(), &code).unwrap());
         assert!(!accept(&conn, "u1", &base32_key(), &code).unwrap());
+    }
+
+    #[test]
+    fn parallel_accepts_of_one_code_let_exactly_one_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        drop(db::open(&path).unwrap());
+        let code = code_at(now_secs());
+        let accepted = std::thread::scope(|s| {
+            let workers: [_; 8] = std::array::from_fn(|_| {
+                let (path, code) = (&path, &code);
+                s.spawn(move || {
+                    let conn = db::open(path).unwrap();
+                    accept(&conn, "u1", &base32_key(), code).unwrap()
+                })
+            });
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .filter(|ok| *ok)
+                .count()
+        });
+        assert_eq!(accepted, 1);
     }
 
     #[test]

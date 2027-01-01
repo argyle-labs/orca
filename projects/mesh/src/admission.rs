@@ -58,14 +58,33 @@ pub fn admitted_peers() -> AdmittedPeers {
     let roster = db::pool::with_read_pooled_or_open(db::mesh::roster_addresses)
         .inspect_err(|e| tracing::warn!("[mesh] roster addresses unreadable: {e:#}"))
         .unwrap_or_default();
-    let federated: Vec<IpAddr> = crate::federation::admitted_peers()
-        .iter()
-        .flat_map(|p| p.routes.iter())
-        .filter_map(|route| pki::parse_peer_addr(route, db::ports::mesh_port()).ok())
-        .filter_map(|(host, _)| host.parse().ok())
-        .collect();
-    AdmittedPeers::from_roster(roster.iter().filter_map(|a| a.parse::<IpAddr>().ok()))
-        .with_federated(federated)
+    let federated = crate::federation::admitted_peers();
+    admitted_from(
+        &roster,
+        federated
+            .iter()
+            .flat_map(|p| p.routes.iter().map(String::as_str)),
+    )
+}
+
+fn admitted_from<'a>(roster: &[String], federated: impl Iterator<Item = &'a str>) -> AdmittedPeers {
+    AdmittedPeers::from_roster(roster.iter().filter_map(|addr| roster_ip(addr)))
+        .with_federated(federated.filter_map(roster_ip))
+}
+
+fn roster_ip(addr: &str) -> Option<IpAddr> {
+    let parsed = pki::parse_peer_addr(addr, db::ports::mesh_port())
+        .ok()
+        .and_then(|(host, _)| {
+            host.split_once('%')
+                .map_or(host.as_str(), |(ip, _zone)| ip)
+                .parse::<IpAddr>()
+                .ok()
+        });
+    if parsed.is_none() {
+        tracing::warn!("[mesh] roster address {addr:?} is not an IP address; not admitted");
+    }
+    parsed
 }
 
 #[derive(Debug)]
@@ -126,6 +145,22 @@ mod tests {
         assert!(peers.is_roster("10.0.0.5".parse().unwrap()));
         assert!(!peers.contains("10.0.0.6".parse().unwrap()));
         assert_eq!(peers.len(), 1);
+    }
+
+    #[test]
+    fn roster_addresses_parse_with_ports_and_zones() {
+        assert_eq!(roster_ip("10.0.0.5"), "10.0.0.5".parse().ok());
+        assert_eq!(roster_ip("10.0.0.5:12002"), "10.0.0.5".parse().ok());
+        assert_eq!(roster_ip("[fe80::1%eth0]:12002"), "fe80::1".parse().ok());
+        assert_eq!(roster_ip("fe80::1%eth0"), "fe80::1".parse().ok());
+        assert_eq!(roster_ip("node-1.lan:12002"), None);
+    }
+
+    #[test]
+    fn a_zoned_ipv6_federated_route_is_admitted() {
+        let peers = admitted_from(&[], ["[fe80::7%en0]:12002"].into_iter());
+        assert!(peers.contains("fe80::7".parse().unwrap()));
+        assert!(!peers.is_roster("fe80::7".parse().unwrap()));
     }
 
     #[test]

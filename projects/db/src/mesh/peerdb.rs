@@ -499,14 +499,20 @@ pub fn join_window_closes_at(conn: &Connection) -> Result<Option<i64>> {
 
 pub fn roster_addresses(conn: &Connection) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
-        "SELECT DISTINCT a.value FROM mesh_peer_addresses a
+        "SELECT p.peer_id, a.value FROM mesh_peer_addresses a
          JOIN mesh_peers p ON p.peer_id = a.peer_id
          WHERE p.departed_at IS NULL",
     )?;
     let rows = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    let mut addrs = Vec::with_capacity(rows.len());
+    for (peer_id, addr) in rows {
+        if !is_peer_forgotten(conn, &peer_id)? && !addrs.contains(&addr) {
+            addrs.push(addr);
+        }
+    }
+    Ok(addrs)
 }
 
 pub(crate) const PRIMARY_ROUTE: &str = "\
@@ -1389,6 +1395,23 @@ mod tests {
             .unwrap();
         tx.rollback().unwrap();
         assert_eq!(crate::mesh::roster_generation(), before);
+    }
+
+    #[test]
+    fn the_roster_includes_peers_known_only_by_peer_addr() {
+        let (_d, c) = test_conn();
+        seed_port(&c, NODE_1, "node-1.lan:12002", 12002);
+        assert_eq!(roster_addresses(&c).unwrap(), ["node-1.lan:12002"]);
+    }
+
+    #[test]
+    fn the_roster_refuses_forgotten_peers() {
+        let (_d, c) = test_conn();
+        seed_port(&c, NODE_1, "192.0.2.1", 12002);
+        seed_port(&c, NAS_1, "192.0.2.2", 12002);
+        forget_peer(&c, NAS_1).unwrap();
+        seed_port(&c, NAS_1, "192.0.2.2", 12002);
+        assert_eq!(roster_addresses(&c).unwrap(), ["192.0.2.1"]);
     }
 
     #[test]
