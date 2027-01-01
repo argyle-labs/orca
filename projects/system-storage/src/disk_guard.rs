@@ -347,11 +347,32 @@ fn check_ci_root(root: &Path, home: Option<&Path>) -> Result<(), &'static str> {
         return Err("is not an absolute path");
     }
     storage_quota::check_base_structure(root.to_str().ok_or("is not valid UTF-8")?, home)?;
+    if is_service_data_dir(root) {
+        return Ok(());
+    }
     if storage_quota::SYSTEM_DIRS
         .iter()
         .any(|s| root.starts_with(s))
     {
         return Err("lies under a system directory");
+    }
+    Ok(())
+}
+
+const SERVICE_DATA_BASES: &[&str] = &["/var/lib", "/var/cache", "/private/var/lib"];
+
+fn is_service_data_dir(root: &Path) -> bool {
+    SERVICE_DATA_BASES.iter().any(|base| {
+        root.strip_prefix(base)
+            .is_ok_and(|rest| rest.components().count() >= 2)
+    })
+}
+
+pub fn validate_ci_roots(cfg: &DiskGuardConfig, home: Option<&Path>) -> anyhow::Result<()> {
+    for raw in &cfg.ci_cache_roots {
+        check_ci_root(Path::new(raw), home).map_err(|why| {
+            contract::OrcaError::invalid_field("ciCacheRoots", format!("`{raw}` {why}"))
+        })?;
     }
     Ok(())
 }
@@ -374,6 +395,24 @@ pub struct DiskGuardConfigUpsertOutput {
     pub scope: String,
     pub config: DiskGuardConfig,
     pub warning: Option<String>,
+}
+
+pub fn upsert(
+    args: DiskGuardConfigUpsertArgs,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<DiskGuardConfigUpsertOutput> {
+    let write = system::policy_scope::ScopeWrite::resolve(args.scope.as_deref())?;
+    validate_ci_roots(
+        &args.config,
+        storage_quota::canonical_home(ctx.config.env.home.as_deref()).as_deref(),
+    )?;
+    let json = serde_json::to_string(&args.config)?;
+    write.store(CONFIG_NOUN, &json, ctx)?;
+    Ok(DiskGuardConfigUpsertOutput {
+        scope: write.scope.token(),
+        config: args.config,
+        warning: write.warning,
+    })
 }
 
 #[orca::object(copy, eq, hash, ord, args, rename_all = "kebab-case")]
@@ -1471,6 +1510,36 @@ mod tests {
         assert_eq!(t.tone(tb, 40 * GIB), DiskTone::Critical);
         assert_eq!(t.tone(100 * GIB, 25 * GIB), DiskTone::Warn);
         assert_eq!(t.tone(100 * GIB, 9 * GIB), DiskTone::Critical);
+    }
+
+    #[test]
+    fn a_runner_cache_under_var_lib_is_a_valid_ci_root() {
+        let home = Path::new("/home/runner");
+        assert_eq!(
+            check_ci_root(Path::new("/var/lib/docker/ci-target-cache"), Some(home)),
+            Ok(())
+        );
+        assert_eq!(
+            check_ci_root(Path::new("/var/cache/act_runner/slots"), Some(home)),
+            Ok(())
+        );
+        assert!(check_ci_root(Path::new("/var/lib/docker"), Some(home)).is_err());
+        assert!(check_ci_root(Path::new("/var/lib"), Some(home)).is_err());
+        assert!(check_ci_root(Path::new("/var/log/ci"), Some(home)).is_err());
+        assert!(check_ci_root(Path::new("/etc/ci/cache"), Some(home)).is_err());
+        assert!(check_ci_root(Path::new("/var/lib/../etc/x"), Some(home)).is_err());
+    }
+
+    #[test]
+    fn the_baldur_upsert_validates() {
+        let cfg = cfg_json(
+            r#"{"ciCacheRoots":["/var/lib/docker/ci-target-cache"],"ciCacheBudgetGb":20,"ciCacheAutoPrune":true}"#,
+        );
+        assert!(validate_ci_roots(&cfg, Some(Path::new("/root"))).is_ok());
+        assert!(validate_ci_roots(&cfg, None).is_ok());
+        let bad = cfg_json(r#"{"ciCacheRoots":["/usr/local/ci"]}"#);
+        let err = validate_ci_roots(&bad, None).unwrap_err().to_string();
+        assert!(err.contains("/usr/local/ci"), "{err}");
     }
 
     #[test]

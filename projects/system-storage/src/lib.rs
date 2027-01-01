@@ -1,6 +1,7 @@
 pub mod autofs;
 pub mod ci_runner;
 pub mod ci_runner_env;
+pub mod ci_runner_workload;
 pub mod disk_guard;
 pub mod log_guard;
 pub mod log_guard_root;
