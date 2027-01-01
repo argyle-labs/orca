@@ -428,7 +428,7 @@ async fn serve_until_parked(
         listen.port, listen.https_port
     );
     contract::release_host::set_approval_flow(contract::release_host::ApprovalFlow(
-        std::sync::Arc::new(DbReleaseApprovals),
+        std::sync::Arc::new(system_plugins::releases::DbApprovalStore),
     ));
     if let Err(e) = utils::state::set_mode(DaemonMode::Daemon) {
         tracing::warn!("failed to set daemon mode: {e}");
@@ -3268,18 +3268,5 @@ mod tests {
         let parsed: std::result::Result<serde::de::IgnoredAny, _> = serde_json::from_str(&raw);
         assert!(parsed.is_ok(), "orca spec must be valid JSON at {path:?}");
         assert!(raw.contains("openapi"), "spec must carry the openapi key");
-    }
-}
-
-struct DbReleaseApprovals;
-
-impl contract::release_host::ApprovalStore for DbReleaseApprovals {
-    fn lookup(&self, id: &str) -> Result<Option<contract::approval::ApprovalRequest>> {
-        db::pool::Db::process().read(|conn| db::approvals::get(conn, id))
-    }
-
-    fn consume(&self, id: &str, args_hash: &str) -> Result<contract::approval::ApprovalRequest> {
-        let now = utils::time::now_millis_since_epoch();
-        db::pool::Db::process().write(|conn| db::approvals::mark_executed(conn, id, args_hash, now))
     }
 }

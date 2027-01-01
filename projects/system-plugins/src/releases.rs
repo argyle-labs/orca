@@ -258,12 +258,25 @@ impl Resource for Release {
     }
 }
 
+pub struct DbApprovalStore;
+
+impl contract::release_host::ApprovalStore for DbApprovalStore {
+    fn lookup(&self, id: &str) -> Result<Option<ApprovalRequest>> {
+        db::pool::Db::process().read(|conn| db::approvals::get(conn, id))
+    }
+
+    fn consume(&self, id: &str, args_hash: &str) -> Result<ApprovalRequest> {
+        let now = utils::time::now_millis_since_epoch();
+        db::pool::Db::process().write(|conn| db::approvals::mark_executed(conn, id, args_hash, now))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use contract::approval::ApprovalState;
-    use contract::release_host::{ApprovalFlow, ApprovalStore, set_approval_flow};
+    use contract::release_host::{ApprovalFlow, set_approval_flow};
 
     use super::*;
 
@@ -300,20 +313,6 @@ mod tests {
                     assets: 1,
                 })
             })
-        }
-    }
-
-    struct DbApprovals;
-
-    impl ApprovalStore for DbApprovals {
-        fn lookup(&self, id: &str) -> Result<Option<ApprovalRequest>> {
-            db::pool::Db::process().read(|conn| db::approvals::get(conn, id))
-        }
-
-        fn consume(&self, id: &str, args_hash: &str) -> Result<ApprovalRequest> {
-            let now = utils::time::now_millis_since_epoch();
-            db::pool::Db::process()
-                .write(|conn| db::approvals::mark_executed(conn, id, args_hash, now))
         }
     }
 
@@ -372,7 +371,7 @@ mod tests {
     fn stable_needs_a_granted_matching_unused_approval() {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("t.db"), || {
-            set_approval_flow(ApprovalFlow(Arc::new(DbApprovals)));
+            set_approval_flow(ApprovalFlow(Arc::new(DbApprovalStore)));
             contract::release_host::register_host(Arc::new(Fixture));
             tokio::runtime::Builder::new_current_thread()
                 .build()
