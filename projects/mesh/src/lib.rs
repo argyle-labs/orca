@@ -2363,6 +2363,7 @@ pub(crate) mod clock_skew;
 pub mod dialer;
 pub mod discovery;
 pub mod dispatcher;
+pub mod federation;
 #[cfg(test)]
 mod fresh_home;
 mod legacy_wire;
