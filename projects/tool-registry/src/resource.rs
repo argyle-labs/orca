@@ -504,12 +504,11 @@ fn authorize_factors<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
         None
     };
     missing.map_or(Ok(()), |needed| {
-        Err(OrcaError::forbidden(contract::refusal::deny(
-            S::TOOL.name,
-            &format!("this needs {needed}"),
-        ))
-        .with_code(contract::ErrorCode::AuthForbidden)
-        .into())
+        Err(
+            contract::refusal::denied(S::TOOL.name, &format!("this needs {needed}"))
+                .with_code(contract::ErrorCode::AuthForbidden)
+                .into(),
+        )
     })
 }
 

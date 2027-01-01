@@ -28,7 +28,7 @@ secrets = { workspace = true }
 notifications = { workspace = true, default-features = true }
 containers = { workspace = true }
 container-runtime = { workspace = true }
-uuid = { workspace = true }
+uuid = { workspace = true, features = ["serde"] }
 anyhow = { workspace = true }
 num-traits = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time", "fs", "io-util", "process"] }

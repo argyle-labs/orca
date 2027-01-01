@@ -24,7 +24,6 @@ roxmltree = "0.20"
 tokio = { version = "1", default-features = false }
 tokio-util = "0.7"
 futures-util = "0.3"
-rust_socketio = { version = "0.6", features = ["async"] }
 native-tls = "0.2"
 
 tracing = "0.1"
@@ -68,7 +67,6 @@ graphql_client = { version = "0.16", default-features = false }
 graphql_client_codegen = "0.16"
 
 sha2 = "0.11"
-hmac = "0.13"
 semver = "1.0.28"
 subtle = { version = "2", default-features = false }
 minisign-verify = "0.3"
@@ -98,6 +96,7 @@ sysinfo = { version = "0.39", default-features = false, features = ["system", "d
 argon2 = "0.6"
 axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"] }
 base64 = "0.23"
+totp-rs = { version = "6", default-features = false, features = ["std"] }
 bytes = "1"
 futures = "0.3"
 futures-core = "0.3"
@@ -124,7 +123,6 @@ mdns-sd = "0.23"
 tikv-jemallocator = { version = "0.6", features = ["background_threads", "profiling", "stats"] }
 tikv-jemalloc-ctl = { version = "0.6", features = ["stats"] }
 moka = { version = "0.12", features = ["sync"] }
-mysql_async = { version = "0.37", default-features = false, features = ["default-rustls-no-provider"] }
 notify = "8"
 oas3 = "0.22"
 once_cell = "1"
@@ -141,8 +139,7 @@ regress = "0.11"
 rpassword = "7"
 syn = { version = "2", features = ["full"] }
 time = { version = "0.3", default-features = false, features = ["std"] }
-tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
 tower-http = { version = "0.6", features = ["cors"] }
 typst = "0.14"
 typst-assets = { version = "0.14", features = ["fonts"] }
@@ -160,7 +157,6 @@ containers = { path = "projects/containers", package = "orca-containers" }
 contract = { path = "projects/contract", package = "orca-contract", default-features = false }
 conversation = { path = "projects/conversation", package = "orca-conversation" }
 db = { path = "projects/db", package = "orca-db", default-features = false }
-db-remote = { path = "projects/db-remote", package = "orca-db-remote" }
 deploy-target = { path = "projects/deploy-target", package = "orca-deploy-target", default-features = false }
 orca-macros = { path = "projects/orca-macros" }
 orca-macros-impl = { path = "projects/orca-macros-impl" }
@@ -217,8 +213,6 @@ utils = { path = "projects/utils", package = "orca-utils", default-features = fa
 [workspace]
 members = [
     "projects/db",
-    "projects/db-remote",
-    "projects/db-shared",
     "projects/server",
     "projects/contract",
     "projects/dispatch",
@@ -288,7 +282,6 @@ members = [
 ]
 default-members = [
     "projects/db",
-    "projects/db-remote",
     "projects/server",
     "projects/contract",
     "projects/dispatch",

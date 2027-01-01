@@ -116,6 +116,9 @@ pub(crate) fn reset_for_tests() {
 const INVITE_GLOBAL_MAX_FAILURES: usize = 256;
 const INVITE_MAX_CLIENTS: usize = 4096;
 const INVITE_PRUNE_EVERY: Duration = Duration::from_mins(1);
+const WINDOW_THROTTLED: CheckOutcome = CheckOutcome::Throttled {
+    retry_after_secs: WINDOW.as_secs(),
+};
 
 #[derive(Default)]
 struct InviteState {
@@ -174,30 +177,44 @@ impl InviteThrottle {
     }
 
     pub(crate) fn failure_at(&self, key: &str, now: Instant) -> CheckOutcome {
-        let throttled = CheckOutcome::Throttled {
-            retry_after_secs: WINDOW.as_secs(),
-        };
         self.with_state(|s| {
-            s.prune_if_due(now);
-            if s.global.count(now) >= self.global_max {
-                return throttled;
+            if self.full(s, key, now) {
+                return WINDOW_THROTTLED;
             }
-            if !s.by_client.contains_key(key) && s.by_client.len() >= INVITE_MAX_CLIENTS {
-                return throttled;
-            }
-            let bucket = s.by_client.entry(key.to_owned()).or_default();
-            if bucket.count(now) >= self.per_client_max {
-                return throttled;
-            }
-            bucket.record_failure(now);
+            s.by_client
+                .entry(key.to_owned())
+                .or_default()
+                .record_failure(now);
             s.global.record_failure(now);
             CheckOutcome::Allowed
         })
     }
 
+    fn full(&self, s: &mut InviteState, key: &str, now: Instant) -> bool {
+        s.prune_if_due(now);
+        s.global.count(now) >= self.global_max
+            || match s.by_client.get_mut(key) {
+                Some(bucket) => bucket.count(now) >= self.per_client_max,
+                None => s.by_client.len() >= INVITE_MAX_CLIENTS,
+            }
+    }
+
+    pub(crate) fn refusal_at(&self, key: &str, now: Instant) -> CheckOutcome {
+        if self.with_state(|s| self.full(s, key, now)) {
+            WINDOW_THROTTLED
+        } else {
+            CheckOutcome::Allowed
+        }
+    }
+
     #[must_use]
     pub fn failure(&self, key: &str) -> CheckOutcome {
         self.failure_at(key, Instant::now())
+    }
+
+    #[must_use]
+    pub fn refusal(&self, key: &str) -> CheckOutcome {
+        self.refusal_at(key, Instant::now())
     }
 
     #[cfg(test)]

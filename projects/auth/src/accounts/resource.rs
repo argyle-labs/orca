@@ -222,7 +222,7 @@ async fn create(draft: AccountDraft) -> Result<Account> {
         ensure_owner_allowed(draft.kind, owner)?;
     }
     ensure_provider_serves(&draft.provider, draft.kind).await?;
-    let stamped = now();
+    let created_at = now();
     let mut account = Account {
         id: Id::mint(),
         unit_id: draft.unit_id,
@@ -239,8 +239,8 @@ async fn create(draft: AccountDraft) -> Result<Account> {
             AccountState::Active
         },
         tags: draft.tags,
-        created_at: stamped,
-        updated_at: stamped,
+        created_at,
+        updated_at: created_at,
         owner_user_id: draft.owner_user_id,
     };
     db::pool::Db::process().tx(|c| {

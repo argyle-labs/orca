@@ -4,7 +4,7 @@
   "seams": ["orca-plugin-toolkit", "orca-plugin-toolkit-build"],
   "layers": [
     ["orca-workspace-hack"],
-    ["orca-wol", "orca-db-shared", "orca-macros-impl", "orca-build-env"],
+    ["orca-wol", "orca-macros-impl", "orca-build-env"],
     ["orca-macros", "orca-link-all"],
     ["orca-plugin-abi"],
     ["orca-plugin-proto"],
@@ -18,7 +18,7 @@
     ["orca"],
     ["orca-dispatch", "orca-api-docs", "orca-container-runtime", "orca-acquisition", "orca-service"],
     ["orca-db"],
-    ["orca-db-remote", "orca-secrets", "orca-notifications", "orca-hosts", "orca-mcp", "orca-identities", "orca-namespace"],
+    ["orca-secrets", "orca-notifications", "orca-hosts", "orca-mcp", "orca-identities", "orca-namespace"],
     ["orca-plugin-toolkit", "orca-plugin-toolkit-build"],
     ["orca-agents", "orca-files", "orca-config-source", "orca-model", "orca-spec", "orca-containers", "orca-auth", "orca-plugins", "orca-dev"],
     ["orca-conversation", "orca-plugin-loader"],

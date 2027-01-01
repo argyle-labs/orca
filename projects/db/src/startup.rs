@@ -8,7 +8,6 @@ pub fn init(config: &Config) {
     let toml_path = config.orca_toml_path();
     if toml_path.exists() {
         migrate_toml_servers_to_db(&toml_path, &config.db_path);
-        migrate_toml_schema_databases_to_db(&toml_path, &config.db_path);
     }
 }
 
@@ -74,82 +73,5 @@ fn migrate_toml_servers_to_db(toml_path: &std::path::Path, db_path: &std::path::
     tracing::info!(
         "migrated {} mcp server(s) from orca.toml to orca.db",
         parsed.mcp.servers.len()
-    );
-}
-
-fn migrate_toml_schema_databases_to_db(toml_path: &std::path::Path, db_path: &std::path::Path) {
-    #[orca::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
-    struct LegacyToml {
-        schema: Option<LegacySchema>,
-    }
-    #[orca::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
-    struct LegacySchema {
-        #[orca(default)]
-        databases: Vec<LegacySchemaDb>,
-    }
-    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
-    struct LegacySchemaDb {
-        name: String,
-        #[orca(default)]
-        host: String,
-        #[orca(default)]
-        port: u16,
-        #[orca(default)]
-        user: String,
-        #[orca(default)]
-        password: String,
-        #[orca(default)]
-        database: String,
-        container: Option<String>,
-        #[orca(alias = "domainsFile")]
-        domains_file: Option<String>,
-        #[orca(default)]
-        tls: crate::schema_databases::DbTls,
-    }
-
-    let Ok(raw) = std::fs::read_to_string(toml_path) else {
-        return;
-    };
-    let Ok(parsed) = toml::from_str::<LegacyToml>(&raw) else {
-        return;
-    };
-    let dbs = parsed.schema.map(|s| s.databases).unwrap_or_default();
-    if dbs.is_empty() {
-        return;
-    }
-
-    let Ok(conn) = open(db_path) else { return };
-    for d in &dbs {
-        let host: Option<&str> = if d.host.is_empty() {
-            None
-        } else {
-            Some(&d.host)
-        };
-        let port: Option<i64> = if d.port == 0 {
-            None
-        } else {
-            Some(i64::from(d.port))
-        };
-        conn.execute(
-            "INSERT OR IGNORE INTO schema_databases
-                (name, host, port, user, password, database, container, domains_file, enabled, tls)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)",
-            rusqlite::params![
-                d.name,
-                host,
-                port,
-                d.user,
-                d.password,
-                d.database,
-                d.container,
-                d.domains_file,
-                serde_json::to_string(&d.tls).ok(),
-            ],
-        )
-        .ok();
-    }
-    tracing::info!(
-        "migrated {} schema database(s) from orca.toml to orca.db",
-        dbs.len()
     );
 }

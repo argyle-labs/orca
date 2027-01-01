@@ -7,6 +7,7 @@ pub mod credential_generation;
 pub mod invites;
 pub mod native_signin;
 pub mod profiles;
+pub mod recovery_codes;
 pub mod second_factor;
 pub mod secret_refs;
 pub mod secrets;

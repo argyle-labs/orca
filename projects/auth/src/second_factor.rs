@@ -1,19 +1,54 @@
 use contract::api::Mutation;
 use contract::resource::SubResource;
 use contract::step_up::{Factor, StepUp, StepUpRefusal};
-use contract::{OrcaError, ToolCtx};
-use hmac::{Hmac, KeyInit, Mac};
+use contract::{CallerIdentity, OrcaError, ToolCtx};
 use rand::Rng;
-use sha2::Sha256;
-use subtle::ConstantTimeEq;
+use totp_rs::{Algorithm, Builder, Secret, Totp};
 use utils::BoxFuture;
 
 use crate::users::{OrcaUser, UserKey};
 
-const STEP_SECS: i64 = 30;
-const DIGITS: u32 = 6;
+const STEP_SECS: u64 = 30;
+const DIGITS: u8 = 6;
+const SKEW_STEPS: u16 = 1;
 const SECRET_BYTES: usize = 20;
 const ISSUER: &str = "orca";
+pub const POLICY_SETTING: &str = "auth.second_factor_policy";
+
+#[orca::object(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "Who must hold a second factor. A covered user with a factor enrolled needs a fresh second factor on every step-up; a covered user without one is asked to enroll."
+)]
+pub enum SecondFactorPolicy {
+    Optional,
+    #[default]
+    RequiredForAdmins,
+    RequiredForAll,
+}
+
+impl SecondFactorPolicy {
+    #[must_use]
+    pub fn covers(self, role: &str) -> bool {
+        match self {
+            Self::Optional => false,
+            Self::RequiredForAdmins => contract::roles::satisfies(role, "admin"),
+            Self::RequiredForAll => true,
+        }
+    }
+
+    #[must_use]
+    pub fn load(conn: &db::Conn) -> Self {
+        db::settings::get(conn, POLICY_SETTING)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+}
 
 fn active_key(user_id: &str) -> String {
     format!("auth.totp.{user_id}")
@@ -27,84 +62,46 @@ fn last_step_key(user_id: &str) -> String {
     format!("auth.totp_last_step.{user_id}")
 }
 
-const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-
-fn symbol(index: u32) -> char {
-    usize::try_from(index & 31)
+fn totp(secret: Vec<u8>, digits: u8) -> Option<Totp> {
+    Builder::new()
+        .with_algorithm(Algorithm::SHA1)
+        .with_digits(digits)
+        .with_skew(SKEW_STEPS)
+        .with_step_duration(STEP_SECS)
+        .with_secret(secret)
+        .build()
         .ok()
-        .and_then(|i| ALPHABET.get(i))
-        .map_or('A', |b| char::from(*b))
 }
 
-fn base32(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(5) * 8);
-    let mut buffer: u32 = 0;
-    let mut bits = 0;
-    for &byte in bytes {
-        buffer = (buffer << 8) | u32::from(byte);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            out.push(symbol(buffer >> bits));
-        }
-    }
-    if bits > 0 {
-        out.push(symbol(buffer << (5 - bits)));
-    }
-    out
+fn now_secs() -> u64 {
+    u64::try_from(utils::time::now().unix_seconds()).unwrap_or_default()
 }
 
-fn code_at(secret: &[u8], step: i64) -> Option<String> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret).ok()?;
-    mac.update(&step.to_be_bytes());
-    let digest = mac.finalize().into_bytes();
-    let offset = usize::from(digest.last()? & 0x0f);
-    let word: [u8; 4] = digest.get(offset..offset + 4)?.try_into().ok()?;
-    let binary = u32::from_be_bytes(word) & 0x7fff_ffff;
-    Some(format!("{:06}", binary % 10u32.pow(DIGITS)))
-}
-
-fn current_step() -> i64 {
-    utils::time::now().unix_seconds() / STEP_SECS
-}
-
-fn matching_step(secret: &[u8], code: &str, now: i64) -> Option<i64> {
-    let code = code.trim();
-    (now - 1..=now + 1).find(|step| {
-        code_at(secret, *step)
-            .is_some_and(|want| bool::from(want.as_bytes().ct_eq(code.as_bytes())))
-    })
-}
-
-fn decode_secret(stored: &str) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut buffer: u32 = 0;
-    let mut bits = 0;
-    for c in stored.bytes() {
-        let Some(value) = ALPHABET.iter().position(|a| *a == c) else {
-            continue;
-        };
-        buffer = (buffer << 5) | u32::try_from(value).unwrap_or_default();
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits).to_be_bytes()[3]);
-        }
-    }
-    out
+fn matching_step(secret: &str, code: &str, now: u64) -> Option<u64> {
+    let secret = Secret::try_from_base32(secret).ok()?;
+    totp(secret.as_bytes().to_vec(), DIGITS)?.check(code.trim(), now)
 }
 
 fn accept(conn: &db::Conn, user_id: &str, secret: &str, code: &str) -> anyhow::Result<bool> {
-    let Some(step) = matching_step(&decode_secret(secret), code, current_step()) else {
+    let Some(step) = matching_step(secret, code, now_secs()) else {
         return Ok(false);
     };
     let last =
-        db::settings::get(conn, &last_step_key(user_id))?.and_then(|s| s.parse::<i64>().ok());
+        db::settings::get(conn, &last_step_key(user_id))?.and_then(|s| s.parse::<u64>().ok());
     if last.is_some_and(|last| step <= last) {
         return Ok(false);
     }
     db::settings::set(conn, &last_step_key(user_id), &step.to_string())?;
     Ok(true)
+}
+
+pub(crate) fn totp_accepted(conn: &db::Conn, user_id: &str, code: &str) -> anyhow::Result<bool> {
+    db::settings::secret_get(conn, &active_key(user_id))?
+        .map_or_else(|| Ok(false), |secret| accept(conn, user_id, &secret, code))
+}
+
+fn totp_enrolled(conn: &db::Conn, user_id: &str) -> anyhow::Result<bool> {
+    Ok(db::settings::secret_get(conn, &active_key(user_id))?.is_some())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -135,6 +132,47 @@ inventory::submit! {
     crate::signin::SecondFactorProvider(&TOTP)
 }
 
+pub(crate) fn own_caller(key: &UserKey, ctx: &ToolCtx) -> anyhow::Result<CallerIdentity> {
+    ctx.verified_caller()
+        .filter(|c| c.user_id == key.id.as_str())
+        .cloned()
+        .ok_or_else(|| {
+            OrcaError::forbidden("a second factor is managed only by its own user, signed in")
+                .into()
+        })
+}
+
+pub(crate) fn enrolled(conn: &db::Conn, user_id: &str) -> anyhow::Result<bool> {
+    Ok(db::user_two_factor::get(conn, user_id)?.enrolled)
+}
+
+fn set_enrolled(conn: &db::Conn, user_id: &str, enrolled: bool) -> anyhow::Result<()> {
+    let mut setting = db::user_two_factor::get(conn, user_id)?;
+    setting.enrolled = enrolled;
+    db::user_two_factor::put(conn, user_id, &setting)
+}
+
+pub(crate) fn factor_added(conn: &db::Conn, user_id: &str) -> anyhow::Result<Vec<String>> {
+    let first = !enrolled(conn, user_id)?;
+    set_enrolled(conn, user_id, true)?;
+    if !first {
+        return Ok(Vec::new());
+    }
+    let codes = crate::recovery_codes::replace_all(user_id)?;
+    tracing::info!(target: "audit", user_id = %user_id, "recovery codes generated");
+    Ok(codes)
+}
+
+pub(crate) fn factor_removed(conn: &db::Conn, user_id: &str) -> anyhow::Result<()> {
+    let remaining = totp_enrolled(conn, user_id)?;
+    set_enrolled(conn, user_id, remaining)?;
+    if !remaining {
+        crate::recovery_codes::delete_all(user_id)?;
+        tracing::info!(target: "audit", user_id = %user_id, "recovery codes removed with the last factor");
+    }
+    Ok(())
+}
+
 #[orca::object(
     args,
     copy,
@@ -152,7 +190,7 @@ pub enum SecondFactorAction {
     args,
     no_debug,
     no_default,
-    description = "What to do with your second factor."
+    description = "What to do with your TOTP second factor."
 )]
 pub struct SecondFactorBody {
     #[arg(long, value_enum)]
@@ -177,13 +215,20 @@ impl std::fmt::Debug for SecondFactorBody {
 
 #[orca::object(
     no_debug,
-    description = "Your TOTP second factor (HMAC-SHA256, 6 digits, 30 seconds). The secret is returned once, by `enroll`."
+    description = "Your TOTP second factor (RFC 6238: SHA-1, 6 digits, 30 seconds). The secret is returned once, by `enroll`."
 )]
 pub struct UserSecondFactor {
     pub enrolled: bool,
     #[orca(optional, description = "`otpauth://` URI for an authenticator app.")]
     #[schemars(extend("x-orca-secret" = true))]
     pub otpauth_uri: Option<String>,
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "Recovery codes, returned once, when this is your first factor."
+    )]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub recovery_codes: Vec<String>,
 }
 
 impl std::fmt::Debug for UserSecondFactor {
@@ -194,14 +239,9 @@ impl std::fmt::Debug for UserSecondFactor {
                 "otpauth_uri",
                 &self.otpauth_uri.as_ref().map(|_| "<redacted>"),
             )
+            .field("recovery_codes", &self.recovery_codes.len())
             .finish()
     }
-}
-
-fn set_enrolled(conn: &db::Conn, user_id: &str, enrolled: bool) -> anyhow::Result<()> {
-    let mut setting = db::user_two_factor::get(conn, user_id)?;
-    setting.enrolled = enrolled;
-    db::user_two_factor::put(conn, user_id, &setting)
 }
 
 fn needs_code(body: &SecondFactorBody) -> anyhow::Result<&str> {
@@ -213,29 +253,26 @@ fn needs_code(body: &SecondFactorBody) -> anyhow::Result<&str> {
         })
 }
 
+fn otpauth_uri(username: &str, secret: &str) -> String {
+    format!(
+        "otpauth://totp/{ISSUER}:{username}?secret={secret}&issuer={ISSUER}&algorithm=SHA1&digits={DIGITS}&period={STEP_SECS}"
+    )
+}
+
 fn act(key: &UserKey, body: &SecondFactorBody, ctx: &ToolCtx) -> anyhow::Result<UserSecondFactor> {
-    let caller = ctx
-        .verified_caller()
-        .filter(|c| c.user_id == key.id.as_str())
-        .cloned()
-        .ok_or_else(|| {
-            OrcaError::forbidden("a second factor is managed only by its own user, signed in")
-        })?;
+    let caller = own_caller(key, ctx)?;
     let user_id = caller.user_id.as_str();
     let conn = db::open_default()?;
     match body.action {
         SecondFactorAction::Enroll => {
             let mut raw = [0u8; SECRET_BYTES];
             rand::rng().fill_bytes(&mut raw);
-            let secret = base32(&raw);
+            let secret = Secret::from(raw.to_vec()).to_base32();
             db::settings::secret_set(&conn, &pending_key(user_id), &secret)?;
-            let uri = format!(
-                "otpauth://totp/{ISSUER}:{name}?secret={secret}&issuer={ISSUER}&algorithm=SHA256&digits={DIGITS}&period={STEP_SECS}",
-                name = caller.username,
-            );
             Ok(UserSecondFactor {
-                enrolled: db::user_two_factor::get(&conn, user_id)?.enrolled,
-                otpauth_uri: Some(uri),
+                enrolled: totp_enrolled(&conn, user_id)?,
+                otpauth_uri: Some(otpauth_uri(&caller.username, &secret)),
+                recovery_codes: Vec::new(),
             })
         }
         SecondFactorAction::Confirm => {
@@ -247,24 +284,25 @@ fn act(key: &UserKey, body: &SecondFactorBody, ctx: &ToolCtx) -> anyhow::Result<
             }
             db::settings::secret_set(&conn, &active_key(user_id), &pending)?;
             db::settings::secret_delete(&conn, &pending_key(user_id))?;
-            set_enrolled(&conn, user_id, true)?;
             Ok(UserSecondFactor {
                 enrolled: true,
                 otpauth_uri: None,
+                recovery_codes: factor_added(&conn, user_id)?,
             })
         }
         SecondFactorAction::Delete => {
             let code = needs_code(body)?;
             let active = db::settings::secret_get(&conn, &active_key(user_id))?
-                .ok_or_else(|| OrcaError::not_found("no second factor is enrolled"))?;
+                .ok_or_else(|| OrcaError::not_found("no TOTP factor is enrolled"))?;
             if !accept(&conn, user_id, &active, code)? {
                 return Err(OrcaError::forbidden("that code does not match").into());
             }
             db::settings::secret_delete(&conn, &active_key(user_id))?;
-            set_enrolled(&conn, user_id, false)?;
+            factor_removed(&conn, user_id)?;
             Ok(UserSecondFactor {
                 enrolled: false,
                 otpauth_uri: None,
+                recovery_codes: Vec::new(),
             })
         }
     }
@@ -286,10 +324,10 @@ impl SubResource for UserSecondFactor {
             let result = act(&key, &body, ctx);
             match &result {
                 Ok(_) => {
-                    tracing::info!(target: "audit", user_id = %key.id.as_str(), action = ?action, "second factor");
+                    tracing::info!(target: "audit", user_id = %key.id.as_str(), action = ?action, "totp factor");
                 }
                 Err(e) => {
-                    tracing::warn!(target: "audit", user_id = %key.id.as_str(), action = ?action, error = %e, "second factor refused");
+                    tracing::warn!(target: "audit", user_id = %key.id.as_str(), action = ?action, error = %e, "totp factor refused");
                 }
             }
             Ok(Mutation::Applied { value: result? })
@@ -301,29 +339,75 @@ impl SubResource for UserSecondFactor {
 mod tests {
     use super::*;
 
-    #[test]
-    fn base32_round_trips() {
-        let raw = [0x48u8, 0x65, 0x6c, 0x6c, 0x6f, 0x21, 0xde, 0xad, 0xbe, 0xef];
-        assert_eq!(decode_secret(&base32(&raw)), raw);
-        assert_eq!(base32(b"foobar"), "MZXW6YTBOI");
+    const RFC_KEY: &[u8] = b"12345678901234567890";
+
+    fn rfc_code(time: u64) -> String {
+        totp(RFC_KEY.to_vec(), 8)
+            .unwrap()
+            .generate(time)
+            .to_string()
+    }
+
+    fn base32_key() -> String {
+        Secret::from(RFC_KEY.to_vec()).to_base32()
+    }
+
+    fn code_at(time: u64) -> String {
+        totp(RFC_KEY.to_vec(), DIGITS)
+            .unwrap()
+            .generate(time)
+            .to_string()
     }
 
     #[test]
-    fn rfc6238_sha256_vector() {
-        let key = b"12345678901234567890123456789012";
-        assert_eq!(code_at(key, 59 / STEP_SECS).as_deref(), Some("119246"));
-        assert_eq!(
-            code_at(key, 1_111_111_109 / STEP_SECS).as_deref(),
-            Some("084774")
-        );
+    fn rfc6238_sha1_vectors() {
+        for (time, want) in [
+            (59, "94287082"),
+            (1_111_111_109, "07081804"),
+            (1_111_111_111, "14050471"),
+            (1_234_567_890, "89005924"),
+            (2_000_000_000, "69279037"),
+            (20_000_000_000, "65353130"),
+        ] {
+            assert_eq!(rfc_code(time), want, "at {time}");
+        }
     }
 
     #[test]
     fn a_code_matches_within_one_step_only() {
-        let key = b"12345678901234567890123456789012";
-        let code = code_at(key, 100).unwrap();
-        assert_eq!(matching_step(key, &code, 100), Some(100));
-        assert_eq!(matching_step(key, &code, 101), Some(100));
-        assert_eq!(matching_step(key, &code, 103), None);
+        let code = code_at(3000);
+        assert_eq!(matching_step(&base32_key(), &code, 3000), Some(100));
+        assert_eq!(matching_step(&base32_key(), &code, 3030), Some(100));
+        assert_eq!(matching_step(&base32_key(), &code, 2970), Some(100));
+        assert_eq!(matching_step(&base32_key(), &code, 3090), None);
+        assert_eq!(matching_step(&base32_key(), "12345", 3000), None);
+    }
+
+    #[test]
+    fn a_code_is_never_accepted_twice() {
+        let conn = db::testing::test_conn().unwrap();
+        let code = code_at(now_secs());
+        assert!(accept(&conn, "u1", &base32_key(), &code).unwrap());
+        assert!(!accept(&conn, "u1", &base32_key(), &code).unwrap());
+    }
+
+    #[test]
+    fn the_enrolment_uri_names_sha1_six_digits_and_thirty_seconds() {
+        let uri = otpauth_uri("alice", "ABC");
+        assert!(uri.starts_with("otpauth://totp/orca:alice?secret=ABC"));
+        assert!(uri.contains("algorithm=SHA1&digits=6&period=30"));
+    }
+
+    #[test]
+    fn the_policy_covers_whom_it_names() {
+        assert!(!SecondFactorPolicy::Optional.covers("super-admin"));
+        assert!(SecondFactorPolicy::RequiredForAdmins.covers("admin"));
+        assert!(SecondFactorPolicy::RequiredForAdmins.covers("super-admin"));
+        assert!(!SecondFactorPolicy::RequiredForAdmins.covers("member"));
+        assert!(SecondFactorPolicy::RequiredForAll.covers("member"));
+        assert_eq!(
+            SecondFactorPolicy::default(),
+            SecondFactorPolicy::RequiredForAdmins
+        );
     }
 }

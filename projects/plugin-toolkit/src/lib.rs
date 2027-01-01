@@ -42,9 +42,9 @@ pub mod secrets;
 pub mod serde_ext;
 #[cfg(all(feature = "tools", feature = "endpoints"))]
 pub mod serve;
-#[cfg(feature = "socketio")]
-pub mod socketio;
 pub mod stream;
+#[cfg(feature = "stream-client")]
+pub mod stream_client;
 pub mod time;
 pub mod tool_call;
 #[cfg(feature = "tools")]

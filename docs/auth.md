@@ -72,16 +72,51 @@ cookie:
 
 ## Step-up and second factor
 
-`POST /v1/sessions/current/step_up` re-proves the password;
-`POST /v1/sessions/current/second_factor` proves a TOTP code.
+`POST /v1/sessions/current/step_up` re-proves the password.
+`POST /v1/sessions/current/second_factor` proves a second factor, by
+`method`:
 
-A user manages their own TOTP with `POST /v1/users/{id}/second_factor`
-after a step-up: `enroll` returns the `otpauth://` URI once (HMAC-SHA256, 6
-digits, 30 seconds), `confirm` finishes it with a code, and `delete` removes
-it with a code. A code is accepted one step either side of now, and never
-twice. Each stays fresh on that session for 5 minutes. A
-sub-resource declared `step_up(...)` or `second_factor(...)` refuses with
-`403` without it; `users/{id}/credentials` needs both.
+| `method` | Takes |
+| --- | --- |
+| `totp` | `code` from an authenticator app |
+| `recovery_code` | one recovery `code`; it is spent |
+
+Each proof stays fresh on that session for 5 minutes. A sub-resource
+declared `step_up(...)` or `second_factor(...)` refuses with `403` without
+it; `users/{id}/credentials` needs both. After 8 failed proofs in 15 minutes
+a user's second factor refuses with `429` before any code is checked.
+
+A user manages their own factors after a step-up:
+
+* `POST /v1/users/{id}/second_factor`: `enroll` returns the `otpauth://` URI
+  once (SHA-1, 6 digits, 30 seconds, which every authenticator app reads),
+  `confirm` finishes it with a code, and `delete` removes it with a code. A
+  code is accepted one step either side of now, and never twice.
+* The first factor enrolled returns 10 recovery codes, once. They are stored
+  as argon2 hashes and each works once. `POST /v1/users/{id}/recovery_codes`
+  replaces the whole set at once.
+
+Passkeys are not yet supported; see [dev/passkeys.md](dev/passkeys.md).
+
+### TOTP re-enrolment
+
+Earlier TOTP enrolments used HMAC-SHA256 and do not verify under SHA-1.
+Stored secrets carry no algorithm, so the upgrade clears every TOTP
+enrolment:
+
+* every user's TOTP secret, pending enrolment and last-used step are
+  deleted, and every user is marked not enrolled;
+* existing authenticator-app entries for orca stop working; remove them and
+  `enroll` again;
+* until a covered user enrols again, `GET /v1/sessions/current` shows
+  `secondFactorEnrollment: "required"` and sub-resources that need a second factor
+  refuse with `403`.
+
+`settings.secondFactorPolicy` (super-admin) says who must hold a second
+factor: `optional`, `required_for_admins` (the default) or
+`required_for_all`. A covered user with a factor enrolled needs a fresh
+second factor for every step-up; a covered user without one sees
+`secondFactorEnrollment: "required"` on `GET /v1/sessions/current`.
 `POST /v1/sessions/current/password` changes the password.
 
 ## Browser hand-off (code + PKCE)

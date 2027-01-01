@@ -145,6 +145,10 @@ impl<R: TableRow> Table<R> {
         in_transaction(|tx| tx.insert(row))
     }
 
+    pub fn replace_matching(columns: &[(&str, Value)], rows: &[R]) -> Result<()> {
+        in_transaction(|tx| tx.replace_matching(columns, rows))
+    }
+
     pub fn upsert(row: &R) -> Result<()> {
         in_transaction(|tx| tx.upsert(row))
     }
@@ -174,16 +178,7 @@ pub fn reading<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
 
 impl Tx<'_> {
     pub fn matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<Vec<R>> {
-        let clause = columns
-            .iter()
-            .enumerate()
-            .map(|(i, (col, _))| Ok(format!("{} = ?{}", checked::<R>(col)?, i + 1)))
-            .collect::<Result<Vec<_>>>()?;
-        let sql = if clause.is_empty() {
-            select::<R>()
-        } else {
-            format!("{} WHERE {}", select::<R>(), clause.join(" AND "))
-        };
+        let sql = format!("{}{}", select::<R>(), where_clause::<R>(columns)?);
         let values: Vec<Value> = columns.iter().map(|(_, v)| v.clone()).collect();
         let mut stmt = self.0.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
@@ -199,13 +194,23 @@ impl Tx<'_> {
     }
 
     pub fn insert<R: TableRow>(&self, row: &R) -> Result<()> {
-        let sql = format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            R::TABLE,
-            R::WRITTEN.join(", "),
-            placeholders(R::WRITTEN.len())
-        );
-        self.0.execute(&sql, params_from_iter(row.written()?))?;
+        self.0
+            .execute(&insert_sql::<R>(), params_from_iter(row.written()?))?;
+        Ok(())
+    }
+
+    pub fn replace_matching<R: TableRow>(
+        &self,
+        columns: &[(&str, Value)],
+        rows: &[R],
+    ) -> Result<()> {
+        let delete = format!("DELETE FROM {}{}", R::TABLE, where_clause::<R>(columns)?);
+        let keys: Vec<Value> = columns.iter().map(|(_, v)| v.clone()).collect();
+        self.0.execute(&delete, params_from_iter(keys))?;
+        let mut insert = self.0.prepare(&insert_sql::<R>())?;
+        for row in rows {
+            insert.execute(params_from_iter(row.written()?))?;
+        }
         Ok(())
     }
 
@@ -505,6 +510,28 @@ fn checked<R: TableRow>(column: &str) -> Result<&'static str> {
         .copied()
         .find(|c| *c == column)
         .ok_or_else(|| anyhow::anyhow!("`{column}` is not a column of {}", R::TABLE))
+}
+
+fn where_clause<R: TableRow>(columns: &[(&str, Value)]) -> Result<String> {
+    let clause = columns
+        .iter()
+        .enumerate()
+        .map(|(i, (col, _))| Ok(format!("{} = ?{}", checked::<R>(col)?, i + 1)))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(if clause.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clause.join(" AND "))
+    })
+}
+
+fn insert_sql<R: TableRow>() -> String {
+    format!(
+        "INSERT INTO {} ({}) VALUES ({})",
+        R::TABLE,
+        R::WRITTEN.join(", "),
+        placeholders(R::WRITTEN.len())
+    )
 }
 
 fn placeholders(n: usize) -> String {

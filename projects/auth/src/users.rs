@@ -124,8 +124,9 @@ impl std::fmt::Debug for UserInvite {
         tokens = UserTokenSecret,
         credentials = crate::accounts::credential::UserCredential,
         second_factor = crate::second_factor::UserSecondFactor,
+        recovery_codes = crate::recovery_codes::UserRecoveryCodes,
     ),
-    step_up(credentials, second_factor),
+    step_up(credentials, second_factor, recovery_codes),
     second_factor(credentials),
 )]
 pub struct OrcaUser {
