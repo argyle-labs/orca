@@ -374,15 +374,7 @@ async fn take_system_target(name: &str, args: &mut Value, ctx: &ToolCtx) -> Resu
 
 #[must_use]
 pub fn dispatchable(name: &str, args: &Value) -> bool {
-    find(name).is_some()
-        || dynamic_owns(name)
-        || !crate::peer_tools::owners(name).is_empty()
-        || crate::unit_surface::unit_owns(name)
-        || crate::diagnostics_surface::diagnostics_owns(name)
-        || crate::ups_surface::ups_owns(name)
-        || crate::tunnel_surface::tunnel_owns(name)
-        || crate::vpn_surface::vpn_owns(name)
-        || args.get(SYSTEM_ID_KEY).is_some()
+    locally_owned(name) || peer_routable(name) || args.get(SYSTEM_ID_KEY).is_some()
 }
 
 // ── MCP ──────────────────────────────────────────────────────────────────────
@@ -406,20 +398,22 @@ pub fn mcp_definitions() -> Vec<Value> {
     // them alongside the static registry. `dynamic_tool_defs` carries the
     // plugin manifest shape (`input_schema`); remap to MCP's `inputSchema`.
     for d in dynamic_tool_defs() {
-        let name = d.get("name").and_then(Value::as_str);
-        defs.push(with_id(
-            json!({
-                "name": d.get("name").cloned().unwrap_or(Value::Null),
-                "description": d.get("description").cloned().unwrap_or(Value::Null),
-                "inputSchema": advertise_system(d.get("input_schema").cloned().unwrap_or_else(|| json!({ "type": "object" }))),
-                "execute_gated": name.is_some_and(crate::tool_roles::plugin_execute_gated),
-                "annotations": crate::verb_meta::PluginVerbDecl::parse(&d)
-                    .map_or_else(|_| json!({}), |decl| decl.meta().mcp_annotations()),
-            }),
-            d.get("id").and_then(Value::as_str),
-        ));
+        let name = d.get("name").and_then(Value::as_str).unwrap_or_default();
+        let mut def = plugin_mcp_def(PluginMcpDef {
+            id: d.get("id").and_then(Value::as_str),
+            name,
+            description: d.get("description").and_then(Value::as_str).unwrap_or_default(),
+            input_schema: d
+                .get("input_schema")
+                .cloned()
+                .unwrap_or_else(|| json!({ "type": "object" })),
+            meta: crate::verb_meta::PluginVerbDecl::parse(&d)
+                .ok()
+                .map(|decl| decl.meta()),
+        });
+        def["execute_gated"] = Value::Bool(crate::tool_roles::plugin_execute_gated(name));
+        defs.push(def);
     }
-    defs.extend(peer_tool_defs(&defs));
     // Merge the live, plugin-driven unit surface (unit.<kind>.<verb|action>),
     // built from the current provider catalog — already in MCP `inputSchema` shape.
     defs.extend(crate::unit_surface::unit_mcp_defs());
@@ -429,7 +423,28 @@ pub fn mcp_definitions() -> Vec<Value> {
     defs.extend(crate::ups_surface::ups_mcp_defs());
     defs.extend(crate::tunnel_surface::tunnel_mcp_defs());
     defs.extend(crate::vpn_surface::vpn_mcp_defs());
+    defs.extend(peer_tool_defs(&defs));
     defs
+}
+
+struct PluginMcpDef<'a> {
+    id: Option<&'a str>,
+    name: &'a str,
+    description: &'a str,
+    input_schema: Value,
+    meta: Option<crate::verb_meta::VerbMeta>,
+}
+
+fn plugin_mcp_def(def: PluginMcpDef<'_>) -> Value {
+    with_id(
+        json!({
+            "name": def.name,
+            "description": def.description,
+            "inputSchema": advertise_system(def.input_schema),
+            "annotations": def.meta.map_or_else(|| json!({}), crate::verb_meta::VerbMeta::mcp_annotations),
+        }),
+        def.id,
+    )
 }
 
 fn peer_tool_defs(local: &[Value]) -> Vec<Value> {
@@ -437,22 +452,40 @@ fn peer_tool_defs(local: &[Value]) -> Vec<Value> {
         .iter()
         .filter_map(|d| d.get("name").and_then(Value::as_str))
         .collect();
-    crate::peer_tools::peer_tools()
+    crate::peer_tools::routable()
         .into_iter()
-        .filter(|p| !local.contains(p.tool.name.as_str()))
+        .filter(|p| !local.contains(p.tool.name.as_str()) && !locally_owned(&p.tool.name))
         .map(|p| {
-            with_id(
-                json!({
-                    "name": p.tool.name,
-                    "description": p.tool.description,
-                    "inputSchema": advertise_system(p.tool.input_schema),
-                    "annotations": {},
-                    "systemIds": p.system_ids,
-                }),
-                p.tool.id.as_deref(),
-            )
+            let mut def = plugin_mcp_def(PluginMcpDef {
+                id: p.tool.id.as_deref(),
+                name: &p.tool.name,
+                description: &p.tool.description,
+                input_schema: p.tool.input_schema.clone(),
+                meta: Some(p.tool.meta),
+            });
+            def["systemIds"] = json!(p.system_ids);
+            def
         })
         .collect()
+}
+
+pub(crate) fn locally_owned(name: &str) -> bool {
+    find(name).is_some()
+        || dynamic_owns(name)
+        || crate::unit_surface::unit_owns(name)
+        || crate::diagnostics_surface::diagnostics_owns(name)
+        || crate::ups_surface::ups_owns(name)
+        || crate::tunnel_surface::tunnel_owns(name)
+        || crate::vpn_surface::vpn_owns(name)
+}
+
+#[must_use]
+pub fn peer_routable(name: &str) -> bool {
+    !locally_owned(name)
+        && matches!(
+            crate::peer_tools::resolve(name),
+            crate::peer_tools::Resolution::Owner { .. }
+        )
 }
 
 #[must_use]
@@ -626,13 +659,7 @@ fn mark_plugin_execution(name: &str, args: &mut Value, dry_run: bool) {
 }
 
 fn unverifiable_dry_run(name: &str, ctx: &ToolCtx) -> contract::OrcaError {
-    let known_here = dynamic_owns(name)
-        || crate::unit_surface::unit_owns(name)
-        || crate::diagnostics_surface::diagnostics_owns(name)
-        || crate::ups_surface::ups_owns(name)
-        || crate::tunnel_surface::tunnel_owns(name)
-        || crate::vpn_surface::vpn_owns(name);
-    if known_here {
+    if locally_owned(name) {
         return contract::OrcaError::invalid(format!("{name} does not support dryRun"))
             .with_code("args.invalid");
     }
@@ -729,26 +756,31 @@ fn authorize_fallback_role(name: &str, ctx: &ToolCtx) -> Result<()> {
     .into())
 }
 
-/// Router-level peer pass-through for a tool this host does not have. Only
-/// fires when `ctx.peer()` names an explicit peer; otherwise the call is a
-/// genuine unknown-tool error. Strips the ambient `peer` key from the forwarded
-/// args so the recipient runs the tool LOCALLY instead of bouncing it onward.
 async fn forward_unknown_to_peer(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
-    let Some(peer) = ctx
-        .peer()
-        .map(str::to_owned)
-        .or_else(|| peer_owner(name, ctx))
-    else {
-        anyhow::bail!("unknown tool: {name}");
+    let peer = match ctx.peer() {
+        Some(peer) => peer.to_owned(),
+        None => peer_owner(name, ctx)?,
     };
     forward_to_peer(&peer, name, args, ctx).await
 }
 
-fn peer_owner(name: &str, ctx: &ToolCtx) -> Option<String> {
-    if ctx.relayed() {
-        return None;
+fn peer_owner(name: &str, ctx: &ToolCtx) -> Result<String> {
+    if ctx.relayed() || locally_owned(name) {
+        anyhow::bail!("unknown tool: {name}");
     }
-    crate::peer_tools::owners(name).into_iter().next()
+    match crate::peer_tools::resolve(name) {
+        crate::peer_tools::Resolution::Owner { system_id, .. } => Ok(system_id.into_string()),
+        crate::peer_tools::Resolution::Conflict { system_ids } => {
+            let ids: Vec<&str> = system_ids.iter().map(utils::id::Id::as_str).collect();
+            Err(contract::OrcaError::conflict(format!(
+                "{name} is declared differently on systems {}; refusing to route it until they agree",
+                ids.join(", ")
+            ))
+            .with_code("tool.peer_conflict")
+            .into())
+        }
+        crate::peer_tools::Resolution::Unknown => anyhow::bail!("unknown tool: {name}"),
+    }
 }
 
 /// Runs `verb` on system `system_id` over the mesh as the current caller. For
@@ -1561,27 +1593,27 @@ mod tests {
 
     #[tokio::test]
     async fn a_tool_loaded_only_on_a_peer_is_listed_and_routed_there() {
+        use crate::peer_tools::tests::{decl, manifest, meta};
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let name = "peeronly.repo_list";
         let tool_id = "0190a1b2-0000-7000-8000-0000000000aa";
-        crate::peer_tools::record(
-            REMOTE_ID,
-            vec![crate::peer_tools::PeerPluginTool {
-                id: Some(tool_id.into()),
-                name: name.into(),
-                description: "list repos".into(),
-                input_schema: serde_json::json!({ "type": "object" }),
-                role: plugin_abi::ToolRole::Read,
-            }],
+        let mut tool = decl(name);
+        tool.id = Some(tool_id.into());
+        tool.meta = meta(
+            plugin_abi::ToolRole::Admin,
+            crate::verb_meta::VerbEffect::Mutates,
         );
+        crate::peer_tools::record(REMOTE_ID, vec![manifest("peeronly", "1.0.0", vec![tool.clone()])]);
         let def = mcp_definitions()
             .into_iter()
             .find(|d| d["name"] == name)
             .expect("peer tool listed");
         assert_eq!(def["systemIds"], serde_json::json!([REMOTE_ID]));
         assert_eq!(def["id"], tool_id);
+        assert_eq!(def["annotations"], tool.meta.mcp_annotations());
+        assert_eq!(def["annotations"]["readOnlyHint"], false);
         assert!(dispatchable(name, &serde_json::json!({})));
-        assert_eq!(crate::tool_roles::known_role(name), Some("read"));
+        assert_eq!(crate::tool_roles::known_role(name), Some("admin"));
 
         let out = dispatch(name, serde_json::json!({ "owner": "x" }), &roster_ctx())
             .await
@@ -1596,6 +1628,36 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("unknown tool"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_peer_cannot_shadow_a_local_surface() {
+        use crate::peer_tools::tests::{decl, manifest};
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        let name = crate::diagnostics_surface::DIAGNOSE_TOOL;
+        let software = name.split('.').next().unwrap();
+        crate::peer_tools::record(REMOTE_ID, vec![manifest(software, "1.0.0", vec![decl(name)])]);
+        assert_eq!(mcp_definitions().iter().filter(|d| d["name"] == name).count(), 1);
+        assert!(!peer_routable(name));
+        crate::peer_tools::forget(REMOTE_ID);
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_peer_tool_is_refused_not_routed() {
+        use crate::peer_tools::tests::{decl, manifest};
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        let other = "0190a1b2-0000-7000-8000-0000000000c3";
+        let mut changed = decl("split.list");
+        changed.input_schema = serde_json::json!({ "type": "object", "required": ["a"] });
+        crate::peer_tools::record(REMOTE_ID, vec![manifest("split", "1.0.0", vec![decl("split.list")])]);
+        crate::peer_tools::record(other, vec![manifest("split", "1.0.0", vec![changed])]);
+        let err = dispatch("split.list", serde_json::json!({}), &roster_ctx())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("declared differently"), "{err}");
+        assert!(!mcp_definitions().iter().any(|d| d["name"] == "split.list"));
+        crate::peer_tools::forget(REMOTE_ID);
+        crate::peer_tools::forget(other);
     }
 
     #[tokio::test]
