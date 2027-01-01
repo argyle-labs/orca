@@ -714,21 +714,31 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
     if schema.tables.is_empty() {
         return;
     }
-    let conn = match db::open_default() {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(plugin = %report.software, error = %format!("{e:#}"),
-                "could not open db to apply plugin schema");
-            return;
+    let applied = db::pool::Db::process().write(|conn| {
+        Ok(
+            db::plugin_tables::apply_decl(conn, &report.software, schema).map(|reports| {
+                (
+                    reports.len(),
+                    secrets::plugin_columns::migrate_secret_columns(
+                        conn,
+                        &report.software,
+                        schema,
+                        false,
+                    ),
+                )
+            }),
+        )
+    });
+    let migrated = match applied.and_then(|r| r) {
+        Ok((tables, migrated)) => {
+            tracing::info!(
+                plugin = %report.software,
+                namespace = %schema.namespace,
+                tables,
+                "applied plugin-declared SQL schema"
+            );
+            migrated
         }
-    };
-    match db::plugin_tables::apply_decl(&conn, &report.software, schema) {
-        Ok(reports) => tracing::info!(
-            plugin = %report.software,
-            namespace = %schema.namespace,
-            tables = reports.len(),
-            "applied plugin-declared SQL schema"
-        ),
         Err(e) => {
             tracing::warn!(
                 plugin = %report.software,
@@ -737,8 +747,8 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
             );
             return;
         }
-    }
-    match secrets::plugin_columns::migrate_secret_columns(&conn, &report.software, schema, false) {
+    };
+    match migrated {
         Ok(m) if m.moved + m.already_stored + m.skipped > 0 => tracing::info!(
             plugin = %report.software,
             moved = m.moved,
@@ -929,9 +939,9 @@ fn raise_load_failure(software: &str, error: &PluginLoadError) {
 
 fn raise_plugin_finding(software: &str, code: &str, detail: &str, steps: &contract::ManualSteps) {
     let dedup_key = format!("{code}:{software}");
-    let raised = db::open_default().and_then(|conn| {
+    let raised = db::pool::Db::process().write(|conn| {
         db::action_items::raise(
-            &conn,
+            conn,
             db::action_items::Raise {
                 dedup_key: &dedup_key,
                 tool: UPDATE_TOOL,
@@ -1334,9 +1344,8 @@ async fn install_catalog_artifact(
             entry.target_software
         );
     }
-    db::pool::with_pooled_or_open(|c| {
-        db::plugins::refuse_undotted_secret_collision(c, &entry.target_software)
-    })?;
+    db::pool::Db::process()
+        .read(|c| db::plugins::refuse_undotted_secret_collision(c, &entry.target_software))?;
     let fetched =
         fetch_catalog_plugin(&entry, request.version, prereleases, request.unsigned, ctx).await?;
     if !request.pinned.is_empty() && request.version.is_none() {
@@ -1990,8 +1999,8 @@ async fn delegate_plugin_fetch(
         bail!("this daemon has no baked build target; cannot delegate a plugin fetch");
     }
 
-    let conn = db::open_default().context("open orca.db for peer enumeration")?;
-    let candidates: Vec<db::mesh::peerdb::PeerRow> = db::mesh::peerdb::list_peers(&conn)
+    let candidates: Vec<db::mesh::peerdb::PeerRow> = db::pool::Db::process()
+        .read(db::mesh::peerdb::list_peers)
         .context("list paired peers")?
         .into_iter()
         .filter(|p| p.departed_at.is_none())
@@ -2539,8 +2548,9 @@ mod tests {
         let json = serde_json::to_value(&rows[0]).unwrap();
         assert!(json["loadError"]["reason"].is_string(), "{json}");
 
-        let conn = db::open_default().unwrap();
-        let items = db::action_items::list(&conn, None).unwrap();
+        let items = db::pool::Db::process()
+            .read(|conn| db::action_items::list(conn, None))
+            .unwrap();
         assert!(
             items
                 .iter()
@@ -2967,12 +2977,13 @@ mod tests {
         seed_catalog(&ctx, vec![entry("collide-xyz", "available")]);
         let dbf = tempfile::NamedTempFile::new().unwrap();
         db::with_db_path(dbf.path().to_path_buf(), async move {
-            db::open_default()
-                .unwrap()
-                .execute(
-                    "INSERT INTO secrets (name, backend) VALUES ('collide-xyz', 'env')",
-                    [],
-                )
+            db::pool::Db::process()
+                .write(|conn| {
+                    Ok(conn.execute(
+                        "INSERT INTO secrets (name, backend) VALUES ('collide-xyz', 'env')",
+                        [],
+                    )?)
+                })
                 .unwrap();
             let err = install_from_catalog(catalog_request("collide-xyz"), &ctx)
                 .await
@@ -3275,21 +3286,21 @@ mod tests {
         ctx.register_service(transport);
         db::with_db_path(tmp.path().join("orca.db"), async {
             let peer_id = utils::id::new();
-            {
-                let conn = db::open_default().expect("open pinned orca.db");
-                db::mesh::peerdb::upsert_peer(
-                    &conn,
-                    db::mesh::peerdb::PeerEndpoint {
-                        peer_id: &peer_id,
-                        hostname: "token-holder",
-                        addr: "10.0.0.12",
-                        port: 9443,
-                    },
-                    None,
-                    "",
-                )
+            db::pool::Db::process()
+                .write(|conn| {
+                    Ok(db::mesh::peerdb::upsert_peer(
+                        conn,
+                        db::mesh::peerdb::PeerEndpoint {
+                            peer_id: &peer_id,
+                            hostname: "token-holder",
+                            addr: "10.0.0.12",
+                            port: 9443,
+                        },
+                        None,
+                        "",
+                    )?)
+                })
                 .expect("upsert peer");
-            }
             let fetched = delegate_plugin_fetch(
                 &entry("sonarr", "available"),
                 None,
@@ -3330,21 +3341,21 @@ mod tests {
         let db_path = tmp.path().join("orca.db");
         db::with_db_path(db_path, async {
             let peer_id = utils::id::new();
-            {
-                let conn = db::open_default().expect("open pinned orca.db");
-                db::mesh::peerdb::upsert_peer(
-                    &conn,
-                    db::mesh::peerdb::PeerEndpoint {
-                        peer_id: &peer_id,
-                        hostname: "member-host",
-                        addr: "10.0.0.11",
-                        port: 9443,
-                    },
-                    None,
-                    "",
-                )
+            db::pool::Db::process()
+                .write(|conn| {
+                    Ok(db::mesh::peerdb::upsert_peer(
+                        conn,
+                        db::mesh::peerdb::PeerEndpoint {
+                            peer_id: &peer_id,
+                            hostname: "member-host",
+                            addr: "10.0.0.11",
+                            port: 9443,
+                        },
+                        None,
+                        "",
+                    )?)
+                })
                 .expect("upsert peer");
-            }
 
             let entry = entry("sonarr", "available");
             let Err(err) = delegate_plugin_fetch(
@@ -3409,15 +3420,17 @@ mod tests {
             let report = report_with_schema("covns", Some(one_table_schema("covns", "widgets")));
             apply_plugin_schema(&report);
 
-            let conn = db::open_default().expect("open pinned db");
-            let reply = db::plugin_tables::exec_db_op(
-                &conn,
-                &plugin_toolkit::abi::DbOp::List {
-                    namespace: "covns".to_owned(),
-                    table: "widgets".to_owned(),
-                },
-            )
-            .expect("declared table must exist after apply");
+            let reply = db::pool::Db::process()
+                .read(|conn| {
+                    Ok(db::plugin_tables::exec_db_op(
+                        conn,
+                        &plugin_toolkit::abi::DbOp::List {
+                            namespace: "covns".to_owned(),
+                            table: "widgets".to_owned(),
+                        },
+                    )?)
+                })
+                .expect("declared table must exist after apply");
             assert!(
                 reply.rows.is_empty(),
                 "a freshly materialized table holds no rows"
@@ -3435,14 +3448,15 @@ mod tests {
                 Some(one_table_schema("victim", "widgets")),
             ));
 
-            let conn = db::open_default().expect("open pinned db");
-            let n: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'plug\\_\\_%' ESCAPE '\\'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+            let n: i64 = db::pool::Db::process()
+                .read(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'plug\\_\\_%' ESCAPE '\\'",
+                        [],
+                        |r| r.get(0),
+                    )?)
+                })
+                .unwrap();
             assert_eq!(n, 0);
         });
     }
@@ -3455,14 +3469,15 @@ mod tests {
         db::with_thread_db_path(&tmp.path().join("orca.db"), || {
             apply_plugin_schema(&report_with_schema("covempty", None));
 
-            let conn = db::open_default().expect("open pinned db");
-            let plugin_tables: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'plug\\_\\_%' ESCAPE '\\'",
-                [],
-                |r| r.get(0),
-            )
-            .expect("count plug__ tables");
+            let plugin_tables: i64 = db::pool::Db::process()
+                .read(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'plug\\_\\_%' ESCAPE '\\'",
+                        [],
+                        |r| r.get(0),
+                    )?)
+                })
+                .expect("count plug__ tables");
             assert_eq!(
                 plugin_tables, 0,
                 "empty declaration must materialize no plugin tables"
@@ -3625,21 +3640,21 @@ mod tests {
     ) -> std::thread::JoinHandle<i64> {
         std::thread::spawn(move || {
             db::with_thread_db_path(&db_path, || {
-                let conn = db::open_default().unwrap();
-                conn.execute_batch("CREATE TABLE IF NOT EXISTS churn (n INTEGER)")
-                    .unwrap();
-                let insert = |n: i64| {
-                    conn.execute("INSERT INTO churn (n) VALUES (?1)", [n])
-                        .unwrap();
-                };
-                insert(0);
-                started.send(()).unwrap();
-                let mut writes: i64 = 1;
-                while writing.load(std::sync::atomic::Ordering::Acquire) {
-                    insert(writes);
-                    writes += 1;
-                }
-                writes
+                db::pool::Db::process()
+                    .write(|conn| {
+                        conn.execute_batch("CREATE TABLE IF NOT EXISTS churn (n INTEGER)")?;
+                        let insert =
+                            |n: i64| conn.execute("INSERT INTO churn (n) VALUES (?1)", [n]);
+                        insert(0)?;
+                        started.send(()).unwrap();
+                        let mut writes: i64 = 1;
+                        while writing.load(std::sync::atomic::Ordering::Acquire) {
+                            insert(writes)?;
+                            writes += 1;
+                        }
+                        Ok(writes)
+                    })
+                    .unwrap()
             })
         })
     }

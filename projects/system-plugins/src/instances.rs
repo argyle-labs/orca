@@ -6,7 +6,6 @@ use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{Listed, Query, Resource, ResourceDecl, ResourceStore};
 use contract::{OrcaError, ToolCtx};
-use db::table::sqlite::Connection;
 use db::consistent::{Consistent, WriteOutcome};
 use db::table::{Listing, Table};
 use fleet_config::common::SecretRefDecl;
@@ -112,8 +111,11 @@ pub fn schema_noun(plugin: &str) -> String {
     format!("instance.{plugin}")
 }
 
-fn validate_config(conn: &Connection, plugin: &str, config: &ConfigJson) -> Result<()> {
-    let Some(declared) = db::config_store::get_schema(conn, &schema_noun(plugin))? else {
+fn validate_config(plugin: &str, config: &ConfigJson) -> Result<()> {
+    let noun = schema_noun(plugin);
+    let Some(declared) =
+        db::pool::Db::process().read(|conn| Ok(db::config_store::get_schema(conn, &noun)?))?
+    else {
         return Err(OrcaError::invalid_field(
             "plugin",
             format!("plugin `{plugin}` declares no instance config schema"),
@@ -219,11 +221,9 @@ fn written(instance: &Instance, outcome: WriteOutcome) -> Result<()> {
             instance.plugin, instance.name
         ))
         .into()),
-        WriteOutcome::Missing => Err(OrcaError::not_found(format!(
-            "no instance has the id `{}`",
-            instance.id
-        ))
-        .into()),
+        WriteOutcome::Missing => {
+            Err(OrcaError::not_found(format!("no instance has the id `{}`", instance.id)).into())
+        }
         other => other.require(format_args!("instance `{}`", instance.id)),
     }
 }
@@ -287,8 +287,7 @@ impl Resource for Instance {
                 created_at: now,
                 updated_at: now,
             };
-            db::pool::Db::process()
-                .read(|conn| validate_config(conn, &instance.plugin, &instance.config))?;
+            validate_config(&instance.plugin, &instance.config)?;
             if ctx.dry_run() {
                 return Ok(plan(
                     Self::TOOLS.create.name,
@@ -299,7 +298,10 @@ impl Resource for Instance {
                     PlannedChange::new(TABLE, "create"),
                 ));
             }
-            written(&instance, Consistent::<InstanceRow>::insert(&row_of(&instance)?)?)?;
+            written(
+                &instance,
+                Consistent::<InstanceRow>::insert(&row_of(&instance)?)?,
+            )?;
             Ok(Mutation::Applied { value: instance })
         })
     }
@@ -316,8 +318,7 @@ impl Resource for Instance {
                 instance.name = name.trim().to_owned();
             }
             if let Some(config) = changes.config {
-                db::pool::Db::process()
-                    .read(|conn| validate_config(conn, &instance.plugin, &config))?;
+                validate_config(&instance.plugin, &config)?;
                 instance.config = config;
             }
             if let Some(secrets) = changes.secrets {
@@ -334,7 +335,10 @@ impl Resource for Instance {
                     PlannedChange::new(format!("{TABLE}/{}", key.id), "patch"),
                 ));
             }
-            written(&instance, Consistent::<InstanceRow>::update(&row_of(&instance)?)?)?;
+            written(
+                &instance,
+                Consistent::<InstanceRow>::update(&row_of(&instance)?)?,
+            )?;
             Ok(Mutation::Applied { value: instance })
         })
     }
