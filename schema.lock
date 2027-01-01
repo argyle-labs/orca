@@ -164,6 +164,45 @@ unique = true
 name = "llm_providers_uuidv7_autofill"
 sql = "CREATE TRIGGER llm_providers_uuidv7_autofill AFTER INSERT ON llm_providers WHEN NEW.uuidv7 IS NULL BEGIN UPDATE llm_providers SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
 
+[table.mcp_servers]
+indexes = []
+triggers = []
+
+[[table.mcp_servers.columns]]
+name = "name"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.mcp_servers.columns]]
+name = "command"
+type = "text"
+nullable = false
+
+[[table.mcp_servers.columns]]
+name = "args"
+type = "text"
+nullable = false
+default = "'[]'"
+
+[[table.mcp_servers.columns]]
+name = "env"
+type = "text"
+nullable = false
+default = "'{}'"
+
+[[table.mcp_servers.columns]]
+name = "enabled"
+type = "integer"
+nullable = false
+default = "1"
+
+[[table.mcp_servers.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
 [table.model_secrets]
 indexes = []
 triggers = []
