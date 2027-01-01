@@ -1,6 +1,8 @@
 pub mod federation_tls;
+pub mod leaf;
 pub mod mesh_compat;
 pub mod mesh_tls;
+pub mod revocation;
 
 use anyhow::{Context, Result};
 use aws_lc_rs::rand::{SecureRandom as _, SystemRandom};
@@ -212,9 +214,17 @@ pub fn self_signed_cert(
 }
 
 fn set_validity_days(params: &mut CertificateParams, days: i64) {
+    set_validity(params, time::Duration::days(days));
+}
+
+fn set_validity(params: &mut CertificateParams, lifetime: time::Duration) {
     let now = time::OffsetDateTime::now_utc();
     params.not_before = now - time::Duration::minutes(5);
-    params.not_after = now + time::Duration::days(days);
+    params.not_after = now + lifetime;
+}
+
+fn set_leaf_validity(params: &mut CertificateParams) {
+    set_validity(params, time::Duration::seconds(leaf::current().secs()));
 }
 
 #[orca_macros::object(no_schema, copy, eq, rename_all = "lowercase")]
@@ -693,7 +703,7 @@ fn mesh_server_cert(
     let mut params = CertificateParams::new(mesh_server_sans(host_cn))?;
     params.is_ca = IsCa::NoCa;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    set_validity_days(&mut params, PEER_VALIDITY_DAYS);
+    set_leaf_validity(&mut params);
     {
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, "orca-mesh-server");
@@ -713,7 +723,7 @@ fn mesh_client_cert(
     let mut params = CertificateParams::new(mesh_client_sans(host_cn))?;
     params.is_ca = IsCa::NoCa;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-    set_validity_days(&mut params, PEER_VALIDITY_DAYS);
+    set_leaf_validity(&mut params);
     {
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, host_cn.to_owned());
@@ -852,7 +862,7 @@ pub fn sign_peer_csr(
             PeerRole::Client => ExtendedKeyUsagePurpose::ClientAuth,
             PeerRole::Server => ExtendedKeyUsagePurpose::ServerAuth,
         }];
-        set_validity_days(&mut p, PEER_VALIDITY_DAYS);
+        set_leaf_validity(&mut p);
         let mut dn = DistinguishedName::new();
         dn.push(
             DnType::CommonName,
@@ -1722,8 +1732,7 @@ pub type BootstrapKey = ed25519_dalek::SigningKey;
 
 pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<BootstrapKey> {
     use ed25519_dalek::SigningKey;
-    use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
-    use ed25519_dalek::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
+    use ed25519_dalek::pkcs8::DecodePrivateKey;
 
     let key_path = bootstrap_key_path(pki_dir);
     if key_path.exists() {
@@ -1735,23 +1744,44 @@ pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<BootstrapKey> {
     std::fs::create_dir_all(pki_dir)
         .with_context(|| format!("create pki dir {}", pki_dir.display()))?;
 
+    let signing = new_bootstrap_key();
+    let (key_pem, pub_pem) = bootstrap_key_pems(&signing)?;
+    write_pem(&key_path, &key_pem)?;
+    write_pem(&bootstrap_pub_path(pki_dir), &pub_pem)?;
+
+    Ok(signing)
+}
+
+#[must_use]
+pub fn new_bootstrap_key() -> BootstrapKey {
     let mut seed = [0u8; 32];
     rand::Rng::fill_bytes(&mut rand::rng(), &mut seed);
-    let signing = SigningKey::from_bytes(&seed);
+    ed25519_dalek::SigningKey::from_bytes(&seed)
+}
 
+fn bootstrap_key_pems(signing: &BootstrapKey) -> Result<(Zeroizing<String>, String)> {
+    use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
+    use ed25519_dalek::pkcs8::{EncodePrivateKey, EncodePublicKey};
     let key_pem = signing
         .to_pkcs8_pem(LineEnding::LF)
-        .map_err(|e| anyhow::anyhow!("encode bootstrap key: {e}"))?
-        .to_string();
-    write_pem(&key_path, &key_pem)?;
-
+        .map_err(|e| anyhow::anyhow!("encode bootstrap key: {e}"))?;
     let pub_pem = signing
         .verifying_key()
         .to_public_key_pem(LineEnding::LF)
         .map_err(|e| anyhow::anyhow!("encode bootstrap pub: {e}"))?;
-    write_pem(&bootstrap_pub_path(pki_dir), &pub_pem)?;
+    Ok((Zeroizing::new(key_pem.to_string()), pub_pem))
+}
 
-    Ok(signing)
+pub fn install_bootstrap_key(pki_dir: &Path, signing: &BootstrapKey) -> Result<()> {
+    let (key_pem, pub_pem) = bootstrap_key_pems(signing)?;
+    atomic_write_pem(&bootstrap_key_path(pki_dir), &key_pem)?;
+    atomic_write_pem(&bootstrap_pub_path(pki_dir), &pub_pem)?;
+    let cert_path = bootstrap_cert_path(pki_dir);
+    if cert_path.exists() {
+        std::fs::remove_file(&cert_path)
+            .with_context(|| format!("remove {}", cert_path.display()))?;
+    }
+    load_or_init_bootstrap_cert(pki_dir).map(|_| ())
 }
 
 #[must_use]
@@ -2915,21 +2945,14 @@ mod tests {
     }
 
     #[test]
-    fn peer_cert_validity_is_30d_window() {
+    fn mesh_server_leaf_lives_for_the_leaf_lifetime() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
         init_mesh_ca(pki, "host-g").unwrap();
         let server_pem = std::fs::read_to_string(mesh_server_cert_path(pki)).unwrap();
-        let days = cert_days_remaining(&server_pem).unwrap();
-        assert!(
-            days <= PEER_VALIDITY_DAYS,
-            "got {days}d, expected <= {PEER_VALIDITY_DAYS}"
-        );
-        assert!(
-            days >= PEER_VALIDITY_DAYS - 2,
-            "got {days}d, expected >= {}",
-            PEER_VALIDITY_DAYS - 2
-        );
+        let window = leaf::LeafWindow::of_pem(&server_pem).unwrap();
+        assert!(!window.is_legacy());
+        assert_eq!(cert_days_remaining(&server_pem).unwrap(), 0);
     }
 
     #[test]
@@ -4000,6 +4023,20 @@ mod tests {
             "got: {err:#}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn an_installed_bootstrap_key_replaces_the_identity_and_its_cert() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = load_or_init_bootstrap_key(dir.path()).unwrap();
+        let (old_cert, _) = load_or_init_bootstrap_cert(dir.path()).unwrap();
+        let new = new_bootstrap_key();
+        install_bootstrap_key(dir.path(), &new).unwrap();
+        let loaded = load_or_init_bootstrap_key(dir.path()).unwrap();
+        assert_eq!(loaded.verifying_key(), new.verifying_key());
+        assert_ne!(loaded.verifying_key(), old.verifying_key());
+        let (cert, _) = load_or_init_bootstrap_cert(dir.path()).unwrap();
+        assert_ne!(cert, old_cert);
     }
 
     #[test]

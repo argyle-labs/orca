@@ -1071,6 +1071,7 @@ fn handle_refresh_cert(peer_cn: &str, request: Request) -> Result<RefreshCertRes
         pki::has_mesh_ca_key(&pki_dir()),
         "this host does not have the mesh CA key — cannot refresh peer certs"
     );
+    pki::leaf::ensure_not_self_renewal(system::host_identity::machine_id(), peer_cn)?;
     let params: RefreshCertParams = match request.params {
         Some(v) => serde_json::from_value(v).context("parse mesh/refresh-cert params")?,
         None => refuse!("mesh/refresh-cert requires params"),

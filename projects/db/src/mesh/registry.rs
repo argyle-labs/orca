@@ -5,6 +5,8 @@ use std::path::Path;
 pub const SECURE_GRANTED: &str = "granted";
 pub const SECURE_REVOKED: &str = "revoked";
 pub const POLICY_REQUIRE_BOUND: &str = "require_bound_envelopes";
+pub const POLICY_LEAF_LIFETIME_HOURS: &str = "leaf_lifetime_hours";
+pub const POLICY_MAX_OFFLINE_DAYS: &str = "max_offline_days";
 
 #[orca::object(
     no_schema,
@@ -130,6 +132,32 @@ fn verify_registry_row(_: &Connection, row: &SecureRegistryEntry) -> bool {
 
 fn verify_policy_row(_: &Connection, row: &MeshPolicyEntry) -> bool {
     signed_by_this_mesh(&row.ca_fp, &row.signed_fields(), &row.signature)
+}
+
+#[must_use]
+pub fn ranks(conn: &Connection, pki: &Path, member_id: &str, state: &str) -> Vec<u8> {
+    let cas = known_cas(pki);
+    registry_entries(conn)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| e.member_id == member_id && e.state == state)
+        .filter_map(|e| verified_rank(&cas, &e.ca_fp, &e.signed_fields(), &e.signature))
+        .collect()
+}
+
+#[must_use]
+pub fn is_revoked(conn: &Connection, pki: &Path, member_id: &str) -> bool {
+    let newest_grant = ranks(conn, pki, member_id, SECURE_GRANTED)
+        .into_iter()
+        .max();
+    ranks(conn, pki, member_id, SECURE_REVOKED)
+        .into_iter()
+        .any(|r| newest_grant.is_none_or(|g| r >= g))
+}
+
+#[must_use]
+pub fn is_registered_secure(conn: &Connection, pki: &Path, member_id: &str) -> bool {
+    !ranks(conn, pki, member_id, SECURE_GRANTED).is_empty() && !is_revoked(conn, pki, member_id)
 }
 
 pub fn insert_registry_entry(conn: &Connection, e: &SecureRegistryEntry) -> Result<()> {

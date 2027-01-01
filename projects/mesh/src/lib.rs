@@ -703,6 +703,10 @@ pub enum SystemState {
         require_bound = systems::RequireBound,
         forget = systems::Forget,
         restart = systems::Restart,
+        rotate_ca(step_up, second_factor) = systems::RotateCa,
+        revoke = systems::Revoke,
+        rotate_identity(step_up, second_factor) = systems::RotateIdentity,
+        repin = systems::Repin,
         wake = power::actions::Wake,
         forget_asleep = power::actions::ForgetAsleep,
         arm = power::actions::Arm,
@@ -817,6 +821,11 @@ pub struct MeshInstance {
         description = "This system's mesh port; set on the answering system's own row."
     )]
     pub transport: Option<mesh_listener::MeshPortStatus>,
+    #[orca(
+        optional,
+        description = "This system's mesh certificate; set on the answering system's own row."
+    )]
+    pub cert: Option<pki::leaf::LeafCertState>,
 }
 
 #[orca::object(aliases = camel, verbatim)]
@@ -925,6 +934,7 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
             None
         },
         transport: is_local.then(mesh_listener::status),
+        cert: if is_local { facts.leaf.clone() } else { None },
     }
 }
 
@@ -2340,6 +2350,7 @@ pub mod mesh_firewall;
 pub mod mesh_listener;
 pub mod peer_info;
 pub mod power_state;
+pub(crate) mod re_enroll;
 pub mod refusal;
 pub mod roster_facts;
 pub mod roster_sync;

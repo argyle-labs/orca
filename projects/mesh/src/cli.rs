@@ -459,22 +459,43 @@ pub fn cmd_mesh_cert_status() -> Result<()> {
         std::io::stdout().lock(),
         "{:<22} {:>14}  rotation",
         "cert",
-        "days remaining"
+        "remaining"
     )?;
     print_cert_row("mesh CA", &ca_pem, pki::PEER_REFRESH_THRESHOLD_DAYS * 6)?;
     if let Some(p) = server_pem {
-        print_cert_row("mesh server", &p, pki::PEER_REFRESH_THRESHOLD_DAYS)?;
+        print_leaf_row("mesh server", &p)?;
     }
     if let Some(p) = client_pem {
-        print_cert_row("mesh client", &p, pki::PEER_REFRESH_THRESHOLD_DAYS)?;
+        print_leaf_row("mesh client", &p)?;
     }
     if let Some(p) = bootstrap_pem {
         print_cert_row("bootstrap TLS", &p, 30)?;
     }
     writeln!(
         std::io::stdout().lock(),
-        "\nLeaf certs auto-rotate when days remaining ≤ {} (daily check).",
-        pki::PEER_REFRESH_THRESHOLD_DAYS
+        "\nLeaf certs live {}h and renew at half their lifetime through another CA holder (checked every minute).",
+        pki::leaf::current().hours()
+    )?;
+    Ok(())
+}
+
+fn print_leaf_row(label: &str, pem: &str) -> Result<()> {
+    let Ok(window) = pki::leaf::LeafWindow::of_pem(pem) else {
+        return print_cert_row(label, pem, 0);
+    };
+    let now = now_secs();
+    let status = if now >= window.not_after {
+        "EXPIRED"
+    } else if now >= window.renew_at() {
+        "due"
+    } else {
+        "ok"
+    };
+    let hours = (window.not_after - now) / 3_600;
+    writeln!(
+        std::io::stdout().lock(),
+        "{label:<22} {:>14}  {status}",
+        format!("{hours}h")
     )?;
     Ok(())
 }
@@ -539,10 +560,6 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
         Ok(recipients)
     })?;
 
-    let host = system::host_identity::machine_id().to_owned();
-    pki::reissue_mesh_server_cert(&pki_d, &host)?;
-    pki::reissue_mesh_client_cert(&pki_d, &host)?;
-
     writeln!(std::io::stdout().lock(), "✓ rotated mesh CA")?;
     writeln!(
         std::io::stdout().lock(),
@@ -557,12 +574,13 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
             std::io::stdout().lock(),
             "  not replicating CA state: this member is insecure"
         )?;
-        return Ok(());
+        return crate::cert_rotation::renew_own_leaves(&pki_d).await;
     }
     replicate_ca_state(&pki_d, recipients, expires_at).await?;
+    crate::cert_rotation::renew_own_leaves(&pki_d).await?;
     writeln!(
         std::io::stdout().lock(),
-        "Peer leaf certs auto-refresh on their next rotation tick (≤7d threshold)."
+        "Peer leaf certs move to the new CA at their next renewal (half their lifetime)."
     )?;
     Ok(())
 }

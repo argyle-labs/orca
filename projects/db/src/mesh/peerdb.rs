@@ -802,6 +802,15 @@ pub fn peer_pubkey_fp_raw(conn: &Connection, peer_id: &str) -> Result<Option<Opt
     Ok(row)
 }
 
+pub fn repin_peer_identity(conn: &Connection, peer_id: &str, pubkey_fp: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE mesh_peers SET pubkey_fp = ?1 WHERE peer_id = ?2 AND departed_at IS NULL",
+        params![pubkey_fp, peer_id],
+    )?;
+    crate::mesh::roster_written();
+    Ok(n > 0)
+}
+
 pub fn pin_peer_identity(conn: &Connection, peer_id: &str) -> Result<()> {
     conn.execute(
         "UPDATE mesh_peers SET identity_pinned_at = ? WHERE peer_id = ? AND identity_pinned_at IS NULL",

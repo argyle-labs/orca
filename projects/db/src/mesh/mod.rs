@@ -4,11 +4,15 @@ use rusqlite::{Connection, OptionalExtension};
 
 pub mod neighbours;
 pub mod peerdb;
+pub mod reenroll;
 pub mod registry;
+pub mod revocation;
 pub mod row_seal;
 pub use neighbours::*;
 pub use peerdb::*;
+pub use reenroll::*;
 pub use registry::*;
+pub use revocation::*;
 
 static ROSTER_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 

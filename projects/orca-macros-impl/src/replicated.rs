@@ -23,6 +23,7 @@ struct ReplicateAttr {
     protected: Vec<String>,
     peer_delete: Option<syn::Path>,
     verify: Option<syn::Path>,
+    on_apply: Option<syn::Path>,
     immutable: bool,
     fixed: Vec<String>,
     owner_sealed: Vec<String>,
@@ -40,6 +41,7 @@ struct ReplicateAttrBuilder {
     protected: Vec<String>,
     peer_delete: Option<syn::Path>,
     verify: Option<syn::Path>,
+    on_apply: Option<syn::Path>,
     immutable: bool,
     fixed: Vec<String>,
     owner_sealed: Vec<String>,
@@ -79,6 +81,7 @@ impl ReplicateAttrBuilder {
             "crate" => self.crate_path = Some(parse_path(&nv.value)?),
             "peer_delete" => self.peer_delete = Some(parse_path(&nv.value)?),
             "verify" => self.verify = Some(parse_path(&nv.value)?),
+            "on_apply" => self.on_apply = Some(parse_path(&nv.value)?),
             _ => self.apply_string(&key, nv)?,
         }
         Ok(())
@@ -120,6 +123,7 @@ impl ReplicateAttrBuilder {
             protected: self.protected,
             peer_delete: self.peer_delete,
             verify: self.verify,
+            on_apply: self.on_apply,
             immutable: self.immutable,
             fixed: self.fixed,
             owner_sealed: self.owner_sealed,
@@ -805,6 +809,13 @@ fn expand_replicated(input: &DeriveInput, list: &syn::MetaList) -> syn::Result<T
     } else {
         quote! {}
     };
+    let on_apply = replication.cfg.on_apply.as_ref().map(|apply| {
+        quote! {
+            #crate_path::inventory::submit! {
+                #crate_path::ReplicatedApplyHook { table: #table, apply: #apply }
+            }
+        }
+    });
     let key_literals: Vec<&String> = ::std::iter::once(&replication.cfg.pk)
         .chain(replication.cfg.unique.as_ref())
         .collect();
@@ -830,6 +841,7 @@ fn expand_replicated(input: &DeriveInput, list: &syn::MetaList) -> syn::Result<T
             }
 
             #signed_entity
+            #on_apply
         };
     })
 }

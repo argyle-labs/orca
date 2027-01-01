@@ -78,6 +78,20 @@ pub struct SystemChanges {
         description = "The ids of the routes the mesh port binds, from `transport.dialable_routes`, e.g. `tailscale_v4:100.64.0.9`."
     )]
     pub mesh_routes: Option<Vec<String>>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        role = "super-admin",
+        description = "Mesh-wide lifetime of node certificates in hours, 1 to 48 (default 12). Signed by a CA holder and replicated, so it runs on a secure member."
+    )]
+    pub leaf_lifetime_hours: Option<u32>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        role = "super-admin",
+        description = "Mesh-wide days a system may stay offline and still re-enrol on its own, 1 to 365 (default 90). Runs on a secure member."
+    )]
+    pub max_offline_days: Option<u16>,
 }
 
 #[orca::object(
@@ -278,6 +292,7 @@ impl Resource for MeshInstance {
                 format!("`{}` would be removed from the mesh", current.label)
             };
             applied(Self::TOOLS.delete.name, &key.id, summary, ctx, async {
+                crate::cert_rotation::revoke_system(key.id.as_str(), ctx).await?;
                 if is_local(&key.id) {
                     crate::exec::leave_self().await?;
                 } else {
@@ -333,6 +348,30 @@ impl Resource for MeshInstance {
                 })
                 .await;
             }
+            if let Some(hours) = changes.leaf_lifetime_hours {
+                let summary = format!("mesh certificates would live {hours} hours");
+                if !is_local(&key.id) {
+                    let args = serde_json::json!({ "leaf_lifetime_hours": hours });
+                    return forward(&key.id, Self::TOOLS.patch.name, args, ctx).await;
+                }
+                return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
+                    crate::cert_rotation::set_leaf_lifetime(hours)?;
+                    system(key.id.as_str(), ctx).await
+                })
+                .await;
+            }
+            if let Some(days) = changes.max_offline_days {
+                let summary = format!("systems offline over {days} days would need a join token");
+                if !is_local(&key.id) {
+                    let args = serde_json::json!({ "max_offline_days": days });
+                    return forward(&key.id, Self::TOOLS.patch.name, args, ctx).await;
+                }
+                return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
+                    crate::cert_rotation::set_max_offline(days)?;
+                    system(key.id.as_str(), ctx).await
+                })
+                .await;
+            }
             if let Some(power) = changes.power {
                 let summary = format!("system `{}` would follow a new power policy", key.id);
                 return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
@@ -378,7 +417,180 @@ impl SubResource for Forget {
             let summary = format!("`{}` would be forgotten on every member", key.id);
             let id = key.id.to_string();
             applied(Self::TOOL.name, &key.id, summary, ctx, async move {
+                crate::cert_rotation::revoke_system(&id, ctx).await?;
                 crate::exec::forget(&id).await
+            })
+            .await
+        })
+    }
+}
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Rotate the mesh CA on a secure member. The old CA stays trusted for the overlap while every member renews onto the new one."
+)]
+pub struct RotateCaBody {
+    #[arg(long)]
+    #[orca(description = "Why the CA is rotated; kept in the audit log.")]
+    pub reason: String,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Days the old CA stays trusted, 1 to 90 (default 30)."
+    )]
+    pub overlap_days: Option<u8>,
+}
+
+const DEFAULT_CA_OVERLAP_DAYS: u8 = 30;
+
+#[derive(Debug)]
+pub struct RotateCa;
+
+impl SubResource for RotateCa {
+    type Of = MeshInstance;
+    type Body = RotateCaBody;
+    type Output = MeshInstance;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+    const SENSITIVE: bool = true;
+
+    fn reason(body: &RotateCaBody) -> Option<&str> {
+        Some(&body.reason)
+    }
+
+    fn post(
+        key: SystemKey,
+        body: RotateCaBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshInstance>>> {
+        Box::pin(async move {
+            let summary = format!("the mesh CA would be rotated on `{}`", key.id);
+            let overlap = i64::from(body.overlap_days.unwrap_or(DEFAULT_CA_OVERLAP_DAYS));
+            let id = key.id.clone();
+            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
+                crate::cli::cmd_mesh_ca_rotate(overlap).await?;
+                system(id.as_str(), ctx).await
+            })
+            .await
+        })
+    }
+}
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Replace this system's identity key; every member re-pins it before the old key is dropped."
+)]
+pub struct RotateIdentityBody {
+    #[arg(long)]
+    #[orca(description = "Why the identity key is rotated; kept in the audit log.")]
+    pub reason: String,
+}
+
+#[derive(Debug)]
+pub struct RotateIdentity;
+
+impl SubResource for RotateIdentity {
+    type Of = MeshInstance;
+    type Body = RotateIdentityBody;
+    type Output = MeshInstance;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+    const SENSITIVE: bool = true;
+
+    fn reason(body: &RotateIdentityBody) -> Option<&str> {
+        Some(&body.reason)
+    }
+
+    fn post(
+        key: SystemKey,
+        body: RotateIdentityBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshInstance>>> {
+        Box::pin(async move {
+            let summary = format!("the identity key of `{}` would be rotated", key.id);
+            let id = key.id.clone();
+            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
+                crate::re_enroll::rotate_identity(ctx).await?;
+                system(id.as_str(), ctx).await
+            })
+            .await
+        })
+    }
+}
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Move the identity pin of `subject` to a new key; only `subject` itself may call it."
+)]
+pub struct RepinBody {
+    #[arg(long)]
+    pub subject: SystemId,
+    #[arg(long)]
+    pub identity_fp: String,
+}
+
+pub(crate) const REPIN_TOOL: &str = <Repin as SubResourceDecl>::TOOL.name;
+
+#[derive(Debug)]
+pub struct Repin;
+
+impl SubResource for Repin {
+    type Of = MeshInstance;
+    type Body = RepinBody;
+    type Output = MeshInstance;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+
+    fn post(
+        key: SystemKey,
+        body: RepinBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshInstance>>> {
+        Box::pin(async move {
+            let summary = format!("`{}` would re-pin `{}`", key.id, body.subject);
+            let id = key.id.clone();
+            let (subject, fp) = (body.subject.clone(), body.identity_fp.clone());
+            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
+                crate::re_enroll::repin(ctx, subject.as_str(), &fp)?;
+                system(id.as_str(), ctx).await
+            })
+            .await
+        })
+    }
+}
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Revoke every mesh certificate issued to `subject`; runs on a CA holder."
+)]
+pub struct RevokeBody {
+    #[arg(long)]
+    pub subject: SystemId,
+}
+
+pub(crate) const REVOKE_TOOL: &str = <Revoke as SubResourceDecl>::TOOL.name;
+
+#[derive(Debug)]
+pub struct Revoke;
+
+impl SubResource for Revoke {
+    type Of = MeshInstance;
+    type Body = RevokeBody;
+    type Output = MeshInstance;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+
+    fn post(
+        key: SystemKey,
+        body: RevokeBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshInstance>>> {
+        Box::pin(async move {
+            let summary = format!("`{}` would be revoked by `{}`", body.subject, key.id);
+            let (id, subject) = (key.id.clone(), body.subject.clone());
+            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
+                crate::cert_rotation::revoke_here(subject.as_str())?;
+                system(id.as_str(), ctx).await
             })
             .await
         })

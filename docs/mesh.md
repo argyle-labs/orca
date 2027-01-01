@@ -20,8 +20,9 @@ leave, and the security model.
 | List mesh members | `orca systems list` |
 | Promote a member to secure (run on a secure member) | `orca systems patch --id <system-id> --tier secure` |
 | Verify a peer end-to-end | `orca systems get --id <system-id>` |
-| Show cert expiry / rotation status | no v1 operation yet ([gap](dev/api-cutover-gaps/storage.md#systemcertslist)) |
-| Rotate the mesh CA (with overlap) | `orca mesh ca-rotate [--overlap-days 14]` |
+| Show this system's cert serial, expiry and next renewal | `orca systems get --id <system-id>` (`cert`) |
+| Set the mesh leaf lifetime (1–48 h) | `orca systems patch --id <secure-id> --leaf-lifetime-hours 12` |
+| Rotate the mesh CA (with overlap) | `orca systems rotate_ca create --id <secure-id> --reason <why> [--overlap-days 30]` |
 | Leave the mesh (keep local data) | `orca mesh leave` |
 | Leave + wipe stored secrets | `orca mesh leave --wipe-secrets` |
 | Leave + factory-reset (everything but binary + bootstrap identity) | `orca mesh leave --wipe-all` |
@@ -161,7 +162,7 @@ role checks pass, so a refused token does not use up store space.
 | `mesh/push-ca-state` | mesh CA key | receiver id |
 | `mesh/replicate-push` | sender's pinned bootstrap key (active members only) | receiver id |
 | `mesh/replicate-export` | exporter's pinned bootstrap key | requester id + the requester's nonce |
-| `mesh/refresh-cert`, `mesh/refresh-cert-bootstrap` | requester's pinned bootstrap key | signer id |
+| `mesh/refresh-cert` | requester's pinned bootstrap key | signer id |
 | `mesh/exec` caller tokens | caller's pinned bootstrap key | target id; payload carries user, tool and args hash |
 
 A clock-based refusal carries the receiver's time (`[receiver_time=…]`). The
@@ -301,8 +302,8 @@ to peers as the *same* identity (their `mesh` peer rows row will exist as
 |---|---|---|---|
 | Bootstrap key | Ed25519 | host-lifetime | Pre-mesh identity; backs `mesh-bootstrap.orca.local` TLS cert and signs offer/confirm envelopes |
 | Mesh CA | Ed25519, **1y** validity | per-rotation (manual) | Signs all mesh member certs |
-| Peer client cert | Ed25519, **30d** validity | auto-rotated daily when <7d remaining | Authenticates outbound mTLS dials |
-| Peer server cert | Ed25519, **30d** validity | auto-rotated daily when <7d remaining | Authenticates inbound `mesh.orca.local` SNI |
+| Peer client cert | Ed25519, **12h** default (1–48h) | renewed at half-life by a CA holder | Authenticates outbound mTLS dials |
+| Peer server cert | Ed25519, **12h** default (1–48h) | renewed at half-life by a CA holder | Authenticates inbound `mesh.orca.local` SNI |
 
 All certs are Ed25519 — modern, fast, constant-time, side-channel-resistant
 by construction. SHA-512 is built into the signature; SHA-256 is used for
@@ -384,58 +385,102 @@ holds `can_mutate` locally loses it over the mesh: admin-gated data-mutation
 tools that the grant would allow locally are refused when forwarded to a peer.
 Only an admin can run them across the mesh.
 
-## Cert rotation
+## PKI
 
-Both leaf certs (peer client/server) and the mesh CA rotate. The mechanisms
-are different.
+### Leaf lifetime and renewal
 
-### Leaf certs (auto, seamless)
+Node certificates are short-lived: 12 hours by default. `systems.patch
+leaf_lifetime_hours` sets the mesh-wide lifetime, bounded to 1–48 hours. It is a
+CA-signed `mesh_policy` row, so it runs on a secure member and replicates.
 
-Peer certs are issued for **30 days**. A daily scheduler checks every cert
-on disk; if any has less than **7 days** remaining, it's reissued:
+Every node checks its leaves each minute and renews at half its lifetime,
+minus a per-certificate jitter of up to 10%. Renewal goes over mTLS with the
+still-valid leaf to another member (`mesh/refresh-cert`). A node never signs
+its own renewal, and the signer refuses a request from itself. The one
+exception is a CA holder that is the only secure member: it renews itself,
+audits it, and raises the persistent `mesh.single_ca_holder` finding until a
+second member is promoted. From then on a peer holder signs.
 
-* **Secure peers** (`has_mesh_ca_key`): self-sign locally. No network.
-* **Non-secure peers**: dial any member with the CA key,
-  call `mesh/refresh-cert` with fresh CSRs, install the returned certs.
+### Re-enrolment after an outage
 
-The TLS resolver caches the loaded cert+key and reloads it when a file's
-mtime or size changes, so rotation is seamless and an unauthenticated
-ClientHello costs a `stat`, not a key parse — `atomic_write_pem` does a
-tmp-write + `rename(2)`, which
-means readers see either the old file or the new file but never a
-half-written one. In-flight connections finish on whatever cert they
-started with; new connections pick up the fresh cert immediately. **Zero
-connections dropped.**
+A node whose leaf has expired (offline longer than the lifetime) rejoins on its
+own, on startup or at the renewal that finds the leaf expired, with backoff.
+It proves its long-lived identity key, the bootstrap key the roster pins as
+`pubkey_fp`, not the expired leaf. Over the join listener it calls
+`mesh/re-enroll` twice: first for a single-use nonce from a CA holder, then
+with CSRs in an envelope signed by the identity key and bound to that nonce,
+the holder and the method. The holder issues a fresh leaf only when:
 
-5-minute `not_before` backdate on every issued cert absorbs reasonable
-clock skew across the mesh.
+- the key matches the fingerprint pinned for that system;
+- the system is active and not forgotten, no revocation of it is newer than
+  its current join, and its pinned key is not a revoked identity key, so a
+  system kicked and then rejoined with a token re-enrols again;
+- it was last seen within the max-offline window (`systems.patch
+  max_offline_days`, default 90, 1–365, a CA-signed mesh policy).
 
-### Mesh CA (manual, with overlap)
+Each re-enrolment is audited; six for one key within an hour raise the
+`mesh.re_enroll_spike:<id>` finding. A refusal names its reason in the
+`mesh.cert_renewal` finding. Past the window, or once its current membership is revoked or forgotten,
+the node needs a human: rejoin through a CA holder with a fresh join token
+(`systems.join_token` on the holder, then `systems.rejoin`).
 
-```
-orca mesh ca-rotate [--overlap-days 14]
-```
+`systems.rotate_identity` (super-admin, `step_up`, `second_factor`, audited)
+replaces the identity key. The system asks every member to re-pin the new
+key through `systems.repin`, which only the system itself may call, and drops
+the old key only after a CA holder has re-pinned it. Kicking or forgetting a
+system also revokes its identity key.
 
-This is a more deliberate operation. It:
+A failed renewal retries with exponential backoff (1 minute up to 30). In the
+last quarter of the lifetime it raises the `mesh.cert_renewal` finding with
+that remedy.
+
+`systems.get` reports the answering system's `cert`: `serial`, `notAfter` and
+`nextRenewalAt`.
+
+The TLS resolver reloads a renewed cert when its file changes, so renewals
+drop no connections. Every issued cert is backdated 5 minutes for clock skew.
+
+**Upgrade.** Verifiers keep accepting the 30-day certificates an older release
+issued. A node holding one renews onto a short-lived leaf at its first tick.
+
+### Revocation
+
+Deleting a system (kick or leave) or forgetting it revokes it at once. A CA
+holder signs a `mesh_revocations` row that revokes every leaf issued to that
+system up to now; a row can also name a single serial. A member without the
+CA key forwards the revocation to a CA holder with `systems.revoke`. Rows are
+immutable, replicate through `#[replicate(signed)]`, and count only when
+signed by the mesh CA on behalf of a registered secure member. The table
+moves to the `consistent` tier once the raft-backed store lands.
+
+Revocations apply as soon as replication merges them, through the table's
+`on_apply` hook; the minute tick is a backstop. Each node installs the
+verified set in memory (`pki::revocation::is_revoked`, for client-side server
+checks) and writes it to `mesh/revoked.json`. The mesh client-cert verifier
+rejects a revoked leaf on every handshake and reloads the file when it
+changes. A row is pruned once every leaf it covers would have expired: the
+serial's `notAfter`, or 30 days for a system revocation while pre-upgrade
+certs exist.
+
+### Mesh CA rotation (with overlap)
+
+`systems.rotate_ca` is super-admin only, declared `step_up` and
+`second_factor`, and audited with its `reason`. It:
 
 1. Slides the current CA into the **previous** slot
    (`mesh/ca.previous.{cert,key}.pem`).
 2. Generates a fresh CA and writes it to the **current** slot.
-3. Re-issues this host's own peer certs under the new CA immediately.
-4. Replicates both slots + the overlap deadline to every secure member via
+3. Replicates both slots and the overlap deadline to every secure member via
    a signed `mesh/push-ca-state`.
+4. Renews this host's leaves under the new CA through a peer CA holder, or
+   itself when it is the only secure member.
 
-During the overlap window, both CAs are in every peer's trust store — old
-peer certs (signed by what's now `previous`) and new peer certs (signed
-by `current`) all validate. Peer leaf certs auto-refresh under the new CA
-on their normal rotation schedule. When the deadline expires, the daemon
-drops the previous slot from disk and trust automatically (see
-`mesh_self.ca_previous_expires_at`).
+During the overlap both CAs are trusted, so leaves from either verify. Leaves
+move to the new CA at their next renewal. When the deadline passes, the
+daemon drops the previous slot.
 
-### What you can verify
-
-Cert expiry and rotation status have no v1 operation yet; see
-[system.certs.list](dev/api-cutover-gaps/storage.md#systemcertslist).
+The mesh CA also rotates itself 65 days before it expires, with a 30-day
+overlap. The secure member with the lowest id runs it.
 
 ## Internals
 

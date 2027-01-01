@@ -68,6 +68,9 @@ pub fn merge_bundle(conn: &Connection, mut bundle: BTreeMap<String, ReplicaJson>
                     if n > 0 && reg.name == "mesh_peers" {
                         crate::mesh::roster_written();
                     }
+                    if n > 0 {
+                        ::replicate::run_apply_hooks(conn, reg.name);
+                    }
                 }
                 Err(e) => tracing::warn!("[replicate] merge of '{}' failed: {e:#}", reg.name),
             }
