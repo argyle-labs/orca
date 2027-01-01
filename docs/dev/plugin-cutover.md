@@ -29,7 +29,7 @@ Each row names the tool, the seam verb that carries its job (existing, or **miss
 
 ### 1. gitea (done)
 
-Deleted: the 482-tool generated `gitea.*` surface (the `build.rs` surface pass and its `syn`/`quote`/`proc-macro2` build deps), all 31 hand-written tools, and the modules only they used: `backup`, `bot`, `deploy`, `dump`, `signing`, `release_pending`, and the runner host engine (`runner/{exec,host,layout,plan,release,render,health,tools}`). About 17,000 of 23,300 lines go. The `libc` and `semver` dependencies go with them.
+Deleted: the 482-tool generated `gitea.*` surface (the `build.rs` surface pass and its `syn`/`quote`/`proc-macro2` build deps), all 31 hand-written tools, and the modules only they used: `backup`, `bot`, `deploy`, `dump`, `signing`, `release_pending`, and the runner host engine (`runner/{exec,health,host,layout,plan,release,render,tools}`). The plugin drops from 23,300 to 5,300 lines. The `libc` and `semver` dependencies go with them.
 
 | Tool | Seam verb |
 |---|---|
