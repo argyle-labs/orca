@@ -185,7 +185,7 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
     `<user> ALL=(root) NOPASSWD: /usr/local/libexec/orca-wol persist`. It reads
     at most eight MACs from stdin, accepts only the MACs of this host's wired
     NICs, and renders a fixed template whose only variable is `MACAddress=`, written atomically with mode `0644`.
-  - The daemon holds no capability. Root installs the helper by hand; install
+  - The daemon holds no capability. Root installs the helper by hand; the repair
     never copies or downloads it. Each release ships
     `orca-wol-<version>-<target>` with its `.sha256`. Check the sum, then
     install it as `/usr/local/libexec/orca-wol`, owned by root with no group or
