@@ -1,5 +1,6 @@
 use ::acquisition as _;
 use ::agents as _;
+use ::api_docs as _;
 use ::auth as _;
 use ::backup as _;
 use ::config_source as _;

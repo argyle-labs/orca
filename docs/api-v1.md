@@ -1,4 +1,4 @@
-# API v1 resources
+# API v1
 
 The v1 API is a small set of typed resources. Each resource is one Rust type
 declared with `#[orca::object(resource = ...)]`; that one declaration gives it a

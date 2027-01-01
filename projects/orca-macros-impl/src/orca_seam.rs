@@ -20,6 +20,14 @@ struct SeamAttr {
     map_err: Option<Expr>,
     path: TokenStream2,
     gate: TokenStream2,
+    doc: SeamDocAttr,
+}
+
+#[derive(Default)]
+struct SeamDocAttr {
+    description: Option<Expr>,
+    version: Option<Expr>,
+    feeds: Option<Expr>,
 }
 
 enum Entries {
@@ -336,6 +344,62 @@ impl SeamAttr {
         }
     }
 
+    fn doc_submits(&self, seam: &Ident, ops: &Ident, docs: &[OpDoc]) -> Vec<TokenStream2> {
+        let (path, gate) = (&self.path, &self.gate);
+        let name = LitStr::new(&seam.to_string(), seam.span());
+        let description = self
+            .doc
+            .description
+            .as_ref()
+            .map_or_else(|| quote!(""), |d| quote!(#d));
+        let version = self
+            .doc
+            .version
+            .as_ref()
+            .map_or_else(|| quote!(#path::DEFAULT_SEAM_VERSION), |v| quote!(#v));
+        let feeds = self
+            .doc
+            .feeds
+            .as_ref()
+            .map_or_else(|| quote!(""), |f| quote!(#f));
+        let targets: Vec<(&Expr, Binds<'_>)> = match &self.entries {
+            Entries::Single(binding) => vec![(&binding.domain, &[])],
+            Entries::Built(domain) | Entries::Extends(domain, _) => vec![(domain, &[])],
+            Entries::Bound(bindings) => bindings
+                .iter()
+                .map(|b| (&b.domain, b.types.as_slice()))
+                .collect(),
+        };
+        let bound = self.is_bound();
+        targets
+            .into_iter()
+            .map(|(domain, types)| {
+                let op_entries = docs.iter().map(|doc| op_doc_tokens(path, ops, doc, types));
+                let ops_fn = if docs.is_empty() {
+                    quote!(|_| Vec::new())
+                } else {
+                    quote!(|generator: &mut #path::schemars::SchemaGenerator| vec![#(#op_entries),*])
+                };
+                let submit = crate::emit_inventory_submit(
+                    &quote!(#path::inventory),
+                    &quote!(#path::SeamDoc {
+                        name: #name,
+                        domain: #domain,
+                        bound: #bound,
+                        description: #description,
+                        version: #version,
+                        feeds: #feeds,
+                        ops: #ops_fn,
+                    }),
+                );
+                quote! {
+                    #gate
+                    #submit
+                }
+            })
+            .collect()
+    }
+
     fn proxy_items(
         &self,
         seam: &ItemTrait,
@@ -433,6 +497,8 @@ struct MethodMarks {
     map_err: Option<Expr>,
     field: Option<Ident>,
     with: Option<Expr>,
+    reply: Option<Type>,
+    description: Option<Expr>,
 }
 
 impl MethodMarks {
@@ -480,6 +546,24 @@ enum Shape {
 struct ProxiedMethod {
     tokens: TokenStream2,
     op_const: TokenStream2,
+    doc: Option<OpDoc>,
+}
+
+type Binds<'a> = &'a [(Ident, Type)];
+
+struct ProxiedSeam {
+    bodies: Vec<TokenStream2>,
+    op_consts: Vec<TokenStream2>,
+    docs: Vec<OpDoc>,
+}
+
+struct OpDoc {
+    op_name: Ident,
+    description: Option<Expr>,
+    args: Vec<(LitStr, Type)>,
+    single: bool,
+    output: Option<Type>,
+    error: String,
 }
 
 #[must_use]
@@ -538,7 +622,12 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
             .map(|f| (f.ident.clone(), f.ty.clone()))
             .collect(),
     };
-    let (bodies, op_consts) = proxy_methods(&ctx, &mut seam)?;
+    let ProxiedSeam {
+        bodies,
+        op_consts,
+        docs,
+    } = proxy_methods(&ctx, &mut seam)?;
+    let doc_submits = attr.doc_submits(&seam.ident, &ctx.ops, &docs);
     let vis = &seam.vis;
     let ops = &ctx.ops;
     let link = attr.link_fn();
@@ -564,6 +653,8 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         #register_fn
 
         #(#submits)*
+
+        #(#doc_submits)*
     })
 }
 
@@ -581,10 +672,7 @@ fn associated_types(seam: &ItemTrait) -> Vec<(Ident, TokenStream2)> {
         .collect()
 }
 
-fn proxy_methods(
-    ctx: &SeamCtx,
-    seam: &mut ItemTrait,
-) -> syn::Result<(Vec<TokenStream2>, Vec<TokenStream2>)> {
+fn proxy_methods(ctx: &SeamCtx, seam: &mut ItemTrait) -> syn::Result<ProxiedSeam> {
     let methods = seam
         .items
         .iter_mut()
@@ -601,11 +689,17 @@ fn proxy_methods(
             proxy_method(ctx, f, mode, &keys)
         })
         .collect::<syn::Result<Vec<_>>>()?;
-    Ok(methods
-        .into_iter()
-        .flatten()
-        .map(|m| (m.tokens, m.op_const))
-        .unzip())
+    let mut seam = ProxiedSeam {
+        bodies: Vec::new(),
+        op_consts: Vec::new(),
+        docs: Vec::new(),
+    };
+    for method in methods.into_iter().flatten() {
+        seam.bodies.push(method.tokens);
+        seam.op_consts.push(method.op_const);
+        seam.docs.extend(method.doc);
+    }
+    Ok(seam)
 }
 
 fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
@@ -616,6 +710,7 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
     let mut state = Vec::new();
     let mut binds = Vec::new();
     let mut software = false;
+    let mut doc = SeamDocAttr::default();
     for meta in metas {
         match meta {
             Meta::Path(p) if p.is_ident("software") => software = true,
@@ -635,6 +730,11 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
                 host = Some(state_name(&nv.value)?);
             }
             Meta::NameValue(nv) if nv.path.is_ident("map_err") => map_err = Some(nv.value),
+            Meta::NameValue(nv) if nv.path.is_ident("description") => {
+                doc.description = Some(nv.value);
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("version") => doc.version = Some(nv.value),
+            Meta::NameValue(nv) if nv.path.is_ident("feeds") => doc.feeds = Some(nv.value),
             Meta::List(list) if list.path.is_ident("bind") => binds.push(parse_binding(&list)?),
             Meta::List(list) if list.path.is_ident("state") => {
                 state.extend(
@@ -644,7 +744,7 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
             other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => {
                 return Err(syn::Error::new_spanned(
                     other,
-                    "#[orca::seam] takes domain, register, deregister, bind, scope, software, before, reply, failed, state, register_err, path, feature, proxy and map_err",
+                    "#[orca::seam] takes domain, register, deregister, bind, scope, software, before, reply, failed, state, register_err, path, feature, proxy, map_err, description, version and feeds",
                 ));
             }
         }
@@ -676,6 +776,7 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
         map_err,
         path: path.map_or_else(crate::seam_home, |path| quote!(#path)),
         gate,
+        doc,
     })
 }
 
@@ -784,9 +885,15 @@ fn apply_mark(marks: &mut MethodMarks, meta: &Meta) -> syn::Result<()> {
         Meta::NameValue(nv) if nv.path.is_ident("with") => {
             set_once(&mut marks.with, nv.value.clone(), meta)
         }
+        Meta::NameValue(nv) if nv.path.is_ident("reply") => {
+            set_once(&mut marks.reply, parse2(nv.value.to_token_stream())?, meta)
+        }
+        Meta::NameValue(nv) if nv.path.is_ident("description") => {
+            set_once(&mut marks.description, nv.value.clone(), meta)
+        }
         Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => Err(syn::Error::new_spanned(
             meta,
-            "a seam method takes field, with, proxy, op, named, or_default, or_else, guard, after or map_err; `fn name(&self) -> &str` and getters named after a state field are inferred",
+            "a seam method takes field, with, proxy, op, named, or_default, or_else, guard, after, map_err, reply or description; `fn name(&self) -> &str` and getters named after a state field are inferred",
         )),
     }
 }
@@ -1061,11 +1168,13 @@ fn proxy_method(
             Ok(Some(ProxiedMethod {
                 tokens: quote!(#sig { #with(self, #(#idents),*) }),
                 op_const: quote!(),
+                doc: None,
             }))
         }
         MethodMode::Name => Ok(Some(ProxiedMethod {
             tokens: quote!(#sig { &self.name }),
             op_const: quote!(),
+            doc: None,
         })),
         MethodMode::Field(field) => Ok(Some(field_method(&sig, &field))),
         MethodMode::Proxied(marks) => proxied_method(ctx, sig, &marks, keys).map(Some),
@@ -1084,6 +1193,7 @@ fn field_method(sig: &syn::Signature, field: &Ident) -> ProxiedMethod {
     ProxiedMethod {
         tokens: quote!(#sig { #body }),
         op_const: quote!(pub const #op_name: &'static str = #op_value;),
+        doc: None,
     }
 }
 
@@ -1110,9 +1220,22 @@ fn proxied_method(
         syn::parse_quote!(#lit)
     });
     let op_const = quote!(pub const #op_name: &'static str = #op_value;);
+    let arg_types = wire_arg_types(&sig, keys);
     let (idents, keys) = numbered_args(&mut sig, keys);
     let (shape, value) = reply_shape(&sig);
     let unit = unit_reply(value.as_ref());
+    let output = match unit {
+        UnitReply::No => Some(wire_reply(&sig, marks, value.as_ref())?),
+        UnitReply::Bare | UnitReply::Fallible => None,
+    };
+    let doc = OpDoc {
+        op_name: op_name.clone(),
+        description: marks.description.clone(),
+        args: keys.iter().cloned().zip(arg_types).collect(),
+        single: idents.len() == 1 && !marks.named,
+        output: output.clone(),
+        error: declared_error(value.as_ref()),
+    };
     let SeamCtx {
         domain,
         ops,
@@ -1120,10 +1243,9 @@ fn proxied_method(
         path,
         ..
     } = ctx;
-    let decoded = match unit {
-        UnitReply::No => quote!(_),
-        UnitReply::Bare | UnitReply::Fallible => quote!(#path::EmptyReply),
-    };
+    let decoded = output
+        .as_ref()
+        .map_or_else(|| quote!(#path::EmptyReply), |reply| quote!(#reply));
     let error = error_type(ctx, marks, value.as_ref());
     let caller = match shape {
         Shape::Blocking => quote!(#path::call_backend_blocking),
@@ -1146,7 +1268,132 @@ fn proxied_method(
     Ok(ProxiedMethod {
         tokens: quote!(#sig #body),
         op_const,
+        doc: Some(doc),
     })
+}
+
+fn op_doc_tokens(
+    path: &TokenStream2,
+    ops: &Ident,
+    doc: &OpDoc,
+    types: &[(Ident, Type)],
+) -> TokenStream2 {
+    let schema = |ty: &Type| {
+        let ty = substitute(ty.to_token_stream(), types);
+        quote!(generator.subschema_for::<#ty>())
+    };
+    let args = match doc.args.as_slice() {
+        [(_, ty)] if doc.single => schema(ty),
+        args => {
+            let fields = args.iter().map(|(key, ty)| {
+                let field = schema(ty);
+                quote!((#key, #field))
+            });
+            quote!(#path::named_arg_schema(vec![#(#fields),*]))
+        }
+    };
+    let output = doc.output.as_ref().map_or_else(
+        || quote!(None),
+        |ty| {
+            let field = schema(ty);
+            quote!(Some(#field))
+        },
+    );
+    let OpDoc { op_name, error, .. } = doc;
+    let description = doc
+        .description
+        .as_ref()
+        .map_or_else(|| quote!(""), |d| quote!(#d));
+    quote!(#path::SeamOpDoc {
+        name: #ops::#op_name,
+        description: #description,
+        args: #args,
+        output: #output,
+        error: #error,
+    })
+}
+
+fn owned(ty: &Type) -> Type {
+    if let Type::Reference(borrowed) = ty {
+        owned(&borrowed.elem)
+    } else {
+        ty.clone()
+    }
+}
+
+fn wire_arg_types(sig: &syn::Signature, keys: &[Option<LitStr>]) -> Vec<Type> {
+    sig.inputs
+        .iter()
+        .filter_map(|input| match input {
+            FnArg::Typed(typed) => Some(owned(&typed.ty)),
+            FnArg::Receiver(_) => None,
+        })
+        .zip(keys)
+        .filter_map(|(ty, key)| key.as_ref().map(|_| ty))
+        .collect()
+}
+
+fn result_args(value: Option<&Type>) -> Option<Vec<&Type>> {
+    value
+        .and_then(last_segment)
+        .filter(|s| s.ident == "Result")
+        .map(type_args)
+}
+
+fn wire_reply(
+    sig: &syn::Signature,
+    marks: &MethodMarks,
+    value: Option<&Type>,
+) -> syn::Result<Type> {
+    if let Some(reply) = &marks.reply {
+        return Ok(reply.clone());
+    }
+    let ok = result_args(value).and_then(|args| args.first().copied().cloned());
+    ok.or_else(|| value.cloned())
+        .ok_or_else(|| syn::Error::new_spanned(sig, "a proxied seam method returns a value"))
+}
+
+fn declared_error(value: Option<&Type>) -> String {
+    match result_args(value).as_deref() {
+        Some([_, error]) => error.to_token_stream().to_string().replace(' ', ""),
+        Some(_) => "anyhow::Error".to_owned(),
+        None => String::new(),
+    }
+}
+
+fn substitute(tokens: TokenStream2, types: &[(Ident, Type)]) -> TokenStream2 {
+    use proc_macro2::TokenTree;
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut out = TokenStream2::new();
+    let mut i = 0;
+    while let Some(tree) = trees.get(i) {
+        let assoc = match (tree, trees.get(i + 1), trees.get(i + 2), trees.get(i + 3)) {
+            (
+                TokenTree::Ident(this),
+                Some(TokenTree::Punct(a)),
+                Some(TokenTree::Punct(b)),
+                Some(TokenTree::Ident(name)),
+            ) if this == "Self" && a.as_char() == ':' && b.as_char() == ':' => {
+                types.iter().find(|(key, _)| key == name).map(|(_, ty)| ty)
+            }
+            _ => None,
+        };
+        if let Some(ty) = assoc {
+            ty.to_tokens(&mut out);
+            i += 4;
+            continue;
+        }
+        if let TokenTree::Group(group) = tree {
+            let mut inner =
+                proc_macro2::Group::new(group.delimiter(), substitute(group.stream(), types));
+            inner.set_span(group.span());
+            out.extend([TokenTree::Group(inner)]);
+        } else {
+            out.extend([tree.clone()]);
+        }
+        i += 1;
+    }
+    out
 }
 
 fn encoded_args(

@@ -3674,6 +3674,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-api-docs"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "orca",
+ "orca-contract",
+ "orca-wire",
+ "orca-workspace-hack",
+ "serde_json",
+]
+
+[[package]]
 name = "orca-auth"
 version = "0.0.0"
 dependencies = [
@@ -4704,6 +4716,7 @@ dependencies = [
  "orca",
  "orca-acquisition",
  "orca-agents",
+ "orca-api-docs",
  "orca-auth",
  "orca-backup",
  "orca-build-env",
@@ -4888,14 +4901,14 @@ dependencies = [
  "orca",
  "orca-agents",
  "orca-backup",
+ "orca-containers",
  "orca-contract",
  "orca-db",
  "orca-dispatch",
  "orca-files",
  "orca-identities",
- "orca-mesh",
- "orca-containers",
  "orca-inventory",
+ "orca-mesh",
  "orca-net",
  "orca-notifications",
  "orca-pki",

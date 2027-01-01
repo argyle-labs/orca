@@ -167,6 +167,7 @@ orca-macros-impl = { path = "projects/orca-macros-impl" }
 dev = { path = "projects/dev", package = "orca-dev" }
 dispatch = { path = "projects/dispatch", package = "orca-dispatch", default-features = false }
 link-all = { path = "projects/link-all", package = "orca-link-all" }
+api-docs = { path = "projects/api-docs", package = "orca-api-docs" }
 build_env = { path = "projects/build-env", package = "orca-build-env" }
 environment = { path = "projects/env", package = "orca-env" }
 files = { path = "projects/files", package = "orca-files" }
@@ -266,6 +267,7 @@ members = [
     "projects/env",
     "projects/build-env",
     "projects/link-all",
+    "projects/api-docs",
     "projects/utils",
     "projects/scrub",
     "projects/wire",

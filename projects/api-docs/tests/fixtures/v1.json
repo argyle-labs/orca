@@ -1,0 +1,175 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "orca", "version": "1.0.0" },
+  "tags": [{ "name": "network", "description": "A LAN network with an optional VLAN and Wi-Fi." }],
+  "paths": {
+    "/v1/network": {
+      "get": {
+        "operationId": "network_list",
+        "summary": "List networks.",
+        "tags": ["network"],
+        "parameters": [
+          { "name": "query", "in": "query", "required": false, "style": "form", "explode": true, "schema": { "$ref": "#/components/schemas/NetworkListArgs" } },
+          { "name": "watch", "in": "query", "required": false, "schema": { "type": "boolean" } }
+        ],
+        "responses": {
+          "200": { "description": "List networks.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Page_Network" } } } },
+          "default": { "description": "The request failed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+        }
+      },
+      "post": {
+        "operationId": "network_create",
+        "summary": "Create a network.",
+        "tags": ["network"],
+        "parameters": [{ "name": "dryRun", "in": "query", "required": false, "schema": { "type": "boolean" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NetworkCreate" } } } },
+        "responses": {
+          "200": { "description": "Create a network.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Network" } } } },
+          "default": { "description": "The request failed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+        }
+      }
+    },
+    "/v1/network/{id}": {
+      "get": {
+        "operationId": "network_get",
+        "summary": "Get a network.",
+        "tags": ["network"],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Get a network.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Network" } } } },
+          "default": { "description": "The request failed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+        }
+      },
+      "patch": {
+        "operationId": "network_patch",
+        "summary": "Patch a network.",
+        "tags": ["network"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "dryRun", "in": "query", "required": false, "schema": { "type": "boolean" } }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NetworkPatch" } } } },
+        "responses": {
+          "200": { "description": "Patch a network.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Network" } } } },
+          "default": { "description": "The request failed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+        }
+      },
+      "delete": {
+        "operationId": "network_delete",
+        "summary": "Delete a network.",
+        "tags": ["network"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "dryRun", "in": "query", "required": false, "schema": { "type": "boolean" } }
+        ],
+        "responses": {
+          "200": { "description": "Delete a network.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Network" } } } },
+          "default": { "description": "The request failed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+        }
+      }
+    },
+    "/v1/settings": {
+      "get": {
+        "operationId": "settings_get",
+        "summary": "Get the settings.",
+        "tags": ["settings"],
+        "responses": {
+          "200": { "description": "Get the settings.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Settings" } } } },
+          "default": { "description": "The request failed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+        }
+      },
+      "patch": {
+        "operationId": "settings_patch",
+        "summary": "Patch the settings.",
+        "tags": ["settings"],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Settings" } } } },
+        "responses": {
+          "200": { "description": "Patch the settings.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Settings" } } } },
+          "default": { "description": "The request failed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "required": ["code", "message"],
+        "properties": {
+          "code": { "$ref": "#/components/schemas/ErrorKind" },
+          "message": { "type": "string", "description": "What went wrong." },
+          "remediation": { "type": "array", "items": { "type": "string" }, "description": "Steps that resolve it." }
+        }
+      },
+      "ErrorKind": { "type": "string", "enum": ["invalid_field", "not_found", "unauthorized"] },
+      "SortDir": { "type": "string", "enum": ["asc", "desc"] },
+      "NetworkSort": {
+        "type": "object",
+        "required": ["key"],
+        "properties": {
+          "key": { "type": "string", "enum": ["id", "name", "vlan"] },
+          "dir": { "$ref": "#/components/schemas/SortDir" }
+        }
+      },
+      "NetworkListArgs": {
+        "type": "object",
+        "properties": {
+          "cursor": { "type": ["string", "null"], "description": "The nextCursor of the previous page." },
+          "limit": { "type": "integer", "format": "uint32", "description": "Rows per page." },
+          "q": { "type": ["string", "null"], "description": "Search text." },
+          "name": { "type": ["string", "null"], "description": "Only the network with this name." },
+          "vlan": { "type": ["integer", "null"], "description": "Only networks with this VLAN tag." },
+          "sort": { "anyOf": [{ "$ref": "#/components/schemas/NetworkSort" }, { "type": "null" }] }
+        }
+      },
+      "Network": {
+        "type": "object",
+        "description": "A network.",
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid", "description": "The network's UUID." },
+          "name": { "type": "string", "description": "The unique name." },
+          "vlan": { "type": ["integer", "null"], "description": "802.1Q tag, 1 to 4094." },
+          "wifi": { "anyOf": [{ "$ref": "#/components/schemas/Wifi" }, { "type": "null" }] }
+        }
+      },
+      "Wifi": {
+        "type": "object",
+        "description": "The Wi-Fi on a network.",
+        "required": ["ssid"],
+        "properties": { "ssid": { "type": "string", "description": "The SSID." } }
+      },
+      "NetworkCreate": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "description": "The unique name." },
+          "vlan": { "type": ["integer", "null"], "description": "802.1Q tag, 1 to 4094." }
+        }
+      },
+      "NetworkPatch": {
+        "type": "object",
+        "properties": {
+          "name": { "type": ["string", "null"], "description": "A new name." },
+          "vlan": { "type": ["integer", "null"], "description": "A new tag; 0 removes it." }
+        }
+      },
+      "Page_Network": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/Network" } },
+          "nextCursor": { "type": ["string", "null"], "description": "Absent on the last page." },
+          "total": { "type": ["integer", "null"] }
+        }
+      },
+      "Settings": {
+        "type": "object",
+        "properties": {
+          "channel": { "type": "string", "enum": ["stable", "beta"], "description": "The release channel." },
+          "timezone": { "type": ["string", "null"], "description": "IANA timezone." }
+        }
+      }
+    }
+  }
+}

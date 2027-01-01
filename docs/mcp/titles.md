@@ -1,0 +1,86 @@
+# titles
+
+## `titles_bulk_patch`
+
+Plan a PATCH of every titles a filter matches, then apply the plan by `planId`.
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `changes` | `TitleChanges or null` | no | The fields to set on every matched row; needed to plan. |
+| `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
+| `filter` | `BulkFilter_for_TitleFilter` | no | Which rows a bulk PATCH matches: the resource's typed filter, or every row with `all`. |
+| `maxConcurrent` | `integer or null` | no | The most rows patched at once; 8 when omitted, and never more than 8. |
+| `planId` | `string or null` | no | Apply this plan; the filter and changes are taken from it. |
+
+## `titles_create`
+
+Create titles; `dryRun` returns the plan.
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
+| `externalIds` | `ExternalId[]` | no | Repeatable: `--external-id <source>:<id>`, e.g. `tvdb:121361`. |
+| `mediaType` | `MediaType` | yes | The media *type* axis — carried on `BackendDef::kind`. This is the primary axis the aggregation surface groups by (`media.detail --media-type audiobooks`). One of: `movies`, `tv`, `music`, `podcasts`, `audiobooks`, `ebooks`, `comics`. |
+| `prefer` | `string[]` | no | Preferred quality or format, best first. |
+| `reject` | `string[]` | no | A quality or format never to grab. |
+| `searchNow` | `boolean` | no | Search now instead of only monitoring. |
+| `title` | `string or null` | no |  |
+
+## `titles_delete`
+
+Delete titles; `dryRun` returns the plan.
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
+| `id` | `string (uuid)` | yes |  |
+
+## `titles_get`
+
+Read titles.
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string (uuid)` | yes |  |
+
+## `titles_list`
+
+List titles: paged, searchable, filterable and sortable.
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cursor` | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `filter` | `TitleFilter` | no | The resource's typed filter. |
+| `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
+| `q` | `string or null` | no | Server-side search text. |
+| `sort` | `Sort_for_TitleSortKey or null` | no |  |
+
+## `titles_patch`
+
+Set fields of titles; `dryRun` returns the plan.
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `blocklist` | `string or null` | no | The acquirer-local id of a bad release never to grab again; a search follows. |
+| `collections` | `array or null` | no | The collections that hold the title, by name; it joins the end of each new one and leaves the rest. A name no server holds is created. |
+| `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
+| `id` | `string (uuid)` | yes |  |
+| `import` | `string or null` | no | Import the title's completed downloads. A token already run changes nothing. |
+| `metadata` | `MetadataField[]` | no | Metadata to set, e.g. `--field series_index=2`; each server maps the keys onto its own fields. |
+| `prefer` | `string[]` | no | With `wanted: true`: preferred quality or format. |
+| `reject` | `string[]` | no | With `wanted: true`: a quality or format never to grab. |
+| `rescan` | `string or null` | no | Tell every server to re-read the title. A token already run changes nothing. |
+| `search` | `string or null` | no | Search every acquirer for the title now. A token already run changes nothing. |
+| `wanted` | `boolean or null` | no | `true` asks every acquirer to want the title, `false` stops wanting it; held copies are kept. |

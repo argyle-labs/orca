@@ -116,6 +116,12 @@ enum Command {
         action: DbAction,
     },
 
+    #[command(about = "Generate the REST, MCP, CLI and seam references")]
+    Docs {
+        #[command(subcommand)]
+        action: DocsAction,
+    },
+
     #[command(
         about = "Local-only administration: user recovery and the root-only privileged appliers the daemon calls via `sudo -n`. Never exposed over REST/MCP."
     )]
@@ -248,6 +254,25 @@ enum DbAction {
 enum OpenapiAction {
     #[command(about = "Print the live OpenAPI 3 JSON spec to stdout (no envelope, no server boot)")]
     Emit,
+}
+
+#[derive(Subcommand)]
+enum DocsAction {
+    #[command(about = "Write docs/api, docs/mcp, docs/cli and docs/seams from the registrations")]
+    Generate {
+        #[arg(
+            long,
+            default_value = "openapi.json",
+            help = "The OpenAPI 3.1 JSON spec the REST reference renders"
+        )]
+        spec: std::path::PathBuf,
+        #[arg(
+            long,
+            default_value = "docs",
+            help = "The directory that holds the four reference trees"
+        )]
+        out: std::path::PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -471,6 +496,7 @@ const BUILTIN_COMMANDS: &[&str] = &[
     "install",
     "uninstall",
     "openapi",
+    "docs",
     "admin",
     "hook",
     "db",
@@ -601,6 +627,9 @@ async fn run() -> Result<()> {
         Some(Command::Openapi {
             action: OpenapiAction::Emit,
         }) => cmd_openapi_emit(),
+        Some(Command::Docs {
+            action: DocsAction::Generate { spec, out },
+        }) => cmd_docs_generate(&spec, &out),
         None => anyhow::bail!("no command given; run `orca --help`"),
     }
 }
@@ -672,6 +701,49 @@ fn cmd_mesh_init() -> Result<()> {
          `orca mesh join <this-host> --token <token>` on the joiner, or \
          `orca mesh offer <addr>` here + `orca mesh accept <code>` there.",
     )
+}
+
+fn cli_command() -> clap::Command {
+    dispatch::cli::build_root(<Cli as clap::CommandFactory>::command())
+}
+
+fn mcp_tools() -> Result<Vec<api_docs::mcp::McpTool>> {
+    dispatch::mcp_definitions()
+        .into_iter()
+        .map(|definition| {
+            let mut definition: api_docs::mcp::McpDefinition = serde_json::from_value(definition)?;
+            let source = definition.name.clone();
+            if tool_registry::resource::is_resource_tool(&source) {
+                definition.name = tool_registry::resource::mcp_name(&source);
+            }
+            let operation_id = dispatch::openapi::operation_id_for(&source);
+            Ok(api_docs::mcp::McpTool::new(
+                definition,
+                source,
+                operation_id,
+            ))
+        })
+        .collect()
+}
+
+fn docs_tree(api_spec: &str) -> Result<api_docs::DocTree> {
+    let live_spec = api_docs::parse_spec(&orca_server::serve::openapi::committed_spec()?)?;
+    let mcp_tools = mcp_tools()?;
+    let seams = contract::seam::seam_docs()
+        .map(api_docs::seams::Seam::from_doc)
+        .collect::<Result<Vec<_>>>()?;
+    api_docs::render_tree(&api_docs::Sources {
+        api_spec,
+        live_spec: &live_spec,
+        mcp_tools: &mcp_tools,
+        cli: &cli_command(),
+        seams: &seams,
+    })
+}
+
+fn cmd_docs_generate(spec: &std::path::Path, out: &std::path::Path) -> Result<()> {
+    let text = std::fs::read_to_string(spec).with_context(|| format!("read {}", spec.display()))?;
+    api_docs::write_tree(out, &docs_tree(&text)?)
 }
 
 fn cmd_openapi_emit() -> Result<()> {
@@ -1398,6 +1470,21 @@ mod tests {
     use clap::CommandFactory;
     use contract::config::{Config, DevMode, Model, Ports};
     use std::path::PathBuf;
+
+    #[test]
+    fn committed_docs_match_the_registrations() {
+        dispatch::init().unwrap();
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let spec = std::fs::read_to_string(root.join("openapi.json")).unwrap();
+        let rendered = docs_tree(&spec).unwrap();
+        let committed = api_docs::read_tree(&root.join("docs")).unwrap();
+        for dir in api_docs::DOC_DIRS {
+            assert!(
+                rendered.get(dir) == committed.get(dir),
+                "docs/{dir} is out of date with the registrations; run `orca docs generate`"
+            );
+        }
+    }
 
     #[test]
     fn builtin_commands_match_the_clap_subcommands() {

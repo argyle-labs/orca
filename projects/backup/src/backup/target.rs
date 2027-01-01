@@ -13,6 +13,7 @@ pub use contract::backup::TargetLocation;
 #[orca::seam(
     path = contract::seam,
     domain = DOMAIN_TARGET,
+    feeds = "backups",
     register = register_target,
     deregister = deregister_target,
     scope = Claimed,
@@ -26,7 +27,7 @@ pub trait BackupTargetProvider: Send + Sync {
         self.name()
     }
 
-    #[orca(named, after = super::proxy::open_store)]
+    #[orca(named, after = super::proxy::open_store, reply = contract::backup::wire::OpenReply)]
     fn open<'a>(
         &'a self,
         name: &'a str,

@@ -7,7 +7,7 @@ use anyhow::Result;
 use crate::BoxFuture;
 use crate::types::{ToolCall, ToolDef, ToolResult};
 
-#[orca_macros::object(copy, eq, hash, no_schema, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, hash, rename_all = "snake_case")]
 pub enum TaskKind {
     Coding,
     Reasoning,
@@ -16,7 +16,7 @@ pub enum TaskKind {
     Chat,
 }
 
-#[orca_macros::object(no_schema, verbatim)]
+#[orca_macros::object(verbatim)]
 pub struct ModelOffer {
     pub id: String,
     pub supports_tools: bool,
@@ -26,10 +26,10 @@ pub struct ModelOffer {
     pub rank: u8,
 }
 
-#[orca_macros::object(copy, no_schema, verbatim, default)]
+#[orca_macros::object(copy, verbatim, default)]
 pub struct CatalogQuery {}
 
-#[orca_macros::object(no_schema, rename_all = "snake_case")]
+#[orca_macros::object(rename_all = "snake_case")]
 #[orca(tag = "role")]
 pub enum PromptMessage {
     User {
@@ -44,7 +44,7 @@ pub enum PromptMessage {
     },
 }
 
-#[orca_macros::object(no_schema, verbatim, no_debug)]
+#[orca_macros::object(verbatim, no_debug)]
 pub struct PromptRequest {
     pub model: String,
     pub api_key: Option<String>,
@@ -64,7 +64,7 @@ impl std::fmt::Debug for PromptRequest {
     }
 }
 
-#[orca_macros::object(copy, eq, default, no_schema, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, default, rename_all = "snake_case")]
 pub enum ChatStop {
     #[default]
     EndTurn,
@@ -72,7 +72,7 @@ pub enum ChatStop {
     MaxTokens,
 }
 
-#[orca_macros::object(no_schema, verbatim, default)]
+#[orca_macros::object(verbatim, default)]
 pub struct ChatReply {
     pub text: String,
     pub tool_calls: Vec<ToolCall>,
@@ -83,6 +83,7 @@ pub struct ChatReply {
 
 #[orca_macros::seam(
     domain = "model_backend",
+    feeds = "models",
     register = register_backend,
     deregister = deregister_backend,
 )]

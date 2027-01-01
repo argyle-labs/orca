@@ -12,6 +12,7 @@ pub use crate::backend_thunk::{
 };
 pub use ::anyhow;
 pub use inventory;
+pub use schemars;
 
 use crate::invocation_scope::BackendCall;
 
@@ -130,6 +131,59 @@ impl SeamDomain {
     pub fn deregister(&self, name: &str) -> bool {
         (self.deregister)(name)
     }
+}
+
+pub const DEFAULT_SEAM_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy)]
+pub struct SeamDoc {
+    pub name: &'static str,
+    pub domain: &'static str,
+    pub bound: bool,
+    pub description: &'static str,
+    pub version: u32,
+    pub feeds: &'static str,
+    pub ops: fn(&mut schemars::SchemaGenerator) -> Vec<SeamOpDoc>,
+}
+
+inventory::collect!(SeamDoc);
+
+#[derive(Debug, Clone)]
+pub struct SeamOpDoc {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub args: schemars::Schema,
+    pub output: Option<schemars::Schema>,
+    pub error: &'static str,
+}
+
+impl SeamDoc {
+    #[must_use]
+    pub fn key(&self) -> String {
+        if self.bound {
+            format!("{}.{}", self.name, self.domain)
+        } else {
+            self.name.to_owned()
+        }
+    }
+}
+
+pub fn seam_docs() -> impl Iterator<Item = &'static SeamDoc> {
+    inventory::iter::<SeamDoc>.into_iter()
+}
+
+#[must_use]
+pub fn named_arg_schema(args: Vec<(&'static str, schemars::Schema)>) -> schemars::Schema {
+    let required: Vec<&str> = args.iter().map(|(key, _)| *key).collect();
+    let properties: serde_json::Map<String, _> = args
+        .into_iter()
+        .map(|(key, schema)| (key.to_owned(), schema.to_value()))
+        .collect();
+    schemars::json_schema!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+    })
 }
 
 pub trait RegisterOutcome {
