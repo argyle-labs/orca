@@ -291,10 +291,7 @@ pub(crate) fn set_max_offline(days: u16) -> Result<()> {
 }
 
 fn set_policy(key: &str, value: &str) -> Result<()> {
-    let pki_d = pki_dir();
-    db::pool::with_pooled_or_open(|conn| {
-        crate::trust_registry::set_policy(conn, &pki_d, key, value)
-    })
+    crate::trust_registry::set_policy(&pki_dir(), key, value)
 }
 
 async fn auto_rotate_ca(pki_d: &std::path::Path) {

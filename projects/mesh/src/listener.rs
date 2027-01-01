@@ -2907,7 +2907,7 @@ mod tests {
                 "",
             )
             .unwrap();
-            pdb::write_forget_tombstone(&conn, &cn).unwrap();
+            pdb::write_forget_tombstone(&cn).unwrap();
             drop(conn);
 
             let err = handle_refresh_cert(

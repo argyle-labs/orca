@@ -15,7 +15,6 @@ pub const GRANTS: &str = "federation_grants";
     verbatim,
     replicate(
     crate = ::orca,
-    tier = "consistent",
     table = "federation_links",
     mutable = "revoked_at,updated_at",
     on_apply = links_applied,
@@ -43,7 +42,6 @@ pub struct LinkRow {
     verbatim,
     replicate(
     crate = ::orca,
-    tier = "consistent",
     table = "federation_grants",
     mutable = "revoked_at,updated_at",
     on_apply = grants_applied,
@@ -66,11 +64,11 @@ pub struct GrantRow {
 }
 
 fn links_applied(_: &Connection) {
-    db::replicate::notify_write(LINKS);
+    db::changes::notify_write(LINKS);
 }
 
 fn grants_applied(_: &Connection) {
-    db::replicate::notify_write(GRANTS);
+    db::changes::notify_write(GRANTS);
 }
 
 fn now() -> String {
@@ -79,7 +77,7 @@ fn now() -> String {
 
 impl LinkRow {
     fn seal_message(&self) -> Result<Vec<u8>> {
-        orca::replicate_table::seal_message(
+        db::seal::seal_message(
             LINKS,
             &[
                 ("id", serde_json::to_value(&self.id)?),
@@ -95,7 +93,7 @@ impl LinkRow {
 
 impl GrantRow {
     fn seal_message(&self) -> Result<Vec<u8>> {
-        orca::replicate_table::seal_message(
+        db::seal::seal_message(
             GRANTS,
             &[
                 ("id", serde_json::to_value(&self.id)?),
@@ -110,7 +108,7 @@ impl GrantRow {
 }
 
 fn seal_holds(conn: &Connection, message: Result<Vec<u8>>, sealed_by: &str, seal: &str) -> bool {
-    message.is_ok_and(|message| orca::replicate_table::seal_holds(conn, sealed_by, &message, seal))
+    message.is_ok_and(|message| db::seal::seal_holds(conn, sealed_by, &message, seal))
 }
 
 fn link_sealed(conn: &Connection, _: Option<&LinkRow>, row: &LinkRow) -> bool {

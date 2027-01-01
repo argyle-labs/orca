@@ -180,7 +180,7 @@ fn record_joined_inviter(
             Some(&offer.peer_pubkey_fp),
             &r.ca_cert_pem,
         )?;
-        if let Err(e) = pdb::clear_forget_tombstone(conn, &r.inviter_peer_id) {
+        if let Err(e) = pdb::clear_forget_tombstone(&r.inviter_peer_id) {
             tracing::warn!(
                 "[mesh] accept: clear forget-tombstone for inviter {} failed: {e:#}",
                 r.inviter_peer_id
@@ -403,7 +403,7 @@ pub async fn leave_peer(peer_id: &str) -> Result<MeshLeaveOutput> {
 
     let rows_removed = db::pool::with_pooled_or_open(|conn| {
         let removed = conn.execute("DELETE FROM mesh_peers WHERE peer_id = ?", [peer_id])?;
-        if let Err(e) = pdb::write_forget_tombstone(conn, peer_id) {
+        if let Err(e) = pdb::write_forget_tombstone(peer_id) {
             tracing::warn!("[mesh] kick tombstone for {peer_id} failed: {e:#}");
         }
         pdb::rescan_legacy_ids(conn);

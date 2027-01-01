@@ -15,12 +15,13 @@ pub const POLICY_MAX_OFFLINE_DAYS: &str = "max_offline_days";
     replicate(
     crate = ::orca,
     table = "mesh_secure_registry",
-    pk = "id",
-    lww = "updated_at",
-    immutable = "true",
-    verify = verify_registry_row
+    on_apply = registry_applied,
+    verify = verify_registry_row,
+    delete = "append_only"
 ),
 )]
+#[derive(orca::SqlRow)]
+#[sql(table = "mesh_secure_registry", key = "id")]
 pub struct SecureRegistryEntry {
     pub id: String,
     pub member_id: String,
@@ -50,12 +51,12 @@ impl SecureRegistryEntry {
     replicate(
     crate = ::orca,
     table = "mesh_policy",
-    pk = "id",
-    lww = "updated_at",
-    immutable = "true",
-    verify = verify_policy_row
+    verify = verify_policy_row,
+    delete = "append_only"
 ),
 )]
+#[derive(orca::SqlRow)]
+#[sql(table = "mesh_policy", key = "id")]
 pub struct MeshPolicyEntry {
     pub id: String,
     pub key: String,
@@ -126,11 +127,15 @@ fn signed_by_this_mesh(ca_fp: &str, fields: &[String], signature: &str) -> bool 
         .is_ok_and(|pki| verified_rank(&known_cas(&pki), ca_fp, fields, signature).is_some())
 }
 
-fn verify_registry_row(_: &Connection, row: &SecureRegistryEntry) -> bool {
+fn verify_registry_row(
+    _: &Connection,
+    _: Option<&SecureRegistryEntry>,
+    row: &SecureRegistryEntry,
+) -> bool {
     signed_by_this_mesh(&row.ca_fp, &row.signed_fields(), &row.signature)
 }
 
-fn verify_policy_row(_: &Connection, row: &MeshPolicyEntry) -> bool {
+fn verify_policy_row(_: &Connection, _: Option<&MeshPolicyEntry>, row: &MeshPolicyEntry) -> bool {
     signed_by_this_mesh(&row.ca_fp, &row.signed_fields(), &row.signature)
 }
 
@@ -160,20 +165,35 @@ pub fn is_registered_secure(conn: &Connection, pki: &Path, member_id: &str) -> b
     !ranks(conn, pki, member_id, SECURE_GRANTED).is_empty() && !is_revoked(conn, pki, member_id)
 }
 
-pub fn insert_registry_entry(conn: &Connection, e: &SecureRegistryEntry) -> Result<()> {
-    conn.execute(
-        "INSERT INTO mesh_secure_registry (id, member_id, state, ca_fp, updated_at, signature)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            e.id,
-            e.member_id,
-            e.state,
-            e.ca_fp,
-            e.updated_at,
-            e.signature
-        ],
-    )?;
+pub fn apply_own_revocation(conn: &Connection, pki: &Path, own_id: &str) -> Result<bool> {
+    if is_revoked(conn, pki, own_id) && super::get_secure(conn)? {
+        super::set_secure(conn, false)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn react_to_own_revocation(conn: &Connection) -> Result<()> {
+    let own_id = crate::config_store::local_system_id(conn);
+    if own_id.is_empty() {
+        return Ok(());
+    }
+    let pki = contract::config::paths::pki_dir()?;
+    if apply_own_revocation(conn, &pki, &own_id)? || is_revoked(conn, &pki, &own_id) {
+        pki::remove_mesh_ca_keys(&pki)?;
+    }
     Ok(())
+}
+
+fn registry_applied(conn: &Connection) {
+    if let Err(e) = react_to_own_revocation(conn) {
+        tracing::warn!("[mesh] applied registry revocation not enforced: {e:#}");
+    }
+}
+
+pub fn insert_registry_entry(e: &SecureRegistryEntry) -> Result<()> {
+    crate::consistent::Consistent::<SecureRegistryEntry>::insert(e)?
+        .require(format_args!("registry entry {}", e.id))
 }
 
 pub fn registry_entries(conn: &Connection) -> Result<Vec<SecureRegistryEntry>> {
@@ -194,13 +214,9 @@ pub fn registry_entries(conn: &Connection) -> Result<Vec<SecureRegistryEntry>> {
     .map_err(Into::into)
 }
 
-pub fn insert_policy_entry(conn: &Connection, e: &MeshPolicyEntry) -> Result<()> {
-    conn.execute(
-        "INSERT INTO mesh_policy (id, key, value, ca_fp, updated_at, signature)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![e.id, e.key, e.value, e.ca_fp, e.updated_at, e.signature],
-    )?;
-    Ok(())
+pub fn insert_policy_entry(e: &MeshPolicyEntry) -> Result<()> {
+    crate::consistent::Consistent::<MeshPolicyEntry>::insert(e)?
+        .require(format_args!("policy entry {}", e.id))
 }
 
 pub fn policy_entries(conn: &Connection) -> Result<Vec<MeshPolicyEntry>> {

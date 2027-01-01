@@ -429,7 +429,7 @@ mod tests {
         with_home_db(dir.path(), async {
             let member = holder_with_member(dir.path());
             let conn = db::open_default().unwrap();
-            pdb::write_forget_tombstone(&conn, &member.id).unwrap();
+            pdb::write_forget_tombstone(&member.id).unwrap();
             drop(conn);
             let err = refusal(&ask(&member.key, &member.id));
             assert!(err.contains("was forgotten"), "got: {err}");

@@ -910,8 +910,8 @@ pub fn forget_peer(conn: &Connection, peer_id: &str) -> Result<u32> {
             "DELETE FROM mesh_pending_offers WHERE inviter_peer_id = ?",
             params![peer_id],
         )?;
-    write_forget_tombstone(&tx, peer_id)?;
     tx.commit()?;
+    write_forget_tombstone(peer_id)?;
     rescan_legacy_ids(conn);
     if peer_rows > 0 {
         crate::mesh::roster_written();
@@ -919,27 +919,66 @@ pub fn forget_peer(conn: &Connection, peer_id: &str) -> Result<u32> {
     Ok(u32::try_from(removed).unwrap_or(u32::MAX))
 }
 
-pub(crate) const PEER_TOMBSTONE_ENTITY: &str = "mesh_peers";
-pub(crate) const PEER_TOMBSTONE_KEY_COL: &str = "peer_id";
+const DEPARTURES: &str = "mesh_departures";
 
-pub fn write_forget_tombstone(conn: &Connection, peer_id: &str) -> Result<()> {
-    crate::replication_ops::note_delete(
-        conn,
-        PEER_TOMBSTONE_ENTITY,
-        PEER_TOMBSTONE_KEY_COL,
-        peer_id,
-        utils::time::now_millis_since_epoch(),
-    )
+const DEPARTURES_SQL: &str = "CREATE TABLE IF NOT EXISTS mesh_departures (
+    peer_id    TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+)";
+
+inventory::submit! {
+    orca::SchemaFragment { name: DEPARTURES, sql: DEPARTURES_SQL }
 }
 
-pub fn clear_forget_tombstone(conn: &Connection, peer_id: &str) -> Result<()> {
-    crate::replication_ops::note_write(
-        conn,
-        PEER_TOMBSTONE_ENTITY,
-        PEER_TOMBSTONE_KEY_COL,
-        peer_id,
-        utils::time::now_millis_since_epoch(),
-    )
+const DEPARTURE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
+
+#[orca::object(
+    no_schema,
+    eq,
+    verbatim,
+    replicate(
+    crate = ::orca,
+    table = "mesh_departures",
+    pk = "peer_id",
+    mutable = "expires_at",
+    on_apply = departures_applied,
+    admit = departure_admitted,
+    expires = "expires_at"
+),
+)]
+#[derive(orca::SqlRow)]
+#[sql(table = "mesh_departures", key = "peer_id")]
+pub struct Departure {
+    pub peer_id: String,
+    pub expires_at: i64,
+}
+
+fn departure_admitted(_: &Connection, row: &Departure) -> bool {
+    !row.peer_id.is_empty() && row.expires_at > now_secs()
+}
+
+fn departures_applied(_: &Connection) {
+    crate::mesh::roster_written();
+}
+
+pub fn write_forget_tombstone(peer_id: &str) -> Result<()> {
+    crate::consistent::Consistent::<Departure>::upsert(&Departure {
+        peer_id: peer_id.to_owned(),
+        expires_at: now_secs() + DEPARTURE_TTL_SECS,
+    })?
+    .require(format_args!("departure of {peer_id}"))
+}
+
+pub fn clear_forget_tombstone(peer_id: &str) -> Result<()> {
+    match crate::consistent::Consistent::<Departure>::delete(&peer_id)? {
+        crate::consistent::WriteOutcome::Applied | crate::consistent::WriteOutcome::Missing => {
+            Ok(())
+        }
+        outcome @ (crate::consistent::WriteOutcome::Conflict
+        | crate::consistent::WriteOutcome::Rejected) => {
+            outcome.require(format_args!("return of {peer_id}"))
+        }
+    }
 }
 
 pub fn is_active_member(conn: &Connection, peer_id: &str) -> Result<bool> {
@@ -1074,13 +1113,14 @@ pub fn consumed_promotion_from(conn: &Connection, issuer: &str, nonce: &str) -> 
 }
 
 pub fn is_peer_forgotten(conn: &Connection, peer_id: &str) -> Result<bool> {
-    crate::replication_ops::is_deleted(
-        conn,
-        PEER_TOMBSTONE_ENTITY,
-        peer_id,
-        utils::time::now_millis_since_epoch(),
-        crate::replication_ops::DEFAULT_TTL_MS,
-    )
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM mesh_departures WHERE peer_id = ?1 AND expires_at > ?2",
+            params![peer_id, now_secs()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
 }
 
 pub fn is_peer_departed(conn: &Connection, peer_id: &str) -> Result<bool> {
@@ -1228,6 +1268,12 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    fn in_consistent_db(test: impl FnOnce(&Connection)) {
+        crate::consistent::testing::solo();
+        let (dir, conn) = test_conn();
+        crate::with_thread_db_path(&dir.path().join("orca.db"), || test(&conn));
+    }
+
     fn test_conn() -> (TempDir, Connection) {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = crate::open_unencrypted(&dir.path().join("orca.db")).expect("open_unencrypted");
@@ -1297,30 +1343,31 @@ mod tests {
 
     #[test]
     fn every_roster_write_advances_the_roster_generation() {
-        let (_d, c) = test_conn();
-        let before = crate::mesh::roster_generation();
-        upsert_peer(
-            &c,
-            PeerEndpoint {
-                peer_id: NAS_1,
-                hostname: "node-1",
-                addr: "192.0.2.10",
-                port: 12002,
-            },
-            None,
-            "",
-        )
-        .unwrap();
-        let joined = crate::mesh::roster_generation();
-        assert!(joined > before);
-        mark_peer_departed(&c, NAS_1).unwrap();
-        let departed = crate::mesh::roster_generation();
-        assert!(departed > joined);
-        forget_peer(&c, NAS_1).unwrap();
-        let forgotten = crate::mesh::roster_generation();
-        assert!(forgotten > departed);
-        wipe_mesh_membership(&c).unwrap();
-        assert!(crate::mesh::roster_generation() > forgotten);
+        in_consistent_db(|c| {
+            let before = crate::mesh::roster_generation();
+            upsert_peer(
+                c,
+                PeerEndpoint {
+                    peer_id: NAS_1,
+                    hostname: "node-1",
+                    addr: "192.0.2.10",
+                    port: 12002,
+                },
+                None,
+                "",
+            )
+            .unwrap();
+            let joined = crate::mesh::roster_generation();
+            assert!(joined > before);
+            mark_peer_departed(c, NAS_1).unwrap();
+            let departed = crate::mesh::roster_generation();
+            assert!(departed > joined);
+            forget_peer(c, NAS_1).unwrap();
+            let forgotten = crate::mesh::roster_generation();
+            assert!(forgotten > departed);
+            wipe_mesh_membership(c).unwrap();
+            assert!(crate::mesh::roster_generation() > forgotten);
+        });
     }
 
     #[test]
@@ -1406,75 +1453,75 @@ mod tests {
 
     #[test]
     fn the_roster_refuses_forgotten_peers() {
-        let (_d, c) = test_conn();
-        seed_port(&c, NODE_1, "192.0.2.1", 12002);
-        seed_port(&c, NAS_1, "192.0.2.2", 12002);
-        forget_peer(&c, NAS_1).unwrap();
-        seed_port(&c, NAS_1, "192.0.2.2", 12002);
-        assert_eq!(roster_addresses(&c).unwrap(), ["192.0.2.1"]);
+        in_consistent_db(|c| {
+            seed_port(c, NODE_1, "192.0.2.1", 12002);
+            seed_port(c, NAS_1, "192.0.2.2", 12002);
+            forget_peer(c, NAS_1).unwrap();
+            seed_port(c, NAS_1, "192.0.2.2", 12002);
+            assert_eq!(roster_addresses(c).unwrap(), ["192.0.2.1"]);
+        });
     }
 
     #[test]
-    fn forget_writes_durable_replicated_tombstone() {
-        let (_d, c) = test_conn();
-        forget_peer(&c, NAS_1).unwrap();
-        let op: String = c
-            .query_row(
-                "SELECT op FROM replication_ops WHERE entity = 'mesh_peers' AND key_val = ?1",
-                params![NAS_1],
-                |r| r.get(0),
+    fn forget_records_a_consistent_departure() {
+        in_consistent_db(|c| {
+            forget_peer(c, NAS_1).unwrap();
+            let departure = crate::consistent::Consistent::<Departure>::get(&NAS_1)
+                .unwrap()
+                .unwrap();
+            assert!(departure.expires_at > now_secs());
+            assert!(is_peer_forgotten(c, NAS_1).unwrap());
+            assert!(!is_peer_forgotten(c, NODE_1).unwrap());
+        });
+    }
+
+    #[test]
+    fn an_expired_departure_no_longer_forgets_and_is_pruned() {
+        in_consistent_db(|c| {
+            write_forget_tombstone(NAS_1).unwrap();
+            c.execute(
+                "UPDATE mesh_departures SET expires_at = ?1 WHERE peer_id = ?2",
+                params![now_secs() - 1, NAS_1],
             )
             .unwrap();
-        assert_eq!(op, "delete");
-        assert!(is_peer_forgotten(&c, NAS_1).unwrap());
-        assert!(!is_peer_forgotten(&c, NODE_1).unwrap());
+            assert!(!is_peer_forgotten(c, NAS_1).unwrap());
+            crate::consistent::Consistent::<Departure>::prune_expired(now_secs())
+                .unwrap()
+                .require("prune")
+                .unwrap();
+            assert!(
+                crate::consistent::Consistent::<Departure>::get(&NAS_1)
+                    .unwrap()
+                    .is_none()
+            );
+        });
     }
 
     #[test]
-    fn forget_tombstone_expires_after_ttl() {
-        let (_d, c) = test_conn();
-        write_forget_tombstone(&c, NAS_1).unwrap();
-        let now = utils::time::now_millis_since_epoch();
-        assert!(
-            crate::replication_ops::is_deleted(
-                &c,
-                "mesh_peers",
-                NAS_1,
-                now,
-                crate::replication_ops::DEFAULT_TTL_MS
-            )
-            .unwrap()
-        );
-        let future = now + crate::replication_ops::DEFAULT_TTL_MS + 1;
-        assert!(
-            !crate::replication_ops::is_deleted(
-                &c,
-                "mesh_peers",
-                NAS_1,
-                future,
-                crate::replication_ops::DEFAULT_TTL_MS
-            )
-            .unwrap()
-        );
+    fn a_return_clears_the_departure() {
+        in_consistent_db(|c| {
+            write_forget_tombstone(NAS_1).unwrap();
+            assert!(is_peer_forgotten(c, NAS_1).unwrap());
+            clear_forget_tombstone(NAS_1).unwrap();
+            assert!(!is_peer_forgotten(c, NAS_1).unwrap());
+            clear_forget_tombstone(NODE_1).unwrap();
+            assert!(!is_peer_forgotten(c, NODE_1).unwrap());
+        });
     }
 
     #[test]
-    fn clear_forget_tombstone_supersedes_delete() {
+    fn a_departure_that_is_already_expired_is_refused() {
         let (_d, c) = test_conn();
-        write_forget_tombstone(&c, NAS_1).unwrap();
-        assert!(is_peer_forgotten(&c, NAS_1).unwrap());
-        clear_forget_tombstone(&c, NAS_1).unwrap();
-        assert!(!is_peer_forgotten(&c, NAS_1).unwrap());
-        let op: String = c
-            .query_row(
-                "SELECT op FROM replication_ops WHERE entity = 'mesh_peers' AND key_val = ?1",
-                params![NAS_1],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(op, "upsert");
-        clear_forget_tombstone(&c, NODE_1).unwrap();
-        assert!(!is_peer_forgotten(&c, NODE_1).unwrap());
+        let stale = Departure {
+            peer_id: NAS_1.to_owned(),
+            expires_at: now_secs() - 1,
+        };
+        let op = crate::consistent::TableOp::upsert(&stale).unwrap();
+        assert!(
+            crate::consistent::ConsistentTables::registered()
+                .validate(&c, &op)
+                .is_err()
+        );
     }
 
     #[test]
@@ -1555,6 +1602,7 @@ mod tests {
         expected.push(row("mesh_discovery", v5, "old-disc", None, 9));
         assert_eq!(list_legacy_id_rows(&c).unwrap(), expected);
         let db = c.path().map(std::path::PathBuf::from).unwrap();
+        crate::consistent::testing::solo();
         crate::with_thread_db_path(&db, || {
             assert_eq!(cached_legacy_id_scan(), LegacyIdScan::Pending);
             rescan_legacy_ids(&c);
@@ -3079,55 +3127,56 @@ mod tests {
 
     #[test]
     fn forget_peer_purges_all_tables_and_counts() {
-        let (_d, c) = test_conn();
-        upsert_peer(
-            &c,
-            PeerEndpoint {
-                peer_id: NAS_1,
-                hostname: "nas-1",
-                addr: "192.0.2.5",
-                port: 12002,
-            },
-            Some("fp"),
-            "ca",
-        )
-        .unwrap();
-        upsert_discovery(
-            &c,
-            DiscoveredPeer {
-                pubkey_fp: "fp",
-                peer_id: Some(NAS_1),
-                hostname: "nas-1",
-                addr: "192.0.2.5",
-                port: 12002,
-                state: "unclaimed",
-                can_invite: false,
-            },
-        )
-        .unwrap();
-        insert_pending_offer(
-            &c,
-            NewPendingOffer {
-                offer_id: "o",
-                direction: "out",
-                peer_pubkey_fp: "fp",
-                peer_hostname: "nas-1",
-                peer_addr: "192.0.2.5",
-                peer_port: 12002,
-                code_hash: &hash_code("c"),
-                mesh_ca_cert_pem: None,
-                inviter_peer_id: Some(NAS_1),
-                mesh_id: None,
-                ttl_secs: 300,
-                code_plain: None,
-                candidate_addrs: &[],
-            },
-        )
-        .unwrap();
-        let removed = forget_peer(&c, NAS_1).unwrap();
-        assert_eq!(removed, 3);
-        assert!(!peer_exists(&c, NAS_1).unwrap());
-        assert!(is_peer_forgotten(&c, NAS_1).unwrap());
+        in_consistent_db(|c| {
+            upsert_peer(
+                c,
+                PeerEndpoint {
+                    peer_id: NAS_1,
+                    hostname: "nas-1",
+                    addr: "192.0.2.5",
+                    port: 12002,
+                },
+                Some("fp"),
+                "ca",
+            )
+            .unwrap();
+            upsert_discovery(
+                c,
+                DiscoveredPeer {
+                    pubkey_fp: "fp",
+                    peer_id: Some(NAS_1),
+                    hostname: "nas-1",
+                    addr: "192.0.2.5",
+                    port: 12002,
+                    state: "unclaimed",
+                    can_invite: false,
+                },
+            )
+            .unwrap();
+            insert_pending_offer(
+                c,
+                NewPendingOffer {
+                    offer_id: "o",
+                    direction: "out",
+                    peer_pubkey_fp: "fp",
+                    peer_hostname: "nas-1",
+                    peer_addr: "192.0.2.5",
+                    peer_port: 12002,
+                    code_hash: &hash_code("c"),
+                    mesh_ca_cert_pem: None,
+                    inviter_peer_id: Some(NAS_1),
+                    mesh_id: None,
+                    ttl_secs: 300,
+                    code_plain: None,
+                    candidate_addrs: &[],
+                },
+            )
+            .unwrap();
+            let removed = forget_peer(c, NAS_1).unwrap();
+            assert_eq!(removed, 3);
+            assert!(!peer_exists(c, NAS_1).unwrap());
+            assert!(is_peer_forgotten(c, NAS_1).unwrap());
+        });
     }
 
     #[test]

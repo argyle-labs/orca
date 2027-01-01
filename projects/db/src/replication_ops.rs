@@ -46,20 +46,13 @@ fn is_ident(ident: &str) -> bool {
 fn op_target(
     entity: &str,
     key_col: &str,
-) -> Result<Option<&'static ::replicate::ReplicatedRegistration>, &'static str> {
-    if entity == crate::mesh::peerdb::PEER_TOMBSTONE_ENTITY {
-        return if key_col == crate::mesh::peerdb::PEER_TOMBSTONE_KEY_COL {
-            Ok(None)
-        } else {
-            Err("key column is not a declared key")
-        };
-    }
+) -> Result<&'static ::replicate::ReplicatedRegistration, &'static str> {
     let reg = crate::replicate::registrations()
         .into_iter()
         .find(|r| r.name == entity)
         .ok_or("entity is not replicated")?;
     if reg.keys.contains(&key_col) {
-        Ok(Some(reg))
+        Ok(reg)
     } else {
         Err("key column is not a declared key")
     }
@@ -73,37 +66,12 @@ fn peer_delete_allowed(
     key_col: &str,
     key_val: &str,
 ) -> Result<(), &'static str> {
-    let Some(reg) = op_target(entity, key_col)? else {
-        return Ok(());
-    };
+    let reg = op_target(entity, key_col)?;
     match reg.peer_delete {
         Some(allowed) if allowed(conn, key_val) => Ok(()),
         Some(_) => Err(ROW_DELETE_REFUSED),
         None => Err("entity is not peer-deletable"),
     }
-}
-
-fn peer_op_allowed(
-    conn: &Connection,
-    entity: &str,
-    key_col: &str,
-    key_val: &str,
-    op: &str,
-) -> Result<(), &'static str> {
-    if entity == crate::mesh::peerdb::PEER_TOMBSTONE_ENTITY {
-        op_target(entity, key_col)?;
-        if op != "delete" {
-            return Err("peers may not clear peer tombstones");
-        }
-        if key_val == crate::config_store::local_system_id(conn) {
-            return Err("tombstone targets the local host");
-        }
-        if ::replicate::replicate_table::current_merge_peer().as_deref() != Some(key_val) {
-            return Err("peer tombstone not sent by the retiring peer");
-        }
-        return Ok(());
-    }
-    peer_delete_allowed(conn, entity, key_col, key_val)
 }
 
 fn origin(conn: &Connection) -> String {
@@ -406,7 +374,7 @@ fn replicate_merge(conn: &Connection, rows: ReplicaJson) -> Result<usize> {
         }
         if let Err(reason) = ::replicate::replicate_table::check_incoming_millis(stamp_ms)
             .map(drop)
-            .and_then(|()| peer_op_allowed(conn, &entity, &key_col, &key_val, &op))
+            .and_then(|()| peer_delete_allowed(conn, &entity, &key_col, &key_val))
         {
             ::replicate::replicate_table::audit_reject(ENTITY, &(&entity, &key_col), reason);
             if reason != ROW_DELETE_REFUSED || op != "delete" {

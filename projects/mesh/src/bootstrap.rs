@@ -226,7 +226,7 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
         Some(&signer_fp),
         &ca_cert_pem,
     )?;
-    if let Err(e) = pdb::clear_forget_tombstone(&conn, &joiner_peer_id) {
+    if let Err(e) = pdb::clear_forget_tombstone(&joiner_peer_id) {
         tracing::warn!(
             "[mesh] join-confirm: clear forget-tombstone for {joiner_peer_id} failed: {e:#}"
         );
@@ -1252,7 +1252,7 @@ mod tests {
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
                 let conn = db::open_default().unwrap();
-                pdb::write_forget_tombstone(&conn, JOINER_UUID).unwrap();
+                pdb::write_forget_tombstone(JOINER_UUID).unwrap();
                 assert!(
                     pdb::is_peer_forgotten(&conn, JOINER_UUID).unwrap(),
                     "precondition: joiner carries an active forget-tombstone"
