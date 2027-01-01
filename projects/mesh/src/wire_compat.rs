@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 
 pub const RENAMED_ARGS: &[(&str, &[&str])] = &[
     ("pki.create", &["pluginId"]),
-    ("plugin.data.detail", &["dataKey"]),
+    ("plugins.data.list", &["dataKey"]),
     (
         "system.build",
         &[
@@ -18,7 +18,6 @@ pub const RENAMED_ARGS: &[(&str, &[&str])] = &[
             "plgUrl",
         ],
     ),
-    ("system.install", &["adminPubkey", "homeDir", "serviceUser"]),
 ];
 
 fn renamed_keys_present(tool: &str, args: &serde_json::Value) -> Vec<&'static str> {

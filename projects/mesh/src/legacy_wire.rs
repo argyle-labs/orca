@@ -269,6 +269,9 @@ mod tests {
             "system.mesh.update",
             "system.mesh.tier.update",
             "system.mesh.neighbour.list",
+            "plugin.list",
+            "plugin.update",
+            "plugin.data.detail",
         ] {
             assert!(translate(name, &json!({ "id": "x" })).is_some(), "{name}");
         }

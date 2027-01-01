@@ -2120,13 +2120,13 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn a_remote_system_update_is_refused_without_a_ca_proof() {
-        assert_custody_refused_without_a_ca_proof("system.update", "admin");
+        assert_custody_refused_without_a_ca_proof("systems.update.create", "admin");
     }
 
     #[serial_test::serial(env)]
     #[test]
     fn a_remote_plugin_update_is_refused_without_a_ca_proof() {
-        assert_custody_refused_without_a_ca_proof("plugin.update", "admin");
+        assert_custody_refused_without_a_ca_proof("plugins.updates.create", "admin");
     }
 
     #[serial_test::serial(env)]
