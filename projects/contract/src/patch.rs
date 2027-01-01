@@ -96,9 +96,9 @@ mod tests {
         assert_eq!(" a ".to_owned().trimmed(), "a");
     }
 
-    #[derive(serde::Deserialize)]
+    #[orca_macros::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct Note {
-        #[serde(default, deserialize_with = "present")]
+        #[orca(default, deserialize_with = "present")]
         note: Option<Cleared<u16>>,
     }
 

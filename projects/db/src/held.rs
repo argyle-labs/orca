@@ -9,13 +9,13 @@ use utils::sync::LockExt;
 
 const MAX_HELD: usize = 256;
 
-type Scope = (Option<PathBuf>, &'static str);
+type HeldKey = (Option<PathBuf>, &'static str);
 type Rows = Arc<dyn Any + Send + Sync>;
-type Held = HashMap<Scope, (Version, Rows)>;
+type HeldTables = HashMap<HeldKey, (Version, Rows)>;
 
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static GENERATIONS: LazyLock<Mutex<HashMap<&'static str, u64>>> = LazyLock::new(Mutex::default);
-static HELD: LazyLock<Mutex<Held>> = LazyLock::new(Mutex::default);
+static HELD: LazyLock<Mutex<HeldTables>> = LazyLock::new(Mutex::default);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Version {

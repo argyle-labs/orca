@@ -1143,12 +1143,17 @@ mod tests {
             })
         })
         .unwrap();
+        admin_keeps_admin_tokens(&conn, UserRole::SuperAdmin);
+        assert_eq!(active_sessions(&conn.conn().unwrap(), "u1"), 0);
+    }
+
+    fn admin_keeps_admin_tokens(conn: &TestDb, from: UserRole) {
         conn.enter(|| {
             insert(&NewUser {
                 id: "u1",
                 username: "alice",
                 password_hash: "h",
-                role: UserRole::SuperAdmin,
+                role: from,
                 now: "t0",
             })
         })
@@ -1162,31 +1167,12 @@ mod tests {
             token_roles(&conn.conn().unwrap(), "u1"),
             vec!["admin".to_owned(), "read".to_owned()]
         );
-        assert_eq!(active_sessions(&conn.conn().unwrap(), "u1"), 0);
     }
 
     #[test]
     fn promotion_leaves_tokens_and_sessions_alone() {
         let conn = test_db().unwrap();
-        conn.enter(|| {
-            insert(&NewUser {
-                id: "u1",
-                username: "alice",
-                password_hash: "h",
-                role: UserRole::User,
-                now: "t0",
-            })
-        })
-        .unwrap();
-        seed_credentials(&conn.conn().unwrap(), "u1");
-        assert!(
-            conn.enter(|| set_role("u1", UserRole::Admin, "t1"))
-                .unwrap()
-        );
-        assert_eq!(
-            token_roles(&conn.conn().unwrap(), "u1"),
-            vec!["admin".to_owned(), "read".to_owned()]
-        );
+        admin_keeps_admin_tokens(&conn, UserRole::User);
         assert_eq!(active_sessions(&conn.conn().unwrap(), "u1"), 1);
     }
 
