@@ -690,7 +690,9 @@ fn cmd_mesh_init() -> Result<()> {
 }
 
 fn cli_command() -> clap::Command {
-    dispatch::cli::build_root(<Cli as clap::CommandFactory>::command())
+    let mut command = dispatch::cli::build_root(<Cli as clap::CommandFactory>::command());
+    command.build();
+    command
 }
 
 fn mcp_tools() -> Result<Vec<api_docs::mcp::McpTool>> {

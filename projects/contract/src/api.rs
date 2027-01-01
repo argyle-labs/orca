@@ -28,7 +28,7 @@ impl SortDir {
 )]
 #[schemars(rename = "Sort_for_{S}")]
 pub struct Sort<S: clap::ValueEnum + Clone + Send + Sync + 'static> {
-    #[arg(long = "sort", required = false)]
+    #[arg(id = "sort", long = "sort", required = false)]
     #[orca(description = "The resource's sort key.")]
     pub key: S,
     #[arg(long, default_value = "asc")]

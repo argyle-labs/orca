@@ -31,7 +31,7 @@ pub struct RuleItem {
         filter(on = name, ty = String),
         filter(on = kind, ty = TrafficRuleKind),
         filter(
-            name = peer,
+            name = involves,
             ty = String,
             with = has_peer,
             description = "Rules with a peer of this name on either side."
@@ -694,7 +694,7 @@ mod tests {
                 limit: None,
                 q: None,
                 filter: RuleFilter {
-                    peer: Some(peer.to_owned()),
+                    involves: Some(peer.to_owned()),
                     ..RuleFilter::default()
                 },
                 sort: None,

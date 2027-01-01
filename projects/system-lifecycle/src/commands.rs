@@ -351,7 +351,7 @@ fn page_slice<T: Clone>(full: &[T], page: usize, per_page: usize) -> Vec<T> {
 )]
 pub struct SystemUpdateArgs {
     #[orca(optional)]
-    #[arg(long)]
+    #[arg(skip)]
     #[orca(
         description = "The system to update. Omit to update them ALL — every joined system's daemon, then every installed plugin on every one. Pass a system id to update exactly that one; orca resolves it and routes there itself, so this names the RESOURCE and is never a host selector (#647).\n\nHost-only args (hostname/fqdn/addressing/daemon/action/channel/ dev-source/release-source/…) configure THIS system and are rejected on a fleet-wide update rather than silently ignored."
     )]
