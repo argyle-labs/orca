@@ -489,6 +489,30 @@ impl PluginServer {
     }
 
     #[must_use]
+    pub fn dns_provider<P: contract::dns::DnsProvider + 'static>(self, provider: P) -> Self {
+        let def = crate::backend_def::provider_backend_def(contract::dns::DOMAIN, provider.name());
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::dns::dispatch_op(&provider, op, args))
+        })
+    }
+
+    #[must_use]
+    pub fn proxy_backend<B: contract::proxy::ProxyBackend + 'static>(self, backend: B) -> Self {
+        let def = crate::backend_def::provider_backend_def(contract::proxy::DOMAIN, backend.name());
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::proxy::dispatch_op(&backend, op, args))
+        })
+    }
+
+    #[must_use]
+    pub fn cert_provider<P: contract::cert::CertProvider + 'static>(self, provider: P) -> Self {
+        let def = crate::backend_def::provider_backend_def(contract::cert::DOMAIN, provider.name());
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::cert::dispatch_op(&provider, op, args))
+        })
+    }
+
+    #[must_use]
     pub fn network_provider<P: contract::network::NetworkProvider + 'static>(
         self,
         provider: P,

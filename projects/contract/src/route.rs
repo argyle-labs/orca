@@ -75,6 +75,12 @@ pub enum RouteError {
     Other(String),
 }
 
+impl From<anyhow::Error> for RouteError {
+    fn from(err: anyhow::Error) -> Self {
+        Self::Other(format!("{err:#}"))
+    }
+}
+
 #[cfg(feature = "in-process")]
 impl From<crate::seam::SeamCallError> for RouteError {
     fn from(err: crate::seam::SeamCallError) -> Self {
