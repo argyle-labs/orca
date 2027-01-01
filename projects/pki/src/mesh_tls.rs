@@ -126,6 +126,7 @@ impl rustls::server::ResolvesServerCert for HotReloadResolver {
 struct HotReloadClientVerifier {
     pki_dir: PathBuf,
     state: StdMutex<VerifierState>,
+    revoked: StdMutex<(FileStamp, Arc<Vec<crate::revocation::Revocation>>)>,
 }
 
 #[derive(Debug)]
@@ -154,6 +155,7 @@ impl HotReloadClientVerifier {
                 mesh_mtime,
                 prev_mtime,
             }),
+            revoked: StdMutex::new((None, Arc::default())),
         })
     }
 
@@ -205,6 +207,19 @@ impl HotReloadClientVerifier {
         }
         Arc::clone(&state.inner)
     }
+
+    fn revoked(&self) -> Arc<Vec<crate::revocation::Revocation>> {
+        let path = crate::revocation::revocations_path(&self.pki_dir);
+        let stamp = file_stamp(&path);
+        let mut cached = self.revoked.locked();
+        if cached.0 != stamp {
+            *cached = (
+                stamp,
+                Arc::new(crate::revocation::read_revocations(&self.pki_dir)),
+            );
+        }
+        Arc::clone(&cached.1)
+    }
 }
 
 impl rustls::server::danger::ClientCertVerifier for HotReloadClientVerifier {
@@ -218,8 +233,15 @@ impl rustls::server::danger::ClientCertVerifier for HotReloadClientVerifier {
         intermediates: &[rustls::pki_types::CertificateDer<'_>],
         now: rustls::pki_types::UnixTime,
     ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
-        self.current()
-            .verify_client_cert(end_entity, intermediates, now)
+        let verified = self
+            .current()
+            .verify_client_cert(end_entity, intermediates, now)?;
+        if crate::revocation::is_revoked(&self.revoked(), end_entity.as_ref()) {
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Revoked,
+            ));
+        }
+        Ok(verified)
     }
 
     fn verify_tls12_signature(
@@ -392,6 +414,70 @@ mod tests {
             after_expiry,
         );
         assert!(rejected.is_err(), "an expired mesh cert must be rejected");
+    }
+
+    #[test]
+    fn a_revoked_serial_fails_the_handshake_right_after_revocation() {
+        tls::ensure_crypto_provider();
+        let pki = tempfile::tempdir().expect("tempdir");
+        crate::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
+        let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
+        let client_pem =
+            std::fs::read_to_string(crate::mesh_client_cert_path(pki.path())).expect("read");
+        let client_der = certs(&mut client_pem.as_bytes())
+            .next()
+            .expect("one cert")
+            .expect("der");
+        let now = rustls::pki_types::UnixTime::now();
+        let verify = || {
+            rustls::server::danger::ClientCertVerifier::verify_client_cert(
+                &verifier,
+                &client_der,
+                &[],
+                now,
+            )
+        };
+        verify().expect("accepted before revocation");
+        let window = crate::leaf::LeafWindow::of_pem(&client_pem).expect("window");
+        crate::revocation::write_revocations(
+            pki.path(),
+            &[crate::revocation::Revocation::of_serial(&window)],
+        )
+        .expect("revoke");
+        assert!(matches!(
+            verify(),
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Revoked
+            ))
+        ));
+    }
+
+    #[test]
+    fn verifier_keeps_trusting_the_previous_ca_during_rotation_overlap() {
+        tls::ensure_crypto_provider();
+        let pki = tempfile::tempdir().expect("tempdir");
+        crate::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
+        let old_pem =
+            std::fs::read_to_string(crate::mesh_client_cert_path(pki.path())).expect("read");
+        crate::rotate_mesh_ca(pki.path()).expect("rotate");
+        crate::reissue_mesh_client_cert(pki.path(), "test-host").expect("reissue");
+        let new_pem =
+            std::fs::read_to_string(crate::mesh_client_cert_path(pki.path())).expect("read");
+        let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
+        let now = rustls::pki_types::UnixTime::now();
+        for pem in [&old_pem, &new_pem] {
+            let der = certs(&mut pem.as_bytes())
+                .next()
+                .expect("cert")
+                .expect("der");
+            rustls::server::danger::ClientCertVerifier::verify_client_cert(
+                &verifier,
+                &der,
+                &[],
+                now,
+            )
+            .expect("old and new CA leaves both verify during the overlap");
+        }
     }
 
     #[test]

@@ -64,6 +64,12 @@ pub struct SystemChanges {
         description = "This system's power policy: idle sleep and wake-on-LAN. It layers over the mesh-wide policy."
     )]
     pub power: Option<crate::power::policy::PowerConfig>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Mesh-wide lifetime of node certificates in hours, 1 to 48 (default 12). Signed by a CA holder and replicated, so it runs on a secure member."
+    )]
+    pub leaf_lifetime_hours: Option<u32>,
 }
 
 #[orca::object(
@@ -267,8 +273,12 @@ impl Resource for MeshInstance {
             };
             applied(Self::TOOLS.delete.name, &key.id, summary, ctx, async {
                 if is_local(&key.id) {
+                    if pki::has_mesh_ca_key(&crate::pki_dir()) {
+                        crate::cert_rotation::revoke_system(key.id.as_str())?;
+                    }
                     crate::exec::leave_self().await?;
                 } else {
+                    crate::cert_rotation::revoke_system(key.id.as_str())?;
                     crate::exec::leave_peer(key.id.as_str()).await?;
                 }
                 Ok(current)
@@ -293,6 +303,18 @@ impl Resource for MeshInstance {
                     db::pool::with_pooled_or_open(|conn| {
                         db::settings::set(conn, POLICY_KEY, policy.as_str())
                     })?;
+                    system(key.id.as_str(), ctx).await
+                })
+                .await;
+            }
+            if let Some(hours) = changes.leaf_lifetime_hours {
+                let summary = format!("mesh certificates would live {hours} hours");
+                if !is_local(&key.id) {
+                    let args = serde_json::json!({ "leaf_lifetime_hours": hours });
+                    return forward(&key.id, Self::TOOLS.patch.name, args, ctx).await;
+                }
+                return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
+                    crate::cert_rotation::set_leaf_lifetime(hours)?;
                     system(key.id.as_str(), ctx).await
                 })
                 .await;
@@ -342,7 +364,60 @@ impl SubResource for Forget {
             let summary = format!("`{}` would be forgotten on every member", key.id);
             let id = key.id.to_string();
             applied(Self::TOOL.name, &key.id, summary, ctx, async move {
+                crate::cert_rotation::revoke_system(&id)?;
                 crate::exec::forget(&id).await
+            })
+            .await
+        })
+    }
+}
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Rotate the mesh CA on a secure member. The old CA stays trusted for the overlap while every member renews onto the new one."
+)]
+pub struct RotateCaBody {
+    #[arg(long)]
+    #[orca(description = "Why the CA is rotated; kept in the audit log.")]
+    pub reason: String,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Days the old CA stays trusted, 1 to 90 (default 30)."
+    )]
+    pub overlap_days: Option<u8>,
+}
+
+const DEFAULT_CA_OVERLAP_DAYS: u8 = 30;
+
+#[derive(Debug)]
+pub struct RotateCa;
+
+impl SubResource for RotateCa {
+    type Of = MeshInstance;
+    type Body = RotateCaBody;
+    type Output = MeshInstance;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+    const SENSITIVE: bool = true;
+    const RISK: contract::Risk = contract::Risk::High;
+
+    fn reason(body: &RotateCaBody) -> Option<&str> {
+        Some(&body.reason)
+    }
+
+    fn post(
+        key: SystemKey,
+        body: RotateCaBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshInstance>>> {
+        Box::pin(async move {
+            let summary = format!("the mesh CA would be rotated on `{}`", key.id);
+            let overlap = i64::from(body.overlap_days.unwrap_or(DEFAULT_CA_OVERLAP_DAYS));
+            let id = key.id.clone();
+            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
+                crate::cli::cmd_mesh_ca_rotate(overlap).await?;
+                system(id.as_str(), ctx).await
             })
             .await
         })

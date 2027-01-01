@@ -161,10 +161,14 @@ pub(crate) fn require_bound(conn: &Connection, pki: &Path) -> bool {
 }
 
 fn record_require_bound(conn: &Connection, signer: &Signer) -> Result<()> {
+    record_policy(conn, signer, pdb::POLICY_REQUIRE_BOUND, "true")
+}
+
+fn record_policy(conn: &Connection, signer: &Signer, key: &str, value: &str) -> Result<()> {
     let mut entry = pdb::MeshPolicyEntry {
         id: utils::id::new(),
-        key: pdb::POLICY_REQUIRE_BOUND.to_owned(),
-        value: "true".to_owned(),
+        key: key.to_owned(),
+        value: value.to_owned(),
         ca_fp: signer.fp.clone(),
         updated_at: utils::time::now().to_rfc3339(),
         signature: String::new(),
@@ -181,6 +185,72 @@ pub(crate) fn enable_require_bound(conn: &Connection, pki: &Path) -> Result<()> 
         laggards.join(", ")
     );
     record_require_bound(conn, &signer(pki)?)
+}
+
+pub(crate) fn set_leaf_lifetime(
+    conn: &Connection,
+    pki: &Path,
+    lifetime: pki::leaf::LeafLifetime,
+) -> Result<()> {
+    record_policy(
+        conn,
+        &signer(pki)?,
+        pdb::POLICY_LEAF_LIFETIME_HOURS,
+        &lifetime.hours().to_string(),
+    )
+}
+
+pub(crate) fn leaf_lifetime(conn: &Connection, pki: &Path) -> pki::leaf::LeafLifetime {
+    let cas = known_cas(pki);
+    pdb::policy_entries(conn)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| {
+            e.key == pdb::POLICY_LEAF_LIFETIME_HOURS
+                && verified_rank(&cas, &e.ca_fp, &e.signed_fields(), &e.signature).is_some()
+        })
+        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+        .and_then(|e| e.value.parse().ok())
+        .and_then(|hours| pki::leaf::LeafLifetime::from_hours(hours).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn record_revocation(
+    conn: &Connection,
+    pki: &Path,
+    own_id: &str,
+    revocation: &pki::revocation::Revocation,
+) -> Result<()> {
+    let signer = signer(pki)?;
+    ensure_self_registered(conn, pki, own_id)?;
+    let mut entry = pdb::RevocationEntry {
+        id: utils::id::new(),
+        serial: revocation.serial.clone(),
+        subject: revocation.subject.clone(),
+        issued_before: revocation.issued_before,
+        expires_at: revocation.expires_at,
+        signer_id: own_id.to_owned(),
+        ca_fp: signer.fp.clone(),
+        revoked_at: utils::time::now().to_rfc3339(),
+        signature: String::new(),
+    };
+    entry.signature = sign(&signer, &entry.signed_fields())?;
+    pdb::insert_revocation(conn, &entry)
+}
+
+pub(crate) fn verified_revocations(
+    conn: &Connection,
+    pki: &Path,
+) -> Result<Vec<pki::revocation::Revocation>> {
+    let cas = known_cas(pki);
+    Ok(pdb::revocation_entries(conn)?
+        .into_iter()
+        .filter(|e| {
+            verified_rank(&cas, &e.ca_fp, &e.signed_fields(), &e.signature).is_some()
+                && is_registered_secure(conn, pki, &e.signer_id)
+        })
+        .map(|e| e.revocation())
+        .collect())
 }
 
 pub(crate) fn unbound_allowed(conn: &Connection, pki: &Path, peer_id: &str) -> bool {

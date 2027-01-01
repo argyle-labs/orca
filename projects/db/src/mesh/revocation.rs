@@ -1,0 +1,157 @@
+use anyhow::Result;
+use rusqlite::{Connection, params};
+
+const TABLE: &str = "mesh_revocations";
+
+const SQL: &str = "CREATE TABLE IF NOT EXISTS mesh_revocations (
+    id            TEXT PRIMARY KEY,
+    serial        TEXT,
+    subject       TEXT,
+    issued_before INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    signer_id     TEXT NOT NULL,
+    ca_fp         TEXT NOT NULL,
+    revoked_at    TEXT NOT NULL,
+    signature     TEXT NOT NULL
+)";
+
+inventory::submit! {
+    orca::SchemaFragment { name: TABLE, sql: SQL }
+}
+
+#[orca::object(
+    no_schema,
+    eq,
+    verbatim,
+    replicate(
+    crate = ::orca,
+    table = "mesh_revocations",
+    pk = "id",
+    lww = "revoked_at",
+    immutable = "true",
+    signed
+),
+)]
+pub struct RevocationEntry {
+    pub id: String,
+    pub serial: Option<String>,
+    pub subject: Option<String>,
+    pub issued_before: i64,
+    pub expires_at: i64,
+    pub signer_id: String,
+    pub ca_fp: String,
+    pub revoked_at: String,
+    pub signature: String,
+}
+
+impl RevocationEntry {
+    #[must_use]
+    pub fn signed_fields(&self) -> [String; 7] {
+        [
+            "orca-mesh-revocation-v1".into(),
+            self.id.clone(),
+            self.serial.clone().unwrap_or_default(),
+            self.subject.clone().unwrap_or_default(),
+            self.issued_before.to_string(),
+            self.expires_at.to_string(),
+            self.signer_id.clone(),
+        ]
+    }
+
+    #[must_use]
+    pub fn revocation(&self) -> pki::revocation::Revocation {
+        pki::revocation::Revocation {
+            serial: self.serial.clone(),
+            subject: self.subject.clone(),
+            issued_before: self.issued_before,
+            expires_at: self.expires_at,
+        }
+    }
+}
+
+pub fn insert_revocation(conn: &Connection, e: &RevocationEntry) -> Result<()> {
+    conn.execute(
+        "INSERT INTO mesh_revocations
+            (id, serial, subject, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            e.id,
+            e.serial,
+            e.subject,
+            e.issued_before,
+            e.expires_at,
+            e.signer_id,
+            e.ca_fp,
+            e.revoked_at,
+            e.signature
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn revocation_entries(conn: &Connection) -> Result<Vec<RevocationEntry>> {
+    conn.prepare(
+        "SELECT id, serial, subject, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature
+         FROM mesh_revocations",
+    )?
+    .query_map([], |r| {
+        Ok(RevocationEntry {
+            id: r.get(0)?,
+            serial: r.get(1)?,
+            subject: r.get(2)?,
+            issued_before: r.get(3)?,
+            expires_at: r.get(4)?,
+            signer_id: r.get(5)?,
+            ca_fp: r.get(6)?,
+            revoked_at: r.get(7)?,
+            signature: r.get(8)?,
+        })
+    })?
+    .collect::<rusqlite::Result<_>>()
+    .map_err(Into::into)
+}
+
+pub fn prune_revocations(conn: &Connection, now: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM mesh_revocations WHERE expires_at <= ?1",
+        params![now],
+    )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, expires_at: i64) -> RevocationEntry {
+        RevocationEntry {
+            id: id.to_owned(),
+            serial: Some("0a".to_owned()),
+            subject: None,
+            issued_before: 1,
+            expires_at,
+            signer_id: "holder".to_owned(),
+            ca_fp: "fp".to_owned(),
+            revoked_at: "2026-12-31T00:00:00Z".to_owned(),
+            signature: "sig".to_owned(),
+        }
+    }
+
+    #[test]
+    fn revocations_are_pruned_after_the_leaf_would_have_expired() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = crate::open_unencrypted(&dir.path().join("orca.db")).unwrap();
+        insert_revocation(&conn, &entry("old", 100)).unwrap();
+        insert_revocation(&conn, &entry("live", 300)).unwrap();
+        assert_eq!(prune_revocations(&conn, 200).unwrap(), 1);
+        let left = revocation_entries(&conn).unwrap();
+        assert_eq!(left, vec![entry("live", 300)]);
+    }
+
+    #[test]
+    fn revocation_rows_are_immutable() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = crate::open_unencrypted(&dir.path().join("orca.db")).unwrap();
+        insert_revocation(&conn, &entry("r", 100)).unwrap();
+        assert!(insert_revocation(&conn, &entry("r", 900)).is_err());
+    }
+}

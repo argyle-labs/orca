@@ -414,7 +414,7 @@ impl<S: SubResource> OrcaToolDef for SubPostTool<S> {
     const REQUIRED_ROLE: &'static str = S::REQUIRED_ROLE;
     const SENSITIVE: bool = S::SENSITIVE;
     const DRY_RUN_AWARE: bool = true;
-    const RISK: contract::Risk = contract::Risk::Medium;
+    const RISK: contract::Risk = S::RISK;
     type Args = PostArgs<<S::Of as Resource>::Key, S::Body>;
     type Output = Mutation<S::Output>;
 }

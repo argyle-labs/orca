@@ -384,6 +384,7 @@ fn handle_refresh_cert_bootstrap(
         peer.peer_id,
         body.joiner_hostname
     );
+    pki::leaf::ensure_not_self_renewal(own_id, &peer.peer_id)?;
     match env.binding.as_ref() {
         Some(binding) => {
             let now = utils::time::now().unix_seconds();

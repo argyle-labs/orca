@@ -1,5 +1,7 @@
+pub mod leaf;
 pub mod mesh_compat;
 pub mod mesh_tls;
+pub mod revocation;
 
 use anyhow::{Context, Result};
 use aws_lc_rs::rand::{SecureRandom as _, SystemRandom};
@@ -211,9 +213,17 @@ pub fn self_signed_cert(
 }
 
 fn set_validity_days(params: &mut CertificateParams, days: i64) {
+    set_validity(params, time::Duration::days(days));
+}
+
+fn set_validity(params: &mut CertificateParams, lifetime: time::Duration) {
     let now = time::OffsetDateTime::now_utc();
     params.not_before = now - time::Duration::minutes(5);
-    params.not_after = now + time::Duration::days(days);
+    params.not_after = now + lifetime;
+}
+
+fn set_leaf_validity(params: &mut CertificateParams) {
+    set_validity(params, time::Duration::seconds(leaf::current().secs()));
 }
 
 #[orca_macros::object(no_schema, copy, eq, rename_all = "lowercase")]
@@ -692,7 +702,7 @@ fn mesh_server_cert(
     let mut params = CertificateParams::new(mesh_server_sans(host_cn))?;
     params.is_ca = IsCa::NoCa;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    set_validity_days(&mut params, PEER_VALIDITY_DAYS);
+    set_leaf_validity(&mut params);
     {
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, "orca-mesh-server");
@@ -712,7 +722,7 @@ fn mesh_client_cert(
     let mut params = CertificateParams::new(mesh_client_sans(host_cn))?;
     params.is_ca = IsCa::NoCa;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-    set_validity_days(&mut params, PEER_VALIDITY_DAYS);
+    set_leaf_validity(&mut params);
     {
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, host_cn.to_owned());
@@ -851,7 +861,7 @@ pub fn sign_peer_csr(
             PeerRole::Client => ExtendedKeyUsagePurpose::ClientAuth,
             PeerRole::Server => ExtendedKeyUsagePurpose::ServerAuth,
         }];
-        set_validity_days(&mut p, PEER_VALIDITY_DAYS);
+        set_leaf_validity(&mut p);
         let mut dn = DistinguishedName::new();
         dn.push(
             DnType::CommonName,
@@ -2914,21 +2924,14 @@ mod tests {
     }
 
     #[test]
-    fn peer_cert_validity_is_30d_window() {
+    fn mesh_server_leaf_lives_for_the_leaf_lifetime() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
         init_mesh_ca(pki, "host-g").unwrap();
         let server_pem = std::fs::read_to_string(mesh_server_cert_path(pki)).unwrap();
-        let days = cert_days_remaining(&server_pem).unwrap();
-        assert!(
-            days <= PEER_VALIDITY_DAYS,
-            "got {days}d, expected <= {PEER_VALIDITY_DAYS}"
-        );
-        assert!(
-            days >= PEER_VALIDITY_DAYS - 2,
-            "got {days}d, expected >= {}",
-            PEER_VALIDITY_DAYS - 2
-        );
+        let window = leaf::LeafWindow::of_pem(&server_pem).unwrap();
+        assert!(!window.is_legacy());
+        assert_eq!(cert_days_remaining(&server_pem).unwrap(), 0);
     }
 
     #[test]

@@ -704,6 +704,7 @@ pub enum SystemState {
         require_bound = systems::RequireBound,
         forget = systems::Forget,
         restart = systems::Restart,
+        rotate_ca = systems::RotateCa,
         wake = power::actions::Wake,
         forget_asleep = power::actions::ForgetAsleep,
         arm = power::actions::Arm,
@@ -813,6 +814,11 @@ pub struct MeshInstance {
         description = "The last fleet roll this system ran; set on the answering system's own row."
     )]
     pub last_roll: Option<system::fleet::RollStatus>,
+    #[orca(
+        optional,
+        description = "This system's mesh certificate; set on the answering system's own row."
+    )]
+    pub cert: Option<pki::leaf::LeafCertState>,
 }
 
 #[orca::object(aliases = camel, verbatim, no_clone)]
@@ -914,6 +920,7 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
             .then(|| ::db::pool::with_read_pooled_or_open(system::remediation::policy).ok())
             .flatten(),
         last_roll: is_local.then(system::fleet::last_roll).flatten(),
+        cert: is_local.then(cert_rotation::leaf_state).flatten(),
     }
 }
 

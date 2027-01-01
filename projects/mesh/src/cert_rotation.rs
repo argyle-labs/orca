@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tracing::{info, warn};
+use utils::sync::LockExt as _;
 use wire::framing::{read_frame, write_frame};
 use wire::jsonrpc::{Message, Request};
 
@@ -14,7 +15,7 @@ use super::pki_dir;
 use db::mesh as pdb;
 use system::periodic;
 
-const TICK_INTERVAL: Duration = Duration::from_hours(1);
+const TICK_INTERVAL: Duration = Duration::from_mins(1);
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -22,22 +23,52 @@ const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(30);
 
 const RENEW_TIMEOUT: Duration = Duration::from_mins(10);
 
+const BACKOFF_FLOOR_SECS: i64 = 60;
+const BACKOFF_CEILING_SECS: i64 = 30 * 60;
+
+const CA_AUTO_ROTATE_DAYS_LEFT: i64 = 65;
+const CA_AUTO_ROTATE_OVERLAP_DAYS: i64 = 30;
+
 const NOTIFY_KEY: &str = "mesh.cert_renewal";
 const NOTIFY_SOURCE: &str = "mesh.cert_rotation";
+const NOTIFY_FIX_ACTION: &str = "systems.patch";
 
 pub fn spawn() -> tokio::task::JoinHandle<()> {
     periodic::spawn(
         periodic::PeriodicSpec {
             name: "mesh.cert_rotation.run",
-            initial_delay: Duration::from_mins(1),
+            initial_delay: Duration::from_secs(5),
             interval: TICK_INTERVAL,
             record: periodic::Record::Every,
         },
-        periodic::boxed(tick),
+        periodic::boxed(|| tick(&BACKOFF)),
     )
 }
 
-async fn tick() -> Result<()> {
+#[derive(Debug, Default)]
+struct Backoff(std::sync::Mutex<(u32, i64)>);
+
+static BACKOFF: Backoff = Backoff(std::sync::Mutex::new((0, 0)));
+
+impl Backoff {
+    fn waiting(&self, now: i64) -> bool {
+        now < self.0.locked().1
+    }
+
+    fn failed(&self, now: i64) {
+        let mut state = self.0.locked();
+        let wait = BACKOFF_FLOOR_SECS
+            .saturating_mul(1_i64 << state.0.min(10))
+            .min(BACKOFF_CEILING_SECS);
+        *state = (state.0.saturating_add(1), now + wait);
+    }
+
+    fn succeeded(&self) {
+        *self.0.locked() = (0, 0);
+    }
+}
+
+async fn tick(backoff: &Backoff) -> Result<()> {
     let pki_d = pki_dir();
 
     if pki::has_mesh_ca_previous(&pki_d)
@@ -60,29 +91,38 @@ async fn tick() -> Result<()> {
         warn!("[cert-rotation] previous-CA cleanup skipped (db unavailable): {e:#}");
     }
 
+    if let Err(e) = sync_revocations(&pki_d) {
+        warn!("[cert-rotation] revocation set not refreshed: {e:#}");
+    }
+
     if !pki::mesh_server_cert_path(&pki_d).exists() {
         return Ok(());
     }
 
+    auto_rotate_ca(&pki_d).await;
+
+    let now = now_secs();
     let server_pem = read_leaf(&pki::mesh_server_cert_path(&pki_d));
     let client_pem = read_leaf(&pki::mesh_client_cert_path(&pki_d));
-    let threshold = pki::PEER_REFRESH_THRESHOLD_DAYS;
     let stale_san = pki::cert_lacks_mesh_san(&server_pem);
     if stale_san {
-        info!("[cert-rotation] mesh server cert predates the mesh SAN — reissuing");
+        info!("[cert-rotation] mesh server cert predates the mesh SAN — renewing");
     }
-    let need_server = stale_san || pki::should_rotate(&server_pem, threshold).unwrap_or(true);
-    let need_client = pki::should_rotate(&client_pem, threshold).unwrap_or(true);
-    if !need_server && !need_client {
+    let due = |pem: &str| {
+        pki::leaf::LeafWindow::of_pem(pem)
+            .ok()
+            .is_none_or(|w| now >= w.renew_at())
+    };
+    if !stale_san && !due(&server_pem) && !due(&client_pem) {
+        backoff.succeeded();
         clear_renewal_notification();
         return Ok(());
     }
+    if backoff.waiting(now) {
+        return Ok(());
+    }
 
-    let due = DueLeaves {
-        server: need_server,
-        client: need_client,
-    };
-    let renewed = tokio::time::timeout(RENEW_TIMEOUT, renew(&pki_d, due))
+    let renewed = tokio::time::timeout(RENEW_TIMEOUT, refresh_via_peer(DialPolicy::live()))
         .await
         .unwrap_or_else(|_| {
             Err(anyhow::anyhow!(
@@ -91,10 +131,85 @@ async fn tick() -> Result<()> {
             ))
         });
     match &renewed {
-        Ok(()) => clear_renewal_notification(),
-        Err(e) => report_renewal_failure(&server_pem, &client_pem, e),
+        Ok(()) => {
+            backoff.succeeded();
+            clear_renewal_notification();
+        }
+        Err(e) => {
+            backoff.failed(now);
+            report_renewal_failure(&server_pem, &client_pem, e, now);
+        }
     }
     renewed
+}
+
+fn sync_revocations(pki_d: &std::path::Path) -> Result<()> {
+    let now = now_secs();
+    let set = db::pool::with_pooled_or_open(|conn| {
+        pdb::prune_revocations(conn, now)?;
+        let lifetime = crate::trust_registry::leaf_lifetime(conn, pki_d);
+        pki::leaf::set_current(lifetime);
+        crate::trust_registry::verified_revocations(conn, pki_d)
+    })?;
+    let set = pki::revocation::unexpired(set, now);
+    if set != pki::revocation::read_revocations(pki_d) {
+        pki::revocation::write_revocations(pki_d, &set)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn revoke_system(peer_id: &str) -> Result<()> {
+    let pki_d = pki_dir();
+    let own = system::host_identity::machine_id().to_owned();
+    let revocation = pki::revocation::Revocation::of_subject(peer_id, now_secs());
+    db::pool::with_pooled_or_open(|conn| {
+        crate::trust_registry::record_revocation(conn, &pki_d, &own, &revocation)
+    })?;
+    sync_revocations(&pki_d)
+}
+
+pub(crate) fn set_leaf_lifetime(hours: u32) -> Result<()> {
+    let lifetime = pki::leaf::LeafLifetime::from_hours(hours)?;
+    let pki_d = pki_dir();
+    db::pool::with_pooled_or_open(|conn| {
+        crate::trust_registry::set_leaf_lifetime(conn, &pki_d, lifetime)
+    })?;
+    pki::leaf::set_current(lifetime);
+    Ok(())
+}
+
+async fn auto_rotate_ca(pki_d: &std::path::Path) {
+    if !pki::has_mesh_ca_key(pki_d) || pki::has_mesh_ca_previous(pki_d) {
+        return;
+    }
+    let due = std::fs::read_to_string(pki::mesh_ca_cert_path(pki_d))
+        .ok()
+        .and_then(|pem| pki::cert_days_remaining(&pem).ok())
+        .is_some_and(|days| days <= CA_AUTO_ROTATE_DAYS_LEFT);
+    if !due || !is_rotation_leader(pki_d) {
+        return;
+    }
+    match crate::cli::cmd_mesh_ca_rotate(CA_AUTO_ROTATE_OVERLAP_DAYS).await {
+        Ok(()) => info!("[cert-rotation] rotated the mesh CA on its automatic period"),
+        Err(e) => warn!("[cert-rotation] automatic mesh CA rotation failed: {e:#}"),
+    }
+}
+
+fn is_rotation_leader(pki_d: &std::path::Path) -> bool {
+    let own = system::host_identity::machine_id();
+    db::pool::with_pooled_or_open(|conn| {
+        Ok(pdb::list_peers(conn)?
+            .iter()
+            .filter(|p| p.departed_at.is_none() && p.peer_id != own)
+            .filter(|p| crate::trust_registry::is_registered_secure(conn, pki_d, &p.peer_id))
+            .all(|p| own < p.peer_id.as_str()))
+    })
+    .unwrap_or(false)
+}
+
+pub(crate) fn leaf_state() -> Option<pki::leaf::LeafCertState> {
+    let pem = std::fs::read_to_string(pki::mesh_client_cert_path(&pki_dir())).ok()?;
+    pki::leaf::leaf_state(&pem).ok()
 }
 
 fn read_leaf(path: &std::path::Path) -> String {
@@ -107,50 +222,33 @@ fn read_leaf(path: &std::path::Path) -> String {
     })
 }
 
-#[derive(Debug, Clone, Copy)]
-struct DueLeaves {
-    server: bool,
-    client: bool,
-}
-
-async fn renew(pki_d: &std::path::Path, due: DueLeaves) -> Result<()> {
-    if pki::has_mesh_ca_key(pki_d) {
-        let host = system::host_identity::machine_id().to_owned();
-        if due.server {
-            pki::reissue_mesh_server_cert(pki_d, &host).context("self-sign mesh server cert")?;
-            info!("[cert-rotation] self-reissued mesh server cert");
-        }
-        if due.client {
-            pki::reissue_mesh_client_cert(pki_d, &host).context("self-sign mesh client cert")?;
-            info!("[cert-rotation] self-reissued mesh client cert");
-        }
-        Ok(())
-    } else {
-        refresh_via_peer(DialPolicy::live()).await
-    }
-}
-
-const fn renewal_severity(days_left: i64) -> Severity {
-    if days_left <= 3 {
+fn renewal_severity(secs_left: i64, lifetime_secs: i64) -> Severity {
+    if secs_left <= lifetime_secs / 8 {
         Severity::Error
     } else {
         Severity::Warn
     }
 }
 
-fn renewal_days_left(server_pem: &str, client_pem: &str) -> i64 {
-    let days = |pem: &str| pki::cert_days_remaining(pem).unwrap_or(0);
-    days(server_pem).min(days(client_pem))
+fn soonest_window(server_pem: &str, client_pem: &str) -> Option<pki::leaf::LeafWindow> {
+    let server = pki::leaf::LeafWindow::of_pem(server_pem).ok()?;
+    let client = pki::leaf::LeafWindow::of_pem(client_pem).ok()?;
+    Some(if server.not_after <= client.not_after {
+        server
+    } else {
+        client
+    })
 }
 
-fn renewal_title(host: &str, days_left: i64) -> String {
-    if days_left < 0 {
+fn renewal_title(host: &str, secs_left: i64) -> String {
+    let hours = secs_left / 3_600;
+    if secs_left < 0 {
         format!(
-            "Mesh cert renewal failing on {host}: expired {} days ago",
-            -days_left
+            "Mesh cert renewal failing on {host}: expired {} hours ago",
+            -hours
         )
     } else {
-        format!("Mesh cert renewal failing on {host}: {days_left} days left")
+        format!("Mesh cert renewal failing on {host}: {hours} hours left")
     }
 }
 
@@ -161,20 +259,36 @@ fn not_after(cert_pem: &str) -> String {
         .map_or_else(|| "unparseable".to_owned(), |t| t.to_rfc3339())
 }
 
-fn report_renewal_failure(server_pem: &str, client_pem: &str, err: &anyhow::Error) {
-    let days_left = renewal_days_left(server_pem, client_pem);
-    warn!("[cert-rotation] mesh cert renewal failed with {days_left} day(s) left: {err:#}");
+fn report_renewal_failure(server_pem: &str, client_pem: &str, err: &anyhow::Error, now: i64) {
+    let window = soonest_window(server_pem, client_pem);
+    warn!("[cert-rotation] mesh cert renewal failed: {err:#}");
+    if window
+        .as_ref()
+        .is_some_and(|w| !w.is_legacy() && now < w.finding_at())
+    {
+        return;
+    }
+    let secs_left = window.as_ref().map_or(0, |w| w.not_after - now);
+    let lifetime = window.as_ref().map_or_else(
+        || pki::leaf::current().secs(),
+        pki::leaf::LeafWindow::lifetime_secs,
+    );
     let host = system::host_identity::display_hostname();
     let input = RaiseInput {
         key: NOTIFY_KEY.to_owned(),
         source: NOTIFY_SOURCE.to_owned(),
         source_ref: None,
-        severity: renewal_severity(days_left),
+        severity: renewal_severity(secs_left, lifetime),
         actionable: true,
-        fix: None,
-        title: renewal_title(host, days_left),
+        fix: Some(notifications::dismissable::Fix {
+            action: Some(NOTIFY_FIX_ACTION.to_owned()),
+            ..Default::default()
+        }),
+        title: renewal_title(host, secs_left),
         body: Some(format!(
-            "{err:#}\nserver notAfter: {}\nclient notAfter: {}",
+            "{err:#}\nserver notAfter: {}\nclient notAfter: {}\n\
+             Renewal needs a reachable secure member other than this one: bring a CA holder \
+             back online, or promote another member with `systems.patch tier=secure`.",
             not_after(server_pem),
             not_after(client_pem)
         )),
@@ -543,7 +657,7 @@ mod tests {
         with_fresh_home(|rt| {
             let pki = pki_dir();
             assert!(!pki::mesh_server_cert_path(&pki).exists());
-            rt.block_on(tick()).unwrap();
+            rt.block_on(rt_now_tick()).unwrap();
             assert!(!pki::mesh_server_cert_path(&pki).exists());
             assert!(!pki::mesh_client_cert_path(&pki).exists());
         });
@@ -557,35 +671,11 @@ mod tests {
             pki::init_mesh_ca(&pki, TEST_CN).unwrap();
             let before_server = std::fs::read_to_string(pki::mesh_server_cert_path(&pki)).unwrap();
             let before_client = std::fs::read_to_string(pki::mesh_client_cert_path(&pki)).unwrap();
-            rt.block_on(tick()).unwrap();
+            rt.block_on(rt_now_tick()).unwrap();
             let after_server = std::fs::read_to_string(pki::mesh_server_cert_path(&pki)).unwrap();
             let after_client = std::fs::read_to_string(pki::mesh_client_cert_path(&pki)).unwrap();
             assert_eq!(before_server, after_server);
             assert_eq!(before_client, after_client);
-        });
-    }
-
-    #[serial_test::serial(env)]
-    #[test]
-    fn tick_reissues_corrupt_leaves_via_local_ca() {
-        let dir = tempfile::tempdir().unwrap();
-        with_fresh_home(|rt| {
-            system::host_identity::init(dir.path()).unwrap();
-            let pki = pki_dir();
-            pki::init_mesh_ca(&pki, TEST_CN).unwrap();
-            let junk = "-----BEGIN CERTIFICATE-----\nnot a cert\n-----END CERTIFICATE-----\n";
-            pki::atomic_write_pem(&pki::mesh_server_cert_path(&pki), junk).unwrap();
-            pki::atomic_write_pem(&pki::mesh_client_cert_path(&pki), junk).unwrap();
-            rt.block_on(tick()).unwrap();
-            let server = std::fs::read_to_string(pki::mesh_server_cert_path(&pki)).unwrap();
-            let client = std::fs::read_to_string(pki::mesh_client_cert_path(&pki)).unwrap();
-            let server_sum = pki::cert_summary(&server).unwrap();
-            let client_sum = pki::cert_summary(&client).unwrap();
-            assert_eq!(server_sum.cn, "orca-mesh-server");
-            assert_eq!(
-                client_sum.cn,
-                system::host_identity::machine_id().to_owned()
-            );
         });
     }
 
@@ -884,11 +974,28 @@ mod tests {
 
     #[test]
     fn renewal_severity_thresholds() {
-        assert_eq!(renewal_severity(7), Severity::Warn);
-        assert_eq!(renewal_severity(4), Severity::Warn);
-        assert_eq!(renewal_severity(3), Severity::Error);
-        assert_eq!(renewal_severity(0), Severity::Error);
-        assert_eq!(renewal_severity(-1), Severity::Error);
+        let lifetime = 12 * 3_600;
+        assert_eq!(renewal_severity(3 * 3_600, lifetime), Severity::Warn);
+        assert_eq!(renewal_severity(3_600, lifetime), Severity::Error);
+        assert_eq!(renewal_severity(0, lifetime), Severity::Error);
+        assert_eq!(renewal_severity(-1, lifetime), Severity::Error);
+    }
+
+    #[test]
+    fn backoff_waits_longer_after_each_failure_and_clears_on_success() {
+        let backoff = Backoff::default();
+        assert!(!backoff.waiting(0));
+        backoff.failed(0);
+        assert!(backoff.waiting(BACKOFF_FLOOR_SECS - 1));
+        assert!(!backoff.waiting(BACKOFF_FLOOR_SECS));
+        backoff.failed(0);
+        assert!(backoff.waiting(2 * BACKOFF_FLOOR_SECS - 1));
+        for _ in 0..20 {
+            backoff.failed(0);
+        }
+        assert!(!backoff.waiting(BACKOFF_CEILING_SECS));
+        backoff.succeeded();
+        assert!(!backoff.waiting(0));
     }
 
     fn apply_schema() {
@@ -922,47 +1029,15 @@ mod tests {
             assert_eq!(n.source, NOTIFY_SOURCE);
             assert_eq!(n.severity, Severity::Error);
             assert!(n.actionable);
-            assert!(n.title.contains("0 days left"), "title: {}", n.title);
+            assert!(n.title.contains("0 hours left"), "title: {}", n.title);
             let body = n.body.unwrap_or_default();
             assert!(body.contains("pinned bootstrap fp"), "body: {body}");
             assert!(body.contains("notAfter"), "body: {body}");
         });
     }
 
-    #[test]
-    #[serial_test::serial(env)]
-    fn tick_dismisses_renewal_notification_on_success() {
-        let dir = tempfile::tempdir().unwrap();
-        with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
-            apply_schema();
-            let pki = pki_dir();
-            pki::init_mesh_ca(&pki, TEST_CN).unwrap();
-            notifications::dismissable::raise(&RaiseInput {
-                key: NOTIFY_KEY.to_owned(),
-                source: NOTIFY_SOURCE.to_owned(),
-                source_ref: None,
-                severity: Severity::Warn,
-                actionable: true,
-                fix: None,
-                title: "stale".to_owned(),
-                body: None,
-                user_id: None,
-            })
-            .unwrap();
-            corrupt_leaves(&pki);
-
-            rt_now_tick().await.unwrap();
-
-            let n = notifications::dismissable::get(NOTIFY_KEY)
-                .unwrap()
-                .expect("notification row kept");
-            assert_eq!(n.state, notifications::dismissable::State::Dismissed);
-        });
-    }
-
     async fn rt_now_tick() -> Result<()> {
-        tick().await
+        tick(&Backoff::default()).await
     }
 
     fn test_policy() -> DialPolicy {
@@ -973,18 +1048,18 @@ mod tests {
     }
 
     #[test]
-    fn renewal_title_reports_expiry_instead_of_negative_days() {
+    fn renewal_title_reports_expiry_instead_of_negative_hours() {
         assert_eq!(
-            renewal_title("h", 5),
-            "Mesh cert renewal failing on h: 5 days left"
+            renewal_title("h", 5 * 3_600),
+            "Mesh cert renewal failing on h: 5 hours left"
         );
         assert_eq!(
             renewal_title("h", 0),
-            "Mesh cert renewal failing on h: 0 days left"
+            "Mesh cert renewal failing on h: 0 hours left"
         );
         assert_eq!(
-            renewal_title("h", -2),
-            "Mesh cert renewal failing on h: expired 2 days ago"
+            renewal_title("h", -2 * 3_600),
+            "Mesh cert renewal failing on h: expired 2 hours ago"
         );
     }
 

@@ -511,6 +511,7 @@ pub trait SubResource: SubResourceDecl {
     type Output: ResourceData;
     const REQUIRED_ROLE: &'static str = "admin";
     const SENSITIVE: bool = false;
+    const RISK: crate::Risk = crate::Risk::Medium;
 
     fn reason(_body: &Self::Body) -> Option<&str> {
         None
