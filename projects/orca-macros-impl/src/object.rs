@@ -60,6 +60,7 @@ struct ObjectAttr {
     parent_guards: ParentGuards,
     table_extras: Vec<MetaList>,
     table_key: Option<Expr>,
+    delete_options: Option<Expr>,
 }
 
 struct Parent {
@@ -95,6 +96,9 @@ impl ObjectAttr {
                         path: crate::lit_str(&nv.value)?,
                         listed: nv.path.is_ident("sublist_of"),
                     });
+                }
+                Meta::NameValue(nv) if nv.path.is_ident("delete_options") => {
+                    out.delete_options = Some(nv.value.clone());
                 }
                 Meta::NameValue(nv) if nv.path.is_ident("resource") => {
                     out.resource = Some(crate::lit_str(&nv.value)?);
@@ -329,8 +333,12 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
     let (watch, verbs): (Vec<&Ident>, Vec<&Ident>) = registered.iter().partition(|v| *v == "watch");
     let step_up = &attr.step_up;
     let second_factor = &attr.second_factor;
+    let delete_options = attr
+        .delete_options
+        .as_ref()
+        .map_or_else(|| quote!(#registry::contract::api::Singleton), ToTokens::to_token_stream);
     let declared = (!verbs.is_empty()).then(|| {
-        quote!(#registry::__orca_resource!(#kind #ty = #name, [#(#verbs),*], step_up [#(#step_up),*], second_factor [#(#second_factor),*]);)
+        quote!(#registry::__orca_resource!(#kind #ty = #name, [#(#verbs),*], step_up [#(#step_up),*], second_factor [#(#second_factor),*], delete_options [#delete_options]);)
     });
     let watched = (!watch.is_empty()).then(|| quote!(#registry::__orca_watch!(#ty = #name);));
     let subs = attr.subs.iter().map(

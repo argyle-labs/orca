@@ -267,10 +267,7 @@ async fn remote_facet(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SystemDetailOutput> {
     let args = SubListArgs {
-        key: SystemKey {
-            id: id.parse()?,
-            wipe: None,
-        },
+        key: SystemKey { id: id.parse()? },
         cursor: None,
         limit: None,
     };

@@ -25,10 +25,18 @@ use crate::{
 pub struct SystemKey {
     #[arg(long)]
     pub id: SystemId,
+}
+
+#[orca::object(
+    args,
+    default,
+    description = "How a system leaves: on a delete of this system's own id, what else it wipes."
+)]
+pub struct SystemRemoval {
     #[arg(long, value_enum)]
     #[orca(
         optional,
-        description = "On a delete of this system's own id: also wipe the secrets (`secrets`) or every plugin and credential table (`all`)."
+        description = "`secrets` also wipes the secrets; `all` also wipes every plugin and credential table."
     )]
     pub wipe: Option<crate::cli::LeaveWipe>,
 }
@@ -317,7 +325,11 @@ impl Resource for MeshInstance {
         })
     }
 
-    fn delete(key: SystemKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
+    fn delete_with(
+        key: SystemKey,
+        removal: SystemRemoval,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             let current = system(key.id.as_str(), ctx).await?;
             let summary = if is_local(&key.id) {
@@ -328,7 +340,7 @@ impl Resource for MeshInstance {
             applied(Self::TOOLS.delete.name, &key.id, summary, ctx, async {
                 crate::cert_rotation::revoke_system(key.id.as_str(), ctx).await?;
                 if is_local(&key.id) {
-                    crate::cli::cmd_mesh_leave(key.wipe.unwrap_or_default()).await?;
+                    crate::cli::cmd_mesh_leave(removal.wipe.unwrap_or_default()).await?;
                 } else {
                     crate::exec::leave_peer(key.id.as_str()).await?;
                 }
@@ -1091,14 +1103,13 @@ impl SubResource for RequireBound {
 mod tests {
     use super::*;
     use contract::OrcaToolDef;
-    use orca::tool_registry::resource::{SubListTool, SubPostTool};
+    use orca::tool_registry::resource::{DeleteTool, SubListTool, SubPostTool};
 
     fn local_key() -> SystemKey {
         let dir = tempfile::tempdir().unwrap();
         drop(system::host_identity::init(dir.path()));
         SystemKey {
             id: system::host_identity::machine_id().parse().unwrap(),
-            wipe: None,
         }
     }
 
@@ -1112,6 +1123,20 @@ mod tests {
     fn founding_and_leaving_a_mesh_need_super_admin() {
         assert_eq!(<SubPostTool<Init> as OrcaToolDef>::REQUIRED_ROLE, "super-admin");
         assert_eq!(MeshInstance::DELETE_ROLE, "super-admin");
+    }
+
+    #[test]
+    fn only_a_delete_takes_a_wipe() {
+        fn flags<A: clap::Args>() -> Vec<String> {
+            A::augment_args(clap::Command::new("t"))
+                .get_arguments()
+                .map(|a| a.get_id().to_string())
+                .collect()
+        }
+        assert!(!flags::<SystemKey>().contains(&"wipe".to_owned()));
+        assert!(
+            flags::<<DeleteTool<MeshInstance> as OrcaToolDef>::Args>().contains(&"wipe".to_owned())
+        );
     }
 
     #[test]

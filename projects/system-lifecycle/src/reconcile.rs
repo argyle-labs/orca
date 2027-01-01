@@ -115,10 +115,7 @@ fn raise(problem: ReconcileProblem, s: &MeshInstance) -> Result<()> {
 }
 
 async fn apply(problem: ReconcileProblem, s: &MeshInstance, ctx: &ToolCtx) -> Result<()> {
-    let key = SystemKey {
-        id: s.id.parse()?,
-        wipe: None,
-    };
+    let key = SystemKey { id: s.id.parse()? };
     match problem {
         ReconcileProblem::Unreachable => {
             mesh::power::actions::Wake::post(key, Singleton {}, ctx).await?;

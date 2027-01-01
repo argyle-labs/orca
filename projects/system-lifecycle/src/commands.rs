@@ -270,7 +270,6 @@ async fn release_from(
 ) -> Result<FetchReleaseAssetOutput> {
     let key = SystemKey {
         id: peer_id.parse()?,
-        wipe: None,
     };
     let args = orca::tool_registry::resource::PostArgs { key, body };
     match dispatch::cli::exec_remote::<SubPostTool<SystemsRelease>>(peer_id, args, ctx).await? {
@@ -777,10 +776,7 @@ pub async fn update_on(
     body: SystemUpdateArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<SystemUpdateResult> {
-    let key = SystemKey {
-        id: id.clone(),
-        wipe: None,
-    };
+    let key = SystemKey { id: id.clone() };
     let args = orca::tool_registry::resource::PostArgs { key, body };
     match dispatch::cli::exec_remote::<SubPostTool<SystemsUpdate>>(id, args, ctx).await? {
         Mutation::Applied { value } => {

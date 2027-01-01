@@ -54,6 +54,20 @@ pub struct PostArgs<K: clap::Args, B: clap::Args> {
 
 #[orca_macros::object(
     args,
+    description = "The arguments of a DELETE: which row, and how to remove it."
+)]
+#[schemars(rename = "DeleteArgs_for_{K}_and_{O}")]
+pub struct DeleteArgs<K: clap::Args, O: clap::Args> {
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub key: K,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub options: O,
+}
+
+#[orca_macros::object(
+    args,
     description = "The arguments of a sub-resource list: which row, and the page of its sub-items."
 )]
 #[schemars(rename = "SubListArgs_for_{K}")]
@@ -429,8 +443,8 @@ resource_tool!(
         bulk_patch::<R>(args, ctx).await
     }
 );
-resource_tool!(DeleteTool, Delete, R::Key, Mutation<R::Item>, |key, ctx| {
-    R::delete(key, ctx)
+resource_tool!(DeleteTool, Delete, DeleteArgs<R::Key, R::DeleteOptions>, Mutation<R::Item>, |args, ctx| {
+    R::delete_with(args.key, args.options, ctx)
 });
 
 #[derive(Debug)]
@@ -1741,7 +1755,11 @@ macro_rules! __orca_resource {
     (@method patch) => { $crate::contract::resource::Method::Patch };
     (@method delete) => { $crate::contract::resource::Method::Delete };
     ($kind:ident $ty:ty = $name:literal, [$($method:ident),+ $(,)?] $(, step_up [$($up:ident),*])? $(, second_factor [$($factor:ident),*])?) => {
+        $crate::__orca_resource!($kind $ty = $name, [$($method),+] $(, step_up [$($up),*])? $(, second_factor [$($factor),*])?, delete_options [$crate::contract::api::Singleton]);
+    };
+    ($kind:ident $ty:ty = $name:literal, [$($method:ident),+ $(,)?] $(, step_up [$($up:ident),*])? $(, second_factor [$($factor:ident),*])?, delete_options [$options:ty]) => {
         impl $crate::contract::resource::ResourceDecl for $ty {
+            type DeleteOptions = $options;
             const NAME: &'static str = $name;
             const STEP_UP: &'static [$crate::contract::resource::Method] =
                 &[$($($crate::__orca_resource!(@method $up)),*)?];

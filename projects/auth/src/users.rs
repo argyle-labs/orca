@@ -4,11 +4,13 @@ use contract::diagnostics::finding;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
 use contract::resource::{
-    Listed, Resource, ResourceDecl, ResourceStore, StdinField, SubResource, SubResourceDecl,
+    Listed, Resource, ResourceDecl, ResourceStore, StdinField, SubResource, SubResourceAudit,
+    SubResourceDecl,
 };
 use contract::roles::{RoleName, role_rank};
 use contract::{CallerIdentity, OrcaError, Severity, ToolCtx};
 use rusqlite::Connection;
+use tool_registry::resource::SubResourceAuditStore;
 use utils::BoxFuture;
 use utils::id::{Id, StoredId};
 
@@ -368,6 +370,9 @@ pub struct UserTokenBody {
     #[arg(long)]
     #[orca(default, description = "Let a `read` token run data writes.")]
     pub can_mutate: bool,
+    #[arg(long)]
+    #[orca(description = "Why the token is minted; recorded in the audit log.")]
+    pub reason: String,
 }
 
 #[orca::object(
@@ -503,7 +508,7 @@ fn unaddressable(username: &str) -> Finding {
         "legacy-id",
         username,
         Severity::Warn,
-        format!("User `{username}` has an id that is not a UUID, so it is not listed."),
+        format!("User `{username}` has an id that is not a UUID and could not be moved to one, so it is not listed."),
         "",
     )
     .fix(ManualSteps::new("Recreate the user").step(
@@ -1277,6 +1282,11 @@ impl SubResource for UserTokenSecret {
     type Body = UserTokenBody;
     type Output = Self;
     const SENSITIVE: bool = true;
+    const REVEALS: bool = false;
+
+    fn reason(body: &UserTokenBody) -> Option<&str> {
+        Some(&body.reason)
+    }
 
     fn post(
         key: UserKey,
@@ -1344,6 +1354,17 @@ impl SubResource for UserTokenSecret {
     }
 }
 
+fn record_token_mint(audit: SubResourceAudit) -> BoxFuture<'static, anyhow::Result<()>> {
+    Box::pin(async move {
+        tracing::info!(target: "audit", actor = %audit.actor, user_id = %audit.id, reason = %audit.reason, outcome = ?audit.outcome, "token mint");
+        Ok(())
+    })
+}
+
+inventory::submit! {
+    SubResourceAuditStore { tool: UserTokenSecret::TOOL.name, record: record_token_mint }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1357,6 +1378,33 @@ mod tests {
         const { assert!(<DeleteTool<OrcaUser> as OrcaToolDef>::REQUIRES_STEP_UP) };
         const { assert!(<SubPostTool<UserPasswordReset> as OrcaToolDef>::REQUIRES_STEP_UP) };
         const { assert!(<SubPostTool<UserPasswordReset> as OrcaToolDef>::REQUIRES_SECOND_FACTOR) };
+    }
+
+    #[tokio::test]
+    async fn minting_a_token_needs_a_reason() {
+        use contract::OrcaTool;
+        use tool_registry::resource::{PostArgs, SubPostTool};
+        with_db(|| async {
+            let (root, ctx) = root().await;
+            let mint = |reason: &str| PostArgs {
+                key: UserKey {
+                    id: root.id.clone(),
+                },
+                body: UserTokenBody {
+                    reason: reason.into(),
+                    ..token("ci", RoleName::Read)
+                },
+            };
+            let refused = <SubPostTool<UserTokenSecret> as OrcaTool>::run(mint("  "), &ctx)
+                .await
+                .unwrap_err();
+            assert!(refused.to_string().contains("needs a `reason`"), "{refused}");
+            let minted = applied(
+                <SubPostTool<UserTokenSecret> as OrcaTool>::run(mint("ci runner"), &ctx).await,
+            );
+            assert_eq!(minted.name, "ci");
+        })
+        .await;
     }
 
     #[test]
@@ -1499,6 +1547,7 @@ mod tests {
                         role: RoleName::Read,
                         expires_in_days: Some(1),
                         can_mutate: false,
+                        reason: "ci".into(),
                     },
                     &ctx,
                 )
@@ -1593,6 +1642,7 @@ mod tests {
             role,
             expires_in_days: Some(1),
             can_mutate: false,
+            reason: "test".into(),
         }
     }
 

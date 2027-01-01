@@ -38,6 +38,8 @@ pub mod sync_guard;
 
 mod cron_dow;
 mod held;
+#[cfg(test)]
+mod users_legacy_ids_tests;
 pub mod ports;
 pub mod schedule_owners;
 pub mod scheduler_runs;
@@ -163,6 +165,24 @@ fn register_sql_functions(conn: &Connection) -> Result<()> {
         |ctx| Ok(utils::hash::sha256_hex(ctx.get::<String>(0)?.as_bytes())),
     )
     .context("failed to register sha256_hex() SQL function")?;
+    conn.create_scalar_function(
+        "orca_is_id",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(ctx.get::<String>(0)?.parse::<utils::id::Id>().is_ok()),
+    )
+    .context("failed to register orca_is_id() SQL function")?;
+    conn.create_scalar_function(
+        "orca_derived_id",
+        2,
+        rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            stable_ids::derived(&ctx.get::<String>(0)?, &ctx.get::<String>(1)?)
+                .map(|id| id.to_string())
+                .map_err(|e| rusqlite::Error::UserFunctionError(e.into()))
+        },
+    )
+    .context("failed to register orca_derived_id() SQL function")?;
     cron_dow::register(conn).context("failed to register cron day-of-week SQL functions")?;
     Ok(())
 }

@@ -19,24 +19,6 @@ use wire::mesh_frame::{Codec, read_message};
 use crate::pki_dir;
 use db::mesh as pdb;
 
-#[derive(Debug)]
-pub enum AcceptLookup {
-    Active(Box<pdb::PendingOffer>),
-    Expired { expired_secs_ago: i64 },
-    NotFound,
-}
-
-#[must_use]
-pub fn classify_accept_lookup(maybe_offer: Option<pdb::PendingOffer>, now: i64) -> AcceptLookup {
-    match maybe_offer {
-        None => AcceptLookup::NotFound,
-        Some(o) if o.expires_at >= now => AcceptLookup::Active(Box::new(o)),
-        Some(o) => AcceptLookup::Expired {
-            expired_secs_ago: now - o.expires_at,
-        },
-    }
-}
-
 pub async fn rejoin(
     addr: &str,
     port_override: Option<u16>,
@@ -740,83 +722,6 @@ mod tests {
     use super::*;
     use wire::jsonrpc::RpcResponse;
 
-    fn mk_offer(expires_at: i64) -> pdb::PendingOffer {
-        pdb::PendingOffer {
-            offer_id: "o1".into(),
-            direction: "in".into(),
-            peer_pubkey_fp: "fp".into(),
-            peer_hostname: "host-g".into(),
-            peer_addr: "10.0.0.1".into(),
-            peer_port: 12002,
-            code_hash: "h".into(),
-            mesh_ca_cert_pem: None,
-            inviter_peer_id: None,
-            mesh_id: None,
-            expires_at,
-            created_at: 0,
-            code_plain: None,
-            candidate_addrs: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn classify_not_found_when_none() {
-        assert!(matches!(
-            classify_accept_lookup(None, 1_000),
-            AcceptLookup::NotFound
-        ));
-    }
-
-    #[test]
-    fn classify_active_when_within_ttl() {
-        let o = mk_offer(1_500);
-        let got = classify_accept_lookup(Some(o), 1_000);
-        assert!(matches!(got, AcceptLookup::Active(p) if p.offer_id == "o1"));
-    }
-
-    #[test]
-    fn classify_active_at_exact_boundary() {
-        let o = mk_offer(1_000);
-        let got = classify_accept_lookup(Some(o), 1_000);
-        assert!(matches!(got, AcceptLookup::Active(_)));
-    }
-
-    #[test]
-    fn classify_expired_reports_seconds_ago() {
-        let o = mk_offer(900);
-        let got = classify_accept_lookup(Some(o), 1_042);
-        assert!(matches!(
-            got,
-            AcceptLookup::Expired {
-                expired_secs_ago: 142
-            }
-        ));
-    }
-
-    #[test]
-    fn classify_expired_one_second_past() {
-        let o = mk_offer(1_000);
-        let got = classify_accept_lookup(Some(o), 1_001);
-        assert!(matches!(
-            got,
-            AcceptLookup::Expired {
-                expired_secs_ago: 1
-            }
-        ));
-    }
-
-    #[test]
-    fn classify_active_preserves_offer_fields() {
-        let o = mk_offer(5_000);
-        let resolved = classify_accept_lookup(Some(o), 1_000);
-        let AcceptLookup::Active(p) = &resolved else {
-            panic!("expected Active, got {resolved:?}");
-        };
-        assert_eq!(p.peer_addr, "10.0.0.1");
-        assert_eq!(p.peer_port, 12002);
-        assert_eq!(p.peer_hostname, "host-g");
-    }
-
     fn frame(msg: &RpcResponse) -> Vec<u8> {
         serde_json::to_vec(msg).unwrap()
     }
@@ -905,40 +810,6 @@ mod tests {
                 "{days}: {err:#}"
             );
         }
-    }
-
-    #[test]
-    fn classify_expired_large_gap() {
-        let o = mk_offer(0);
-        let got = classify_accept_lookup(Some(o), 1_000_000);
-        assert!(matches!(
-            got,
-            AcceptLookup::Expired {
-                expired_secs_ago: 1_000_000
-            }
-        ));
-    }
-
-    #[test]
-    fn classify_active_far_in_future_preserves_ttl_fields() {
-        let o = mk_offer(i64::MAX);
-        let resolved = classify_accept_lookup(Some(o), 1_000);
-        let AcceptLookup::Active(p) = &resolved else {
-            panic!("expected Active, got {resolved:?}");
-        };
-        assert_eq!(p.expires_at, i64::MAX);
-    }
-
-    #[test]
-    fn classify_not_found_independent_of_now() {
-        assert!(matches!(
-            classify_accept_lookup(None, i64::MIN),
-            AcceptLookup::NotFound
-        ));
-        assert!(matches!(
-            classify_accept_lookup(None, i64::MAX),
-            AcceptLookup::NotFound
-        ));
     }
 
     fn tmp_db() -> tempfile::NamedTempFile {

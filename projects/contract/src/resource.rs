@@ -132,6 +132,7 @@ impl ResourceTools {
 }
 
 pub trait ResourceDecl: Sized + Send + Sync + 'static {
+    type DeleteOptions: ResourceData + clap::Args;
     const NAME: &'static str;
     const SINGLETON: bool;
     const METHODS: &'static [Method];
@@ -521,6 +522,14 @@ pub trait Resource: ResourceDecl {
 
     fn delete(_key: Self::Key, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self::Item>>> {
         Box::pin(async { Err(missing::<Self>(Method::Delete)) })
+    }
+
+    fn delete_with(
+        key: Self::Key,
+        _options: Self::DeleteOptions,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<Self::Item>>> {
+        Self::delete(key, ctx)
     }
 
     fn check_bulk_changes(_changes: &Self::Changes) -> Result<()> {

@@ -10,7 +10,6 @@ name = "dev"
 path = "src/lib.rs"
 
 [dependencies]
-fleet-config = { workspace = true }
 contract = { workspace = true }
 orca = { workspace = true }
 dispatch = { workspace = true, features = ["server"] }
@@ -24,7 +23,6 @@ notify = { workspace = true }
 axum = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time", "net", "process"] }
-toml = { workspace = true }
 tracing = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 

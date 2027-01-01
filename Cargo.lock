@@ -3695,14 +3695,12 @@ dependencies = [
  "orca",
  "orca-contract",
  "orca-dispatch",
- "orca-fleet-config",
  "orca-pki",
  "orca-utils",
  "orca-workspace-hack",
  "serde_json",
  "tempfile",
  "tokio",
- "toml 1.2.3+spec-1.1.0",
  "tracing",
 ]
 
