@@ -115,7 +115,7 @@ pub struct MeshPeerDto<At = Timestamp> {
     )]
     pub update_available: Option<bool>,
     #[orca(
-        optional,
+        skip_if_none,
         description = "When the last successful `systems.update.create` dry-run probe against this peer ran. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row)."
     )]
     pub update_checked_at: Option<At>,
