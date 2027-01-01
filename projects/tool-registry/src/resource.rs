@@ -510,9 +510,9 @@ fn authorize_patch<R: Resource>(changes: &R::Changes, ctx: &ToolCtx) -> Result<(
 }
 
 fn authorize_reveal<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
-    let allowed = ctx.relay_caller().is_some_and(|caller| {
-        contract::roles::grants(&caller.role, contract::roles::Capability::Reveal)
-    });
+    let allowed = ctx
+        .relay_caller()
+        .is_some_and(|caller| admits(S::REVEALS, S::REQUIRED_ROLE, &caller.role));
     if !allowed {
         return Err(
             contract::refusal::denied(S::TOOL.name, "this caller's role may not reveal")
@@ -521,6 +521,14 @@ fn authorize_reveal<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn admits(reveals: bool, required_role: &str, role: &str) -> bool {
+    if reveals {
+        contract::roles::grants(role, contract::roles::Capability::Reveal)
+    } else {
+        contract::roles::satisfies(role, required_role)
+    }
 }
 
 fn keyed_id<K: serde::Serialize>(key: &K) -> String {
@@ -2957,6 +2965,16 @@ mod tests {
             Ok(Mutation::Plan { ref plan }) if plan.inputs.0.get("reason").is_none()
         ));
         assert!(audits_of("planned").is_empty());
+    }
+
+    #[test]
+    fn a_sensitive_post_that_reveals_nothing_admits_its_required_role() {
+        assert!(admits(false, "admin", "admin"));
+        assert!(admits(false, "admin", "super-admin"));
+        assert!(!admits(false, "admin", "member"));
+        assert!(!admits(false, "admin", ""));
+        assert!(!admits(true, "admin", "admin"));
+        assert!(admits(true, "admin", "super-admin"));
     }
 
     #[tokio::test]

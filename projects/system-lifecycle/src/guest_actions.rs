@@ -1,72 +1,108 @@
 use std::path::Path;
 
 use anyhow::{Result, bail};
+use container_runtime::RuntimeKind;
 use contract::ToolCtx;
 use contract::api::Mutation;
 use contract::guest_exec::{ExecOutput, ExecRequest, GuestRef, WriteFileRequest};
 use contract::resource::{SubResource, SubResourceDecl};
 use orca::tool_registry::resource::{PostArgs, SubPostTool};
-use orca_inventory::workload::{Workload, WorkloadKey};
+use orca_inventory::workload::{ExecTarget, Workload, WorkloadKey, WorkloadKind};
 use utils::BoxFuture;
 
 use crate::guest_exec_provider::PROVIDER_NAME;
 
 const VM_PROVIDER_NAME: &str = "proxmox";
 
-fn provider_for_kind(kind: Option<&str>) -> &'static str {
-    match kind {
-        Some("vm" | "qemu") => VM_PROVIDER_NAME,
-        _ => PROVIDER_NAME,
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    Container(RuntimeKind),
+    Guest(&'static str),
 }
 
-async fn kind_of(id: &str) -> Option<String> {
-    unit_id_of(id).await.map(|u| u.kind)
-}
-
-async fn unit_id_of(id: &str) -> Option<contract::unit::UnitId> {
-    contract::unit::all_units()
-        .await
-        .into_iter()
-        .find(|u| u.id.id == id)
-        .map(|u| u.id)
-}
-
-async fn resolve_scope(id: &str, given: Option<String>) -> Option<String> {
-    if given.is_some() {
-        return given;
-    }
-    scope_from_unit(unit_id_of(id).await.as_ref(), None)
-}
-
-fn scope_from_unit(unit: Option<&contract::unit::UnitId>, given: Option<&str>) -> Option<String> {
-    if let Some(g) = given {
-        return Some(g.to_owned());
-    }
-    unit.and_then(|u| u.manager_scope().1.map(str::to_owned))
+fn backend_of(kind: WorkloadKind) -> Result<Backend> {
+    Ok(match kind {
+        WorkloadKind::Docker => Backend::Container(RuntimeKind::Docker),
+        WorkloadKind::Podman => Backend::Container(RuntimeKind::Podman),
+        WorkloadKind::Lxc => Backend::Guest(PROVIDER_NAME),
+        WorkloadKind::Vm => Backend::Guest(VM_PROVIDER_NAME),
+        WorkloadKind::Machine
+        | WorkloadKind::Cloud
+        | WorkloadKind::External
+        | WorkloadKind::Runner
+        | WorkloadKind::Agent
+        | WorkloadKind::Unknown => {
+            return Err(contract::OrcaError::invalid(format!(
+                "a {kind:?} workload has no exec backend"
+            ))
+            .into());
+        }
+    })
 }
 
 fn short_host(name: &str) -> &str {
     name.split('.').next().unwrap_or(name)
 }
 
-fn remote_node<'a>(provider: &str, node: Option<&'a str>, local: &str) -> Option<&'a str> {
-    node.filter(|n| {
-        provider == PROVIDER_NAME
-            && !n.is_empty()
-            && !short_host(n).eq_ignore_ascii_case(short_host(local))
-    })
+fn is_local(host: &str, local: &str) -> bool {
+    host.is_empty() || short_host(host).eq_ignore_ascii_case(short_host(local))
 }
 
-async fn provider_for(id: &str) -> &'static str {
-    provider_for_kind(kind_of(id).await.as_deref())
+async fn target_of(id: &str, node: Option<&str>) -> Result<ExecTarget> {
+    let mut target = orca_inventory::workload::exec_target(id).await?;
+    if let Some(node) = node.filter(|n| !n.is_empty()) {
+        node.clone_into(&mut target.host);
+    }
+    Ok(target)
 }
 
-async fn guest_of(id: &str, scope: Option<String>, node: Option<String>) -> GuestRef {
+fn remote_host(target: &ExecTarget) -> Option<String> {
+    (!is_local(&target.host, system::host_identity::hostname())).then(|| target.host.clone())
+}
+
+fn guest_ref(target: &ExecTarget, scope: Option<String>) -> GuestRef {
+    let instance = Some(target.provider_instance.clone()).filter(|i| !i.is_empty());
     GuestRef {
-        scope: resolve_scope(id, scope).await,
-        node,
-        id: id.to_owned(),
+        scope: scope.or(instance),
+        node: Some(target.host.clone()),
+        id: target.native_id.clone(),
+    }
+}
+
+async fn container_exec(runtime: RuntimeKind, id: &str, req: ExecRequest) -> Result<ExecOutput> {
+    let adapter = containers::registered_adapters()
+        .into_iter()
+        .find(|a| a.kind() == runtime)
+        .ok_or_else(|| {
+            contract::OrcaError::unavailable(format!(
+                "no {} runtime is registered on this system",
+                runtime.as_str()
+            ))
+        })?;
+    let timeout = std::time::Duration::from_millis(req.timeout_ms());
+    match tokio::time::timeout(timeout, adapter.exec(id, &req.command, None)).await {
+        Ok(out) => {
+            let out = out?;
+            Ok(ExecOutput {
+                exit_code: out.exit_code,
+                stdout: out.stdout,
+                stderr: out.stderr,
+                ..Default::default()
+            })
+        }
+        Err(_) => Ok(ExecOutput {
+            timed_out: true,
+            ..Default::default()
+        }),
+    }
+}
+
+async fn run(target: &ExecTarget, scope: Option<String>, req: ExecRequest) -> Result<ExecOutput> {
+    match backend_of(target.kind)? {
+        Backend::Container(runtime) => container_exec(runtime, &target.native_id, req).await,
+        Backend::Guest(provider) => {
+            contract::guest_exec::exec(provider, guest_ref(target, scope), req).await
+        }
     }
 }
 
@@ -121,6 +157,7 @@ impl SubResource for WorkloadExec {
     type Body = GuestExecBody;
     type Output = ExecOutput;
     const SENSITIVE: bool = true;
+    const REVEALS: bool = false;
 
     fn reason(body: &GuestExecBody) -> Option<&str> {
         Some(&body.reason)
@@ -133,15 +170,13 @@ impl SubResource for WorkloadExec {
     ) -> BoxFuture<'_, Result<Mutation<ExecOutput>>> {
         Box::pin(async move {
             let id = key.id.to_string();
-            let provider = provider_for(&id).await;
-            if let Some(node) = remote_node(
-                provider,
-                body.node.as_deref(),
-                system::host_identity::hostname(),
-            ) {
-                let node = node.to_owned();
-                return on_node::<Self>(&node, key, GuestExecBody { node: None, ..body }, ctx)
-                    .await;
+            let target = target_of(&id, body.node.as_deref()).await?;
+            if let Some(host) = remote_host(&target) {
+                let body = GuestExecBody {
+                    node: Some(host.clone()),
+                    ..body
+                };
+                return on_node::<Self>(&host, key, body, ctx).await;
             }
             if ctx.dry_run() {
                 return Ok(Mutation::planned(
@@ -152,14 +187,13 @@ impl SubResource for WorkloadExec {
                     "create",
                 ));
             }
-            let guest = guest_of(&id, body.scope, body.node).await;
             let req = ExecRequest {
                 command: body.argv,
                 timeout_ms: body.timeout_ms,
                 ..Default::default()
             };
             Ok(Mutation::Applied {
-                value: contract::guest_exec::exec(provider, guest, req).await?,
+                value: run(&target, body.scope, req).await?,
             })
         })
     }
@@ -207,6 +241,7 @@ impl SubResource for WorkloadPackages {
     type Body = GuestPackagesBody;
     type Output = GuestPackagesOutput;
     const SENSITIVE: bool = true;
+    const REVEALS: bool = false;
 
     fn reason(body: &GuestPackagesBody) -> Option<&str> {
         Some(&body.reason)
@@ -215,12 +250,18 @@ impl SubResource for WorkloadPackages {
     fn post(
         key: WorkloadKey,
         body: GuestPackagesBody,
-        _ctx: &ToolCtx,
+        ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<GuestPackagesOutput>>> {
         Box::pin(async move {
             let id = key.id.to_string();
-            let provider = provider_for(&id).await;
-            let guest = guest_of(&id, body.scope, body.node).await;
+            let target = target_of(&id, body.node.as_deref()).await?;
+            if let Some(host) = remote_host(&target) {
+                let body = GuestPackagesBody {
+                    node: Some(host.clone()),
+                    ..body
+                };
+                return on_node::<Self>(&host, key, body, ctx).await;
+            }
             let mut found = Vec::with_capacity(PACKAGE_SOURCES.len());
             let mut truncated = false;
             for argv in PACKAGE_SOURCES {
@@ -228,13 +269,9 @@ impl SubResource for WorkloadPackages {
                     command: argv.iter().map(ToString::to_string).collect(),
                     ..Default::default()
                 };
-                let out = contract::guest_exec::exec(provider, guest.clone(), req).await?;
+                let out = run(&target, body.scope.clone(), req).await?;
                 if out.timed_out || out.exit_code.is_none() {
-                    bail!(
-                        "reading `{}` in guest {} did not finish",
-                        argv.join(" "),
-                        guest.id
-                    );
+                    bail!("reading `{}` in {id} did not finish", argv.join(" "));
                 }
                 truncated |= out.exit_code == Some(0) && out.truncated.stdout;
                 found.push((out.exit_code == Some(0)).then_some(out.stdout));
@@ -313,6 +350,7 @@ impl SubResource for WorkloadFiles {
     type Body = GuestWriteBody;
     type Output = contract::api::Singleton;
     const SENSITIVE: bool = true;
+    const REVEALS: bool = false;
 
     fn reason(body: &GuestWriteBody) -> Option<&str> {
         Some(&body.reason)
@@ -326,15 +364,16 @@ impl SubResource for WorkloadFiles {
         Box::pin(async move {
             check_contents_parse(&body.path, body.contents.as_bytes(), body.allow_unparseable)?;
             let id = key.id.to_string();
-            let provider = provider_for(&id).await;
-            if let Some(node) = remote_node(
-                provider,
-                body.node.as_deref(),
-                system::host_identity::hostname(),
-            ) {
-                let node = node.to_owned();
-                return on_node::<Self>(&node, key, GuestWriteBody { node: None, ..body }, ctx)
-                    .await;
+            let target = target_of(&id, body.node.as_deref()).await?;
+            let Backend::Guest(provider) = backend_of(target.kind)? else {
+                bail!("{id} is a container; files are written into guests only");
+            };
+            if let Some(host) = remote_host(&target) {
+                let body = GuestWriteBody {
+                    node: Some(host.clone()),
+                    ..body
+                };
+                return on_node::<Self>(&host, key, body, ctx).await;
             }
             if ctx.dry_run() {
                 return Ok(Mutation::planned(
@@ -345,7 +384,7 @@ impl SubResource for WorkloadFiles {
                     "create",
                 ));
             }
-            let guest = guest_of(&id, body.scope, body.node).await;
+            let guest = guest_ref(&target, body.scope);
             let req = WriteFileRequest {
                 path: body.path,
                 contents: body.contents.into_bytes(),
@@ -383,6 +422,7 @@ impl SubResource for WorkloadDevices {
     type Body = DeviceBody;
     type Output = contract::api::Singleton;
     const SENSITIVE: bool = true;
+    const REVEALS: bool = false;
 
     fn reason(body: &DeviceBody) -> Option<&str> {
         Some(&body.reason)
@@ -469,5 +509,69 @@ impl SubResource for WorkloadReconcile {
             .await;
             Ok(Mutation::Applied { value })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(kind: WorkloadKind, host: &str) -> ExecTarget {
+        ExecTarget {
+            kind,
+            native_id: "112".into(),
+            provider_instance: "thor".into(),
+            host: host.into(),
+        }
+    }
+
+    #[test]
+    fn every_runnable_workload_kind_has_an_exec_backend() {
+        assert_eq!(
+            backend_of(WorkloadKind::Docker).ok(),
+            Some(Backend::Container(RuntimeKind::Docker))
+        );
+        assert_eq!(
+            backend_of(WorkloadKind::Podman).ok(),
+            Some(Backend::Container(RuntimeKind::Podman))
+        );
+        assert_eq!(
+            backend_of(WorkloadKind::Lxc).ok(),
+            Some(Backend::Guest(PROVIDER_NAME))
+        );
+        assert_eq!(
+            backend_of(WorkloadKind::Vm).ok(),
+            Some(Backend::Guest(VM_PROVIDER_NAME))
+        );
+        assert!(backend_of(WorkloadKind::Machine).is_err());
+        assert!(backend_of(WorkloadKind::Unknown).is_err());
+    }
+
+    #[test]
+    fn a_workload_on_another_host_is_remote() {
+        assert!(is_local("thor.lan", "THOR"));
+        assert!(is_local("", "thor"));
+        assert!(!is_local("freyr", "thor"));
+    }
+
+    #[test]
+    fn the_guest_ref_carries_the_native_id_and_host() {
+        let guest = guest_ref(&target(WorkloadKind::Lxc, "thor"), None);
+        assert_eq!(guest.id, "112");
+        assert_eq!(guest.node.as_deref(), Some("thor"));
+        assert_eq!(guest.scope.as_deref(), Some("thor"));
+        let scoped = guest_ref(&target(WorkloadKind::Vm, "thor"), Some("cluster-a".into()));
+        assert_eq!(scoped.scope.as_deref(), Some("cluster-a"));
+    }
+
+    #[test]
+    fn every_workload_action_admits_an_admin() {
+        const {
+            assert!(!<WorkloadExec as SubResource>::REVEALS);
+            assert!(!<WorkloadPackages as SubResource>::REVEALS);
+            assert!(!<WorkloadFiles as SubResource>::REVEALS);
+            assert!(!<WorkloadDevices as SubResource>::REVEALS);
+        };
+        assert_eq!(<WorkloadExec as SubResource>::REQUIRED_ROLE, "admin");
     }
 }

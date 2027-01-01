@@ -563,6 +563,7 @@ pub trait SubResource: SubResourceDecl {
     type Output: ResourceData;
     const REQUIRED_ROLE: &'static str = "admin";
     const SENSITIVE: bool = false;
+    const REVEALS: bool = true;
 
     fn reason(_body: &Self::Body) -> Option<&str> {
         None

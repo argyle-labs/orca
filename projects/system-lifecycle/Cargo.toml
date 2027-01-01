@@ -13,6 +13,7 @@ path = "src/lib.rs"
 mesh = { workspace = true }
 orca-inventory = { workspace = true }
 containers = { workspace = true }
+container-runtime = { workspace = true }
 system-plugins = { workspace = true }
 system-storage = { workspace = true }
 backup = { workspace = true }

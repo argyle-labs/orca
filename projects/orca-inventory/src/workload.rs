@@ -320,6 +320,58 @@ fn find(workloads: Vec<Workload>, id: &str) -> Result<Workload> {
         })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecTarget {
+    pub kind: WorkloadKind,
+    pub native_id: String,
+    pub provider_instance: String,
+    pub host: String,
+}
+
+pub async fn exec_target(id: &str) -> Result<ExecTarget> {
+    let instances = mesh::collect_mesh_instances().await?.members;
+    exec_target_in(&instances, id).ok_or_else(|| {
+        contract::OrcaError::not_found(format!("no guest or container has the id `{id}`"))
+            .with_code(contract::ErrorCode::WorkloadsNotFound)
+            .into()
+    })
+}
+
+fn exec_target_in(instances: &[MeshInstance], id: &str) -> Option<ExecTarget> {
+    let instances = canonicalize_instances(instances);
+    let wanted = StoredId::stored(id.to_owned());
+    let guests: Vec<(String, ClaimNode)> = place_claims(&instances, &[])
+        .into_iter()
+        .flat_map(|(parent, claims)| claims.into_iter().map(move |c| (parent.clone(), c)))
+        .filter(|(_, c)| guest_kind(c) != WorkloadKind::Unknown)
+        .collect();
+    let by_uuid = guests.iter().find(|(_, c)| {
+        c.identity
+            .id()
+            .is_some_and(|u| StoredId::stored(u.as_str().to_owned()) == wanted)
+    });
+    let mut by_native = guests.iter().filter(|(_, c)| c.native_id == id);
+    let (parent, claim) = by_uuid.or_else(|| {
+        let only = by_native.next()?;
+        by_native.next().is_none().then_some(only)
+    })?;
+    let host = instances.iter().find(|i| &i.peer_id == parent).map_or_else(
+        || parent.clone(),
+        |i| {
+            i.system
+                .as_ref()
+                .and_then(|s| s.hostname.clone())
+                .unwrap_or_else(|| i.label.clone())
+        },
+    );
+    Some(ExecTarget {
+        kind: guest_kind(claim),
+        native_id: claim.native_id.clone(),
+        provider_instance: claim.provider_instance.clone(),
+        host,
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Overrides {
     channel: Option<Channel>,
@@ -522,15 +574,19 @@ fn unwell(state: HealthState, id: &str, inst: &MeshInstance, fallback: &str) -> 
     }
 }
 
-fn guest(claim: ClaimNode, parent: String) -> Option<WorkloadReading> {
-    let id = claim.identity.id()?.as_str().to_owned();
-    let kind = match claim.kind.as_str() {
+fn guest_kind(claim: &ClaimNode) -> WorkloadKind {
+    match claim.kind.as_str() {
         "vm" => WorkloadKind::Vm,
         "lxc" => WorkloadKind::Lxc,
         "container" if claim.provider == "podman" => WorkloadKind::Podman,
         "container" => WorkloadKind::Docker,
         _ => WorkloadKind::Unknown,
-    };
+    }
+}
+
+fn guest(claim: ClaimNode, parent: String) -> Option<WorkloadReading> {
+    let id = claim.identity.id()?.as_str().to_owned();
+    let kind = guest_kind(&claim);
     let state = match claim.state.as_deref() {
         Some("running") => WorkloadState::Running,
         Some("stopped" | "exited") => WorkloadState::Stopped,
@@ -671,6 +727,61 @@ mod tests {
         );
         assert!(find(all.clone(), VM_UUID).is_err());
         assert_eq!(find(all, "loki").expect("loki").kind, WorkloadKind::Machine);
+    }
+
+    #[test]
+    fn an_exec_target_resolves_by_uuid_or_native_id_to_its_host() {
+        let docker = claiming(
+            inst("freyr-peer", "system", "freyr"),
+            TopologyClaim {
+                kind: "container".into(),
+                id: "syncthing".into(),
+                uuid: "01890a5d-ac96-774b-bcce-b302099a8059".into(),
+                name: "syncthing".into(),
+                provider: "docker".into(),
+                provider_instance: "freyr".into(),
+                ..Default::default()
+            },
+        );
+        let mut all = fleet();
+        all.push(docker);
+        let lxc = exec_target_in(&all, APP_UUID).expect("lxc by uuid");
+        assert_eq!(
+            lxc,
+            ExecTarget {
+                kind: WorkloadKind::Lxc,
+                native_id: "101".into(),
+                provider_instance: "thor".into(),
+                host: "thor".into(),
+            }
+        );
+        assert_eq!(exec_target_in(&all, "101"), Some(lxc));
+        let container = exec_target_in(&all, "syncthing").expect("container by name");
+        assert_eq!(container.kind, WorkloadKind::Docker);
+        assert_eq!(container.host, "freyr");
+        assert!(exec_target_in(&all, "loki").is_none());
+    }
+
+    #[test]
+    fn an_ambiguous_native_id_resolves_to_nothing() {
+        let twin = claiming(
+            inst("baldur", "system", "baldur"),
+            TopologyClaim {
+                kind: "lxc".into(),
+                id: "101".into(),
+                name: "other".into(),
+                provider: "proxmox".into(),
+                provider_instance: "baldur".into(),
+                ..Default::default()
+            },
+        );
+        let mut all = fleet();
+        all.push(twin);
+        assert!(exec_target_in(&all, "101").is_none());
+        assert_eq!(
+            exec_target_in(&all, APP_UUID).map(|t| t.host),
+            Some("thor".into())
+        );
     }
 
     #[test]

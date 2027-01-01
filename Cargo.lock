@@ -4636,6 +4636,7 @@ dependencies = [
  "orca",
  "orca-agents",
  "orca-backup",
+ "orca-container-runtime",
  "orca-containers",
  "orca-contract",
  "orca-db",
