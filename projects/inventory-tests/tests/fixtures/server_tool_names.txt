@@ -87,6 +87,12 @@ rules.delete
 rules.get
 rules.list
 rules.patch
+scenes.bulk_patch
+scenes.create
+scenes.delete
+scenes.get
+scenes.list
+scenes.patch
 secrets.bulk_patch
 secrets.create
 secrets.delete
