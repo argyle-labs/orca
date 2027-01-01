@@ -1176,11 +1176,15 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn a_demoted_holder_that_kept_its_key_is_excluded_from_rotation() {
-        let dir = tempfile::tempdir().unwrap();
-        let pki = dir.path().join("pki");
+        let _home = system::test_env::fresh_home();
+        let pki = pki_dir();
         pki::init_mesh_ca(&pki, "holder").unwrap();
-        let conn = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
+        db::consistent::testing::solo();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        let conn = db::open_unencrypted(&path).unwrap();
         let row = |id: &str| pdb::PeerRow {
             peer_id: id.into(),
             peer_hostname: id.into(),
@@ -1192,9 +1196,11 @@ mod tests {
             departed_at: None,
         };
         let (kept, demoted, never) = (utils::id::new(), utils::id::new(), utils::id::new());
-        crate::trust_registry::grant(&conn, &pki, &kept).unwrap();
-        crate::trust_registry::grant(&conn, &pki, &demoted).unwrap();
-        crate::trust_registry::revoke(&pki, &demoted).unwrap();
+        db::with_thread_db_path(&path, || {
+            crate::trust_registry::grant(&conn, &pki, &kept).unwrap();
+            crate::trust_registry::grant(&conn, &pki, &demoted).unwrap();
+            crate::trust_registry::revoke(&pki, &demoted).unwrap();
+        });
         let candidates =
             ca_rotation_candidates(&conn, &pki, vec![row(&kept), row(&demoted), row(&never)]);
         let asked: Vec<String> = candidates.iter().map(|p| p.peer_id.clone()).collect();
@@ -1282,6 +1288,7 @@ mod tests {
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, "system-y").unwrap();
             assert!(pki::has_mesh_ca_key(&pki));
+            db::consistent::testing::solo();
             let conn = db::open_default().unwrap();
             pdb::set_secure(&conn, true).unwrap();
             crate::trust_registry::grant(&conn, &pki, "system-x").unwrap();

@@ -222,8 +222,10 @@ fn consistent_admit(ty: &Ident, cfg: &ConsistentAttr) -> TokenStream2 {
                 fn __consistent_admit(
                     conn: &::db::rusqlite::Connection,
                     row: &[::db::rusqlite::types::Value],
-                ) -> bool {
-                    ::db::consistent::row_of::<#ty>(conn, row).is_ok_and(|row| #check(conn, &row))
+                ) -> ::core::result::Result<(), ::std::string::String> {
+                    let row = ::db::consistent::row_of::<#ty>(conn, row)
+                        .map_err(|e| format!("the row does not decode: {e}"))?;
+                    #check(conn, &row)
                 }
         }
     })

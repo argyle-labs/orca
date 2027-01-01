@@ -599,6 +599,7 @@ mod tests {
     fn a_deleted_inviter_voids_the_invite() {
         with_db(|| {
             let token = seed(&["role:user"], 1, now() + HOUR_MS);
+            crate::testing::seed_user("u_other_admin", "admin");
             db::pool::Db::process()
                 .write(|c| identities::users::delete_by_id(c, "u_admin"))
                 .unwrap();

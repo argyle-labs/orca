@@ -101,6 +101,8 @@ fn open_with_schema(
     if !*migrated {
         apply_schema(&conn)?;
         run_pending_migrations(&conn)?;
+        #[cfg(any(test, feature = "test-util"))]
+        testing::seed_system_id(&conn)?;
         *migrated = true;
     }
     drop(migrated);
@@ -133,7 +135,15 @@ pub struct PluginSearchTool {
 pub(crate) const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn apply_tuning_pragmas(conn: &Connection) -> Result<()> {
-    let durability = durability_pragmas(fast_test_mode());
+    let fast = fast_test_mode();
+    let journal_mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .context("failed to read journal_mode")?;
+    let durability = if journal_mode.eq_ignore_ascii_case(journal_mode_name(fast)) {
+        synchronous_pragma(fast)
+    } else {
+        durability_pragmas(fast)
+    };
     conn.execute_batch(&format!(
         "
         {durability}
@@ -198,9 +208,21 @@ const fn durability_pragmas(fast: bool) -> &'static str {
     }
 }
 
+const fn journal_mode_name(fast: bool) -> &'static str {
+    if fast { "memory" } else { "delete" }
+}
+
+const fn synchronous_pragma(fast: bool) -> &'static str {
+    if fast {
+        "PRAGMA synchronous = OFF;"
+    } else {
+        "PRAGMA synchronous = FULL;"
+    }
+}
+
 #[cfg(test)]
 fn expected_open_journal_mode() -> &'static str {
-    if fast_test_mode() { "memory" } else { "delete" }
+    journal_mode_name(fast_test_mode())
 }
 
 const fn kdf_iter_value(fast: bool) -> u32 {
@@ -1376,11 +1398,60 @@ pub mod testing {
         Ok(())
     }
 
+    struct TestDbDir(std::path::PathBuf);
+
+    impl Drop for TestDbDir {
+        fn drop(&mut self) {
+            drop(std::fs::remove_dir_all(&self.0));
+        }
+    }
+
+    thread_local! {
+        static TEST_DB_DIRS: std::cell::RefCell<Vec<TestDbDir>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn seed_system_id(conn: &Connection) -> Result<()> {
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![
+                crate::config_store::LOCAL_SYSTEM_ID_SETTING,
+                utils::id::new()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_system_id(conn: &Connection, id: &str) -> Result<()> {
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![crate::config_store::LOCAL_SYSTEM_ID_SETTING, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_system_id(conn: &Connection) -> Result<()> {
+        conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            rusqlite::params![crate::config_store::LOCAL_SYSTEM_ID_SETTING],
+        )?;
+        Ok(())
+    }
+
     pub fn test_conn() -> Result<Connection> {
-        let conn = Connection::open_in_memory()?;
-        apply_tuning_pragmas(&conn)?;
-        apply_schema(&conn)?;
-        run_pending_migrations(&conn)?;
+        if super::THREAD_DB_PATH.with(|p| p.borrow().is_some()) {
+            let conn = Connection::open_in_memory()?;
+            apply_tuning_pragmas(&conn)?;
+            apply_schema(&conn)?;
+            run_pending_migrations(&conn)?;
+            seed_system_id(&conn)?;
+            return Ok(conn);
+        }
+        let dir = std::env::temp_dir().join(format!("orca-test-db-{}", utils::id::new()));
+        let path = dir.join(super::APP_DB_FILE);
+        TEST_DB_DIRS.with(|dirs| dirs.borrow_mut().push(TestDbDir(dir)));
+        let conn = super::open_unencrypted(&path)?;
+        super::set_thread_db_path(Some(&path.to_string_lossy()));
         Ok(conn)
     }
 

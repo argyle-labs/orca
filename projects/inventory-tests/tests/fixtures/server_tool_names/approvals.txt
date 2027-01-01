@@ -1,0 +1,4 @@
+approvals.bulk_patch
+approvals.get
+approvals.list
+approvals.patch

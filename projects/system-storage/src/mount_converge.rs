@@ -4202,7 +4202,8 @@ mod tests {
         let h = guest_remove_harness("guest-remove-moved").await;
         let mut row = guest_row();
         row.host = "h2".into();
-        mounts::endpoint_db::update(&row).unwrap();
+        mounts::endpoint_db::remove(&row.id).unwrap();
+        mounts::endpoint_db::insert(&row).unwrap();
         reconcile_guest_mounts_at("h1", Some(&h.ledger)).await;
         assert_eq!(*h.removed.lock().unwrap(), vec![removed_backups()]);
         assert!(load_guest_ledger_at(&h.ledger).is_empty());

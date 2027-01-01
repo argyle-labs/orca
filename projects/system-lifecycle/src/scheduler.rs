@@ -202,9 +202,9 @@ mod tests {
             .write(|conn| {
                 db::config_store::set(
                     conn,
-                    "h",
+                    &db::config_store::local_system_id(conn),
                     db::config_store::RowKey {
-                        host_owner: "h",
+                        host_owner: &db::config_store::local_system_id(conn),
                         noun: "schedule",
                         name: "nightly",
                     },
@@ -218,7 +218,11 @@ mod tests {
                         name: "nightly".to_owned(),
                         user_id: "u-ann".into(),
                         role: role.into(),
-                        row_sha256: db::schedule_owners::digest("h", "nightly", json),
+                        row_sha256: db::schedule_owners::digest(
+                            &db::config_store::local_system_id(conn),
+                            "nightly",
+                            json,
+                        ),
                         custody_cleared: true,
                     },
                 )
@@ -263,9 +267,9 @@ mod tests {
                     assert!(ownerless_reason(&saved(json, "admin")).is_none());
                     db::config_store::set(
                         conn,
-                        "h",
+                        &db::config_store::local_system_id(conn),
                         db::config_store::RowKey {
-                            host_owner: "h",
+                            host_owner: &db::config_store::local_system_id(conn),
                             noun: "schedule",
                             name: "legacy",
                         },
@@ -318,7 +322,7 @@ mod tests {
             db::testing::replicated_config_row(
                 conn,
                 db::config_store::RowKey {
-                    host_owner: "h",
+                    host_owner: &db::config_store::local_system_id(conn),
                     noun: "schedule",
                     name: "nightly",
                 },

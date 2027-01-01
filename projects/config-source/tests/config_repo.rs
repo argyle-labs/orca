@@ -123,7 +123,10 @@ impl Harness {
             require_signed: false,
         };
         let conn = db::testing::test_conn()?;
-        settings::set(db::config_store::LOCAL_SYSTEM_ID_SETTING, LOCAL)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![db::config_store::LOCAL_SYSTEM_ID_SETTING, LOCAL],
+        )?;
         db::config_store::register_schema(
             &conn,
             "service",

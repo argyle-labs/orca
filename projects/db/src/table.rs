@@ -1194,8 +1194,9 @@ impl Tx<'_> {
 pub fn assert_uses_index(sql: &str) -> Result<()> {
     reading(|tx| {
         let mut stmt = tx.0.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let unbound = vec![Value::Null; stmt.parameter_count()];
         let steps = stmt
-            .query_map([], |r| r.get::<_, String>(3))?
+            .query_map(params_from_iter(unbound), |r| r.get::<_, String>(3))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         anyhow::ensure!(
             !steps.iter().any(|step| full_scan(step)),
@@ -1678,7 +1679,7 @@ mod tests {
             first.select,
             page_plan::<ShelfRow>(&by_rank(None), &[]).unwrap().select
         ));
-        assert!(assert_uses_index("SELECT id FROM shelf_rows WHERE rank + 0 = 3").is_err());
+        assert!(assert_uses_index("SELECT * FROM shelf_rows WHERE rank + 0 = 3").is_err());
     }
 
     #[test]

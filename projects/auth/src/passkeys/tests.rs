@@ -1419,7 +1419,16 @@ async fn a_tombstone_past_the_offline_window_is_pruned_and_its_key_can_return() 
         };
         db::consistent::prune_tombstones(now - 3_600).unwrap();
         assert_eq!(insert(), db::consistent::WriteOutcome::Rejected);
-        db::consistent::prune_tombstones(now + 1).unwrap();
+        db::pool::Db::process()
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE raft_tombstones SET buried_at = buried_at - 7200",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        db::consistent::prune_tombstones(now - 3_600).unwrap();
         assert_eq!(insert(), db::consistent::WriteOutcome::Applied);
     })
     .await;

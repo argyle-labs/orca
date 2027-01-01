@@ -274,15 +274,10 @@ async fn apply(
     actor: String,
 ) -> Result<Settings> {
     db::pool::Db::process()
-        .write_async(move |conn| {
-            let tx = rusqlite::Transaction::new_unchecked(
-                conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
+        .tx_async(move |conn| {
             let next = load()?.with(&changes, repo.clone());
             validate_relying_party(&next)?;
-            save(&tx, &next, repo.as_ref(), &actor)?;
-            tx.commit()?;
+            save(conn, &next, repo.as_ref(), &actor)?;
             Ok(next)
         })
         .await

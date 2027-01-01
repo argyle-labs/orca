@@ -147,7 +147,7 @@ mod tests {
             line: "There is an error in XML document (3, 42)".to_owned(),
         };
         let got = finding_for("daemon.log", &f);
-        assert_eq!(got.kind.0, "dotnet-xml");
+        assert_eq!(got.kind.0, PROVIDER_NAME);
         assert!(got.cause.contains("unnamed"));
         assert!(got.detail.contains("(3, 42)"));
     }

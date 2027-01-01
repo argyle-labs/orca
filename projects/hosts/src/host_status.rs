@@ -341,15 +341,18 @@ mod tests {
             assert_eq!(p.max_bytes, DEFAULT_MAX_BYTES);
             assert_eq!(p.max_rows, DEFAULT_MAX_ROWS);
 
-            set_retention_days("host", Some(2.0)).unwrap();
-            set_retention_max_mb("host", Some(1.0)).unwrap();
-            set_retention_max_rows("host", Some(99)).unwrap();
+            let host = Db::process()
+                .read(|c| Ok(db::config_store::local_system_id(c)))
+                .unwrap();
+            set_retention_days(&host, Some(2.0)).unwrap();
+            set_retention_max_mb(&host, Some(1.0)).unwrap();
+            set_retention_max_rows(&host, Some(99)).unwrap();
             let p = retention_for();
             assert_eq!(p.age_secs, 2 * 86_400);
             assert_eq!(p.max_bytes, Some(1_048_576));
             assert_eq!(p.max_rows, 99);
 
-            set_retention_days("host", None).unwrap();
+            set_retention_days(&host, None).unwrap();
             assert_eq!(retention_seconds(), DEFAULT_RETENTION_SECS);
         });
     }

@@ -70,8 +70,15 @@ fn steps_forward(_: &Connection, before: Option<&TotpStep>, row: &TotpStep) -> b
     before.is_none_or(|before| row.last_step_at > before.last_step_at)
 }
 
-fn near_the_clock(_: &Connection, row: &TotpStep) -> bool {
-    row.last_step_at <= utils::time::now_millis_since_epoch() + STEPS_AHEAD * TOTP_STEP_MILLIS
+fn near_the_clock(_: &Connection, row: &TotpStep) -> Result<(), String> {
+    let limit = utils::time::now_millis_since_epoch() + STEPS_AHEAD * TOTP_STEP_MILLIS;
+    if row.last_step_at > limit {
+        return Err(format!(
+            "step {} is ahead of the clock (limit {limit})",
+            row.last_step_at
+        ));
+    }
+    Ok(())
 }
 
 pub fn claim_totp_step(user_id: &str, step_at_millis: i64) -> Result<bool> {

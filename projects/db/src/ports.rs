@@ -141,7 +141,13 @@ mod tests {
     use contract::config::{APP_PLUGIN_PORT, APP_REST_HTTP_PORT, APP_REST_HTTPS_PORT};
 
     fn open_test_db() -> Connection {
-        crate::testing::test_conn().unwrap()
+        let conn = crate::testing::test_conn().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, 'testhost')",
+            [crate::config_store::LOCAL_SYSTEM_ID_SETTING],
+        )
+        .unwrap();
+        conn
     }
 
     #[test]

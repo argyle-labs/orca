@@ -720,7 +720,6 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
                 (
                     reports.len(),
                     secrets::plugin_columns::migrate_secret_columns(
-                        conn,
                         &report.software,
                         schema,
                         false,

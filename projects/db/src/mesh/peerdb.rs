@@ -953,8 +953,14 @@ pub struct Departure {
     pub expires_at: i64,
 }
 
-fn departure_admitted(_: &Connection, row: &Departure) -> bool {
-    !row.peer_id.is_empty() && row.expires_at > now_secs()
+fn departure_admitted(_: &Connection, row: &Departure) -> Result<(), String> {
+    if row.peer_id.is_empty() {
+        return Err("a departure names no peer".to_owned());
+    }
+    if row.expires_at <= now_secs() {
+        return Err(format!("the departure expired at {}", row.expires_at));
+    }
+    Ok(())
 }
 
 fn departures_applied(_: &Connection) {

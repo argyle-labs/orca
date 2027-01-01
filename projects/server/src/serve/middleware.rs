@@ -1365,6 +1365,22 @@ mod tests {
         id
     }
 
+    fn seed_second_admin() {
+        let now = utils::time::now_rfc3339();
+        write(|conn| {
+            identities::users::insert(
+                conn,
+                &identities::users::NewUser {
+                    id: &utils::id::new(),
+                    username: "second-admin",
+                    password_hash: "fake_hash",
+                    role: "admin",
+                    now: &now,
+                },
+            )
+        });
+    }
+
     fn insert_session(user_id: &str, expires_at: &str) -> String {
         let now = utils::time::now_rfc3339();
         let sid = utils::id::new();
@@ -1838,6 +1854,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _db_guard = override_default_db(&dir);
         let uid = insert_user("admin");
+        seed_second_admin();
         let token = "token_of_a_deleted_user";
         insert_token_for_user("admin", &sha256_hex(token.as_bytes()), Some(&uid));
         let expires = utils::time::now()
@@ -1854,6 +1871,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _db_guard = override_default_db(&dir);
         let uid = insert_user("admin");
+        seed_second_admin();
         let token = "token_of_a_recreated_user";
         insert_token_for_user("admin", &sha256_hex(token.as_bytes()), Some(&uid));
         let expires = utils::time::now()

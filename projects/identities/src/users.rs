@@ -391,6 +391,7 @@ mod tests {
             let user = add(conn, "u1", "Scott", "user").unwrap();
             let mut row = stored(conn, &user.id).unwrap().unwrap();
             row.id = "u2".into();
+            row.user_handle = Some(vec![7; 32]);
             row.username = "Sc\u{430}tt".into();
             row.username_lower = "sc\u{430}tt".into();
             assert_eq!(Users::insert(&row).unwrap(), WriteOutcome::Rejected);

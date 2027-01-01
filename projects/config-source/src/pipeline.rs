@@ -1457,6 +1457,7 @@ mod tests {
     #[test]
     fn apply_refuses_a_row_that_changed_after_planning_and_records_nothing() {
         let conn = db::testing::test_conn().unwrap();
+        db::testing::set_system_id(&conn, LOCAL).unwrap();
         db::config_store::set(
             &conn,
             LOCAL,
