@@ -117,7 +117,7 @@ pub struct PluginChanges {
         description = "Update the plugin on this system to this version now."
     )]
     pub version: Option<String>,
-    #[arg(skip)]
+    #[arg(long, value_parser = contract::api::parse_json::<contract::JsonAny>)]
     #[orca(
         optional,
         description = "Replace the plugin's settings; validated against the type it declares."

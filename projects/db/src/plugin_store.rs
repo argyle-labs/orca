@@ -12,17 +12,6 @@ use crate::pool::Db;
 pub const MAX_KEY_BYTES: usize = 256;
 pub const MAX_STORE_BYTES: usize = 1 << 20;
 
-const SETTINGS_SQL: &str = "CREATE TABLE IF NOT EXISTS plugin_settings (
-    plugin_id  TEXT PRIMARY KEY,
-    schema     TEXT NOT NULL,
-    value      TEXT NOT NULL,
-    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-)";
-
-inventory::submit! {
-    orca::SchemaFragment { name: "plugin_settings", sql: SETTINGS_SQL }
-}
-
 #[derive(Debug, Clone)]
 pub struct PluginSettings {
     pub schema: JsonSchemaDoc,
