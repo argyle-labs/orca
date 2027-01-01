@@ -1340,10 +1340,7 @@ static UI_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 fn ui_enabled() -> bool {
     *UI_ENABLED.get_or_init(|| {
-        let enabled = db::open_default()
-            .ok()
-            .and_then(|c| db::feature_flags::get(&c, "ui.enabled").ok().flatten())
-            .unwrap_or(true);
+        let enabled = settings::feature_flags::enabled(settings::feature_flags::Flag::UiEnabled);
         tracing::info!("ui.enabled = {enabled}");
         enabled
     })

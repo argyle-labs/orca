@@ -2,7 +2,6 @@ pub mod bulk_plans;
 pub mod cache;
 pub mod config_store;
 pub mod endpoints_replication;
-pub mod feature_flags;
 mod held;
 pub mod host_addressing;
 pub mod maintenance;
@@ -1204,13 +1203,6 @@ pub fn important_events(conn: &Connection, project: &str, limit: usize) -> Resul
         .map_err(Into::into)
 }
 
-pub fn fs_allow_unrestricted(conn: &Connection) -> bool {
-    feature_flags::get(conn, "fs.allow_unrestricted")
-        .ok()
-        .flatten()
-        .unwrap_or(false)
-}
-
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing {
     use super::{Connection, Result, apply_schema, apply_tuning_pragmas, run_pending_migrations};
@@ -1784,14 +1776,6 @@ mod registry_tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].id, "imp-1");
         assert!(results[0].important);
-    }
-
-    #[test]
-    fn fs_allow_unrestricted_seeded_false() {
-        let conn = test_conn().unwrap();
-        assert!(!fs_allow_unrestricted(&conn));
-        feature_flags::set(&conn, "fs.allow_unrestricted", true).unwrap();
-        assert!(fs_allow_unrestricted(&conn));
     }
 
     #[test]

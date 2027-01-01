@@ -37,6 +37,7 @@ workspace-members = [
     "orca-plugin-toolkit-build",
     "orca-replicate",
     "orca-scenes",
+    "orca-settings",
     "orca-scrub",
     "orca-secrets",
     "orca-service",

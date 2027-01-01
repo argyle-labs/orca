@@ -23,6 +23,7 @@ utils = { workspace = true, features = ["reactor"] }
 net = { workspace = true }
 scrub = { workspace = true }
 files = { workspace = true }
+settings = { workspace = true }
 db = { workspace = true, default-features = true }
 identities = { workspace = true }
 namespace = { workspace = true }

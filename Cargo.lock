@@ -3523,6 +3523,7 @@ dependencies = [
  "orca-pki",
  "orca-scrub",
  "orca-secrets",
+ "orca-settings",
  "orca-tool-registry",
  "orca-utils",
  "orca-workspace-hack",
@@ -4550,6 +4551,7 @@ dependencies = [
  "orca-scrub",
  "orca-secrets",
  "orca-service",
+ "orca-settings",
  "orca-spec",
  "orca-storage",
  "orca-system",
@@ -4599,6 +4601,17 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "orca-settings"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "orca",
+ "orca-db",
+ "orca-utils",
+ "tempfile",
 ]
 
 [[package]]

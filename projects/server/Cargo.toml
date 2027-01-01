@@ -31,6 +31,7 @@ orca = { workspace = true }
 scrub = { workspace = true }
 secrets = { workspace = true }
 contract = { workspace = true, default-features = true }
+settings = { workspace = true }
 db = { workspace = true, default-features = true }
 identities = { workspace = true }
 rustix = { workspace = true, features = ["process"] }

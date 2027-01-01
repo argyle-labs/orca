@@ -690,11 +690,8 @@ fn apply(conn: &Connection, user: &OrcaUser, changes: &UserChanges) -> anyhow::R
     Ok(())
 }
 
-fn public_signup_enabled(conn: &Connection) -> bool {
-    db::feature_flags::get(conn, "auth.public_signup_enabled")
-        .ok()
-        .flatten()
-        .unwrap_or(false)
+fn public_signup_enabled() -> bool {
+    settings::feature_flags::enabled(settings::feature_flags::Flag::PublicSignup)
 }
 
 fn signup_username(draft: &UserDraft) -> anyhow::Result<String> {
@@ -750,7 +747,7 @@ async fn signup(draft: UserDraft, ctx: &ToolCtx) -> anyhow::Result<Mutation<Orca
     }
     let conn = db::open_default()?;
     let first_user = identities::users::count(&conn)? == 0;
-    if !first_user && !public_signup_enabled(&conn) {
+    if !first_user && !public_signup_enabled() {
         return Err(OrcaError::forbidden(
             "public sign-up is closed; ask an admin to create your account",
         )
@@ -862,7 +859,7 @@ fn signup_status(key: &SignupKey, ctx: &ToolCtx) -> anyhow::Result<SignupStatus>
     }
     let (allowed, reason) = if identities::users::count(&conn)? == 0 {
         (true, "first_user")
-    } else if public_signup_enabled(&conn) {
+    } else if public_signup_enabled() {
         (true, "public_signup_enabled")
     } else {
         (false, "closed")

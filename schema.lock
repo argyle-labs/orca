@@ -171,6 +171,39 @@ name = "dismissable_notifications_id"
 columns = ["id"]
 unique = true
 
+[table.feature_flags]
+
+[[table.feature_flags.columns]]
+name = "name"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.feature_flags.columns]]
+name = "enabled"
+type = "integer"
+nullable = false
+
+[[table.feature_flags.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.feature_flags.columns]]
+name = "uuidv7"
+type = "text"
+nullable = true
+
+[[table.feature_flags.indexes]]
+name = "idx_feature_flags_uuidv7"
+columns = ["uuidv7"]
+unique = true
+
+[[table.feature_flags.triggers]]
+name = "feature_flags_uuidv7_autofill"
+sql = "CREATE TRIGGER feature_flags_uuidv7_autofill AFTER INSERT ON feature_flags WHEN NEW.uuidv7 IS NULL BEGIN UPDATE feature_flags SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+
 [table.model_secrets]
 indexes = []
 triggers = []
