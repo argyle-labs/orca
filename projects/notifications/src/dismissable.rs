@@ -221,14 +221,15 @@ pub fn raise(input: &RaiseInput) -> Result<Notification> {
 }
 
 pub fn set_state(key: &str, state: State) -> Result<Option<Notification>> {
-    AlertRows::set(
-        &[
-            ("state", db::table::value(&state)?),
-            ("updated_at", db::table::value(&utils::time::now())?),
-        ],
-        &[("key", SqlValue::Text(key.to_owned()))],
-    )?;
-    get(key)
+    db::table::in_transaction(|tx| {
+        let Some(mut alert) = tx.get::<Notification, _>(&key)? else {
+            return Ok(None);
+        };
+        alert.state = state;
+        alert.updated_at = utils::time::now();
+        tx.upsert(&alert)?;
+        Ok(Some(alert))
+    })
 }
 
 pub fn dismiss(key: &str) -> Result<Option<Notification>> {

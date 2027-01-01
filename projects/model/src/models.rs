@@ -1,8 +1,13 @@
 use crate::discovery::{EndpointProbe, probe_endpoints};
-use contract::api::{Finding, Health, HealthState, Mutation};
+use crate::rows::{ModelRow, ModelRowChanges, ModelSecretRow};
+use contract::api::{Finding, Health, HealthState, Mutation, SortDir};
+use contract::paging::Page;
 use contract::remediation::ManualSteps;
-use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
+use contract::resource::{
+    ColumnMatch, Listed, Method, Query, Resource, ResourceDecl, ResourceStore, SortColumn,
+};
 use contract::{OrcaError, ToolCtx};
+use db::table::{Listing, SqlValue, Table};
 use std::sync::RwLock;
 use utils::BoxFuture;
 use utils::id::Id;
@@ -255,8 +260,8 @@ fn finding(id: &str, cause: String, title: &str, step: &str) -> Finding {
     }
 }
 
-fn health(row: &db::models::Model, api_key_masked: Option<&String>) -> Health {
-    let provider = ModelProvider::parse(&row.provider).unwrap_or_default();
+fn health(row: &ModelRow, api_key_masked: Option<&String>) -> Health {
+    let provider = row.provider;
     let mut findings = Vec::new();
     if provider == ModelProvider::Backend && api_key_masked.is_none() {
         findings.push(finding(
@@ -299,19 +304,23 @@ fn health(row: &db::models::Model, api_key_masked: Option<&String>) -> Health {
 }
 
 fn masked_key(name: &str) -> anyhow::Result<Option<String>> {
-    Ok(db::pool::Db::process()
-        .read(|conn| db::settings::secret_get(conn, &key_name(name)))?
-        .map(|key| db::settings::mask_key(&key)))
+    db::table::reading(|tx| {
+        let Some(secret) = tx.get::<ModelSecretRow, _>(&name)? else {
+            return Ok(None);
+        };
+        Ok(tx
+            .secret_get(&secret.secret)?
+            .map(|key| db::settings::mask_key(&key)))
+    })
 }
 
-fn item(row: db::models::Model) -> anyhow::Result<OrcaModel> {
-    let provider = ModelProvider::parse(&row.provider).unwrap_or_default();
+fn item(row: ModelRow) -> anyhow::Result<OrcaModel> {
     let api_key_masked = masked_key(&row.id)?;
     Ok(OrcaModel {
         id: row.uuid.parse()?,
         health: health(&row, api_key_masked.as_ref()),
         name: row.id,
-        provider,
+        provider: row.provider,
         endpoint: row.endpoint,
         model_name: row.model_name,
         is_default: row.is_default,
@@ -323,25 +332,105 @@ fn item(row: db::models::Model) -> anyhow::Result<OrcaModel> {
 
 #[must_use]
 pub fn backend_api_key(backend: &str, model: &str) -> Option<String> {
-    let row = db::models::list().ok()?.into_iter().find(|row| {
-        row.provider == ModelProvider::Backend.as_str()
-            && row.endpoint.as_deref() == Some(backend)
-            && row.model_name == model
-    })?;
-    db::pool::Db::process()
-        .read(|conn| db::settings::secret_get(conn, &key_name(&row.id)))
-        .ok()
-        .flatten()
+    let row = Table::<ModelRow>::matching(&[
+        (
+            "provider",
+            SqlValue::Text(ModelProvider::Backend.as_str().to_owned()),
+        ),
+        ("endpoint", SqlValue::Text(backend.to_owned())),
+        ("model_name", SqlValue::Text(model.to_owned())),
+    ])
+    .ok()?
+    .into_iter()
+    .next()?;
+    db::table::reading(|tx| {
+        let Some(secret) = tx.get::<ModelSecretRow, _>(&row.id)? else {
+            return Ok(None);
+        };
+        tx.secret_get(&secret.secret)
+    })
+    .ok()
+    .flatten()
 }
 
 fn all() -> anyhow::Result<Vec<OrcaModel>> {
-    db::models::list()?.into_iter().map(item).collect()
+    crate::rows::all()?.into_iter().map(item).collect()
 }
 
-fn row_of(id: &Id) -> anyhow::Result<db::models::Model> {
-    db::models::list()?
+const fn sort_column(key: ModelSortKey) -> &'static str {
+    match key {
+        ModelSortKey::Name => "id",
+        ModelSortKey::Provider => "provider",
+        ModelSortKey::CreatedAt => "created_at",
+    }
+}
+
+fn listing(query: &Query<OrcaModel>) -> anyhow::Result<Option<Listing>> {
+    let filter = &query.filter;
+    if filter.health.is_some() {
+        return Ok(None);
+    }
+    let wanted = [
+        ("id", filter.name.as_ref().and_then(ColumnMatch::equals)),
+        (
+            "provider",
+            filter.provider.as_ref().and_then(ColumnMatch::equals),
+        ),
+        (
+            "is_default",
+            filter.is_default.as_ref().and_then(ColumnMatch::equals),
+        ),
+        (
+            "enabled",
+            filter.enabled.as_ref().and_then(ColumnMatch::equals),
+        ),
+    ];
+    let (key, dir) = query
+        .sort
+        .as_ref()
+        .map_or((ModelSortKey::Name, SortDir::Asc), |sort| {
+            (sort.key, sort.dir)
+        });
+    let search: &'static [&'static str] = &["id", "endpoint", "model_name"];
+    Ok(Some(Listing {
+        columns: wanted
+            .into_iter()
+            .filter_map(|(column, matched)| matched.map(|m| (column, m)))
+            .collect(),
+        search: query
+            .q
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(|q| (search, q.to_owned())),
+        order: Some(SortColumn {
+            name: sort_column(key),
+            folded: false,
+        }),
+        dir,
+        key: contract::paging::sort_key_name(Some(key))?,
+        cursor: query.cursor.clone(),
+        limit: usize::try_from(query.effective_limit()).unwrap_or(usize::MAX),
+    }))
+}
+
+fn listed(query: &Query<OrcaModel>) -> anyhow::Result<Page<OrcaModel>> {
+    let Some(listing) = listing(query)? else {
+        return contract::paging::paged::<OrcaModel>(all()?, query);
+    };
+    let page = Table::<ModelRow>::page(&listing)?;
+    let items = page
+        .items
         .into_iter()
-        .find(|row| row.uuid == id.as_str())
+        .map(item)
+        .collect::<anyhow::Result<_>>()?;
+    Ok(Page::keyset(items, page.next_cursor, page.total))
+}
+
+fn row_of(id: &Id) -> anyhow::Result<ModelRow> {
+    Table::<ModelRow>::matching(&[("uuid", SqlValue::Text(id.as_str().to_owned()))])?
+        .into_iter()
+        .next()
         .ok_or_else(|| {
             OrcaError::not_found(format!("no model has the id `{id}`"))
                 .with_code("models.not_found")
@@ -350,40 +439,75 @@ fn row_of(id: &Id) -> anyhow::Result<db::models::Model> {
 }
 
 fn named(name: &str) -> anyhow::Result<OrcaModel> {
-    let row = db::models::get(name)?
+    let row = crate::rows::named(name)?
         .ok_or_else(|| OrcaError::not_found(format!("no model named `{name}`")))?;
     item(row)
 }
 
-fn store_key(name: &str, api_key: Option<&str>) -> anyhow::Result<()> {
-    db::pool::Db::process().write(|conn| match api_key.map(str::trim) {
-        Some("") => db::settings::secret_delete(conn, &key_name(name)).map(|_| ()),
-        Some(key) => db::settings::secret_set(conn, &key_name(name), key),
+fn store_key(tx: db::table::Tx<'_>, name: &str, api_key: Option<&str>) -> anyhow::Result<()> {
+    match api_key.map(str::trim) {
+        Some("") => forget_key(tx, name),
+        Some(key) => {
+            let secret = ModelSecretRow {
+                model: name.to_owned(),
+                secret: key_name(name),
+            };
+            tx.upsert(&secret)?;
+            tx.secret_set(&secret.secret, key)
+        }
         None => Ok(()),
+    }
+}
+
+fn forget_key(tx: db::table::Tx<'_>, name: &str) -> anyhow::Result<()> {
+    if let Some(secret) = tx.get::<ModelSecretRow, _>(&name)? {
+        tx.delete::<ModelSecretRow, _>(&name)?;
+        tx.secret_delete(&secret.secret)?;
+    }
+    Ok(())
+}
+
+fn written(
+    is_default: bool,
+    api_key: Option<&str>,
+    name: &str,
+    write: impl FnOnce(db::table::Tx<'_>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    db::table::in_transaction(|tx| {
+        if is_default {
+            crate::rows::clear_default(tx)?;
+        }
+        write(tx)?;
+        store_key(tx, name, api_key)
     })
 }
 
-fn forget_key(name: &str) -> anyhow::Result<()> {
-    store_key(name, Some(""))
+fn endpoint_of(endpoint: &str) -> Option<String> {
+    Some(endpoint.trim())
+        .filter(|e| !e.is_empty())
+        .map(str::to_owned)
 }
 
-fn changed(mut row: db::models::Model, changes: &ModelChanges) -> db::models::Model {
+fn row_changes(changes: &ModelChanges) -> ModelRowChanges {
+    ModelRowChanges {
+        provider: changes.provider,
+        endpoint: changes.endpoint.as_deref().map(endpoint_of),
+        model_name: changes.model_name.clone(),
+        is_default: changes.is_default,
+        enabled: changes.enabled,
+        ..ModelRowChanges::default()
+    }
+}
+
+fn changed(mut row: ModelRow, changes: &ModelRowChanges) -> ModelRow {
     if let Some(provider) = changes.provider {
-        provider.as_str().clone_into(&mut row.provider);
+        row.provider = provider;
     }
     if let Some(endpoint) = &changes.endpoint {
-        row.endpoint = Some(endpoint.trim())
-            .filter(|e| !e.is_empty())
-            .map(str::to_owned);
+        row.endpoint.clone_from(endpoint);
     }
     if let Some(model_name) = &changes.model_name {
         row.model_name.clone_from(model_name);
-    }
-    if let Some(is_default) = changes.is_default {
-        row.is_default = is_default;
-    }
-    if let Some(enabled) = changes.enabled {
-        row.enabled = enabled;
     }
     row
 }
@@ -413,6 +537,13 @@ impl Resource for OrcaModel {
         Ok(())
     }
 
+    fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Page<Self>>> {
+        Box::pin(async move {
+            Self::require(Method::List)?;
+            listed(&query)
+        })
+    }
+
     fn get(key: ModelKey, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Self>> {
         Box::pin(async move { item(row_of(&key.id)?) })
     }
@@ -425,7 +556,7 @@ impl Resource for OrcaModel {
             }
             validate(draft.provider, draft.endpoint.as_deref())?;
             let api_key = draft.api_key.as_deref().map(nonblank_key).transpose()?;
-            if db::models::exists(&name)? {
+            if crate::rows::named(&name)?.is_some() {
                 return Err(OrcaError::conflict(format!(
                     "a model named `{name}` already exists; patch it instead"
                 ))
@@ -440,18 +571,18 @@ impl Resource for OrcaModel {
                     "create",
                 ));
             }
-            let row = db::models::Model {
+            let row = ModelRow {
                 uuid: utils::id::new(),
+                uuidv7: None,
                 id: name.clone(),
-                provider: draft.provider.as_str().to_owned(),
+                provider: draft.provider,
                 endpoint: draft.endpoint,
                 model_name: draft.model_name,
                 is_default: draft.is_default,
                 enabled: true,
                 created_at: String::new(),
             };
-            db::models::insert(&row)?;
-            store_key(&name, api_key)?;
+            written(row.is_default, api_key, &name, |tx| tx.insert(&row))?;
             let value = named(&name)?;
             Ok(Mutation::Applied { value })
         })
@@ -463,11 +594,9 @@ impl Resource for OrcaModel {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
-            let row = changed(row_of(&key.id)?, &changes);
-            validate(
-                ModelProvider::parse(&row.provider).unwrap_or_default(),
-                row.endpoint.as_deref(),
-            )?;
+            let update = row_changes(&changes);
+            let row = changed(row_of(&key.id)?, &update);
+            validate(row.provider, row.endpoint.as_deref())?;
             if ctx.dry_run() {
                 return Ok(Mutation::planned(
                     Self::TOOLS.patch.name,
@@ -477,8 +606,12 @@ impl Resource for OrcaModel {
                     "set",
                 ));
             }
-            db::models::update(&row)?;
-            store_key(&row.id, changes.api_key.as_deref())?;
+            written(
+                update.is_default == Some(true),
+                changes.api_key.as_deref(),
+                &row.id,
+                |tx| tx.update::<ModelRow, _>(&row.id, &update).map(drop),
+            )?;
             let value = named(&row.id)?;
             Ok(Mutation::Applied { value })
         })
@@ -496,8 +629,10 @@ impl Resource for OrcaModel {
                     "delete",
                 ));
             }
-            db::models::remove(&current.name)?;
-            forget_key(&current.name)?;
+            db::table::in_transaction(|tx| {
+                forget_key(tx, &current.name)?;
+                tx.delete::<ModelRow, _>(&current.name).map(drop)
+            })?;
             Ok(Mutation::Applied { value: current })
         })
     }
@@ -508,11 +643,12 @@ mod tests {
     use super::*;
     use contract::config::{DevMode, Ports};
 
-    fn row(provider: &str, endpoint: &str, model_name: &str) -> db::models::Model {
-        db::models::Model {
+    fn row(provider: ModelProvider, endpoint: &str, model_name: &str) -> ModelRow {
+        ModelRow {
             uuid: utils::id::new(),
+            uuidv7: None,
             id: "m".into(),
-            provider: provider.into(),
+            provider,
             endpoint: Some(endpoint.into()),
             model_name: model_name.into(),
             is_default: false,
@@ -527,19 +663,19 @@ mod tests {
             ("http://down".into(), Err("connection refused".into())),
             ("http://up".into(), Ok(vec!["llama3".into()])),
         ];
-        let ids = |r: &db::models::Model| -> Vec<String> {
+        let ids = |r: &ModelRow| -> Vec<String> {
             health(r, None).findings.into_iter().map(|f| f.id).collect()
         };
         assert_eq!(
-            ids(&row("ollama", "http://down", "llama3")),
+            ids(&row(ModelProvider::Ollama, "http://down", "llama3")),
             vec!["models.backend_unreachable"]
         );
         assert_eq!(
-            ids(&row("ollama", "http://up", "qwen3")),
+            ids(&row(ModelProvider::Ollama, "http://up", "qwen3")),
             vec!["models.not_served"]
         );
-        assert!(ids(&row("ollama", "http://up", "llama3")).is_empty());
-        assert!(ids(&row("ollama", "http://unprobed", "x")).is_empty());
+        assert!(ids(&row(ModelProvider::Ollama, "http://up", "llama3")).is_empty());
+        assert!(ids(&row(ModelProvider::Ollama, "http://unprobed", "x")).is_empty());
     }
 
     use std::sync::Arc;
@@ -652,6 +788,35 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(listed.len(), 1);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_create_writes_the_model_row_and_its_secret_row() {
+        with_db(|| async {
+            let ctx = test_ctx();
+            applied(
+                OrcaModel::create(
+                    ModelDraft {
+                        api_key: Some("sk-rowcheck".into()),
+                        is_default: true,
+                        ..draft("rows", ModelProvider::Backend, Some("remote"))
+                    },
+                    &ctx,
+                )
+                .await,
+            );
+            let row = Table::<ModelRow>::get(&"rows").unwrap().unwrap();
+            assert_eq!(row.provider, ModelProvider::Backend);
+            assert_eq!(row.endpoint.as_deref(), Some("remote"));
+            assert!(row.is_default && row.enabled);
+            let secret = Table::<ModelSecretRow>::get(&"rows").unwrap().unwrap();
+            assert_eq!(secret.secret, "model.rows.api_key");
+            assert_eq!(
+                backend_api_key("remote", "m").as_deref(),
+                Some("sk-rowcheck")
+            );
         })
         .await;
     }
@@ -771,6 +936,47 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("no model"), "{err}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_list_filters_sorts_and_pages_by_keyset_in_sql() {
+        with_db(|| async {
+            let ctx = test_ctx();
+            for name in ["a", "b", "c"] {
+                applied(
+                    OrcaModel::create(draft(name, ModelProvider::Ollama, Some("http://h")), &ctx)
+                        .await,
+                );
+            }
+            applied(
+                OrcaModel::create(draft("z", ModelProvider::Lmstudio, Some("http://h")), &ctx)
+                    .await,
+            );
+            let query = |cursor: Option<String>| Query::<OrcaModel> {
+                cursor,
+                limit: Some(2),
+                q: None,
+                filter: ModelFilter {
+                    provider: Some(ModelProvider::Ollama),
+                    ..ModelFilter::default()
+                },
+                sort: Some(contract::api::Sort {
+                    key: ModelSortKey::Name,
+                    dir: SortDir::Desc,
+                }),
+            };
+            let names = |page: &Page<OrcaModel>| -> Vec<String> {
+                page.items.iter().map(|m| m.name.clone()).collect()
+            };
+            let first = OrcaModel::list(query(None), &ctx).await.unwrap();
+            assert_eq!(names(&first), ["c", "b"]);
+            let second = OrcaModel::list(query(first.next_cursor.clone()), &ctx)
+                .await
+                .unwrap();
+            assert_eq!(names(&second), ["a"]);
+            assert!(first.next_cursor.is_some() && second.next_cursor.is_none());
         })
         .await;
     }

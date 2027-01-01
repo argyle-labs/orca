@@ -32,6 +32,7 @@ enum ObjectKind {
     Error,
     Plain,
     Table(MetaList),
+    Row(LitStr),
 }
 
 #[derive(Default)]
@@ -46,6 +47,7 @@ struct ObjectAttr {
     subs: Vec<Sub>,
     guards: Guards,
     parent: Option<Parent>,
+    table_extras: Vec<MetaList>,
 }
 
 struct Parent {
@@ -76,6 +78,12 @@ impl ObjectAttr {
                     out.resource = Some(crate::lit_str(&nv.value)?);
                 }
                 Meta::List(l) if l.path.is_ident("replicate") => out.replicate = Some(l.clone()),
+                Meta::NameValue(nv) if nv.path.is_ident("table") => {
+                    out.body = ObjectKind::Row(crate::lit_str(&nv.value)?);
+                }
+                Meta::List(l) if l.path.is_ident("index") || l.path.is_ident("trigger") => {
+                    out.table_extras.push(l.clone());
+                }
                 Meta::List(l) if l.path.is_ident("table") => {
                     out.body = ObjectKind::Table(l.clone());
                 }
@@ -98,6 +106,14 @@ impl ObjectAttr {
                     out.shape.push(default_companion_name(meta, ty)?);
                 }
             }
+        }
+        if let Some(first) = out.table_extras.first()
+            && !matches!(out.body, ObjectKind::Row(_))
+        {
+            return Err(syn::Error::new_spanned(
+                first,
+                "`index` and `trigger` belong to a `table = \"...\"` row",
+            ));
         }
         Ok(out)
     }
@@ -179,6 +195,9 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
                 syn::parse2(table.tokens.clone())?;
             let item: syn::ItemStruct = syn::parse2(input.to_token_stream())?;
             crate::endpoint_resource_attr::expand(table, &item)?
+        }
+        ObjectKind::Row(table) => {
+            crate::table_schema::expand(table, &attr.table_extras, input.clone())?
         }
         ObjectKind::Plain => input.to_token_stream(),
         ObjectKind::Shape => {

@@ -120,7 +120,7 @@ cargo run -- mcp-serve
 | Add a doc page | `docs/` (any `.md` file is auto-embedded) |
 | Change model backend logic | `projects/model/` |
 | Change config fields | `projects/contract/src/config/mod.rs` (the `Config` type) |
-| Change DB schema | add a migration under `projects/db/migrations/` (`make migration <slug>`) |
+| Change DB schema | change the row struct (`#[orca::object(table = ...)]`), then `orca db migrate --name <change>`; see [resource-model.md](resource-model.md#database) |
 
 ---
 

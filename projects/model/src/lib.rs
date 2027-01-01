@@ -5,6 +5,7 @@ pub mod llm;
 pub mod local;
 pub mod models;
 pub mod resolve;
+pub mod rows;
 pub mod search;
 pub mod tools;
 pub mod types;

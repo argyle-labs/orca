@@ -17,6 +17,7 @@ pub mod plugin_struct;
 pub mod replicated;
 pub mod snake_aliases;
 pub mod sql_row;
+pub mod table_schema;
 pub mod tool;
 pub mod verb_shape;
 

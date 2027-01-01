@@ -27,6 +27,12 @@ pub trait TableRow: Sized + Send + 'static {
     fn read(row: &SqlRow<'_>) -> rusqlite::Result<Self>;
 }
 
+pub trait Changeable: TableRow {
+    type Changes: Default;
+
+    fn changed(changes: &Self::Changes) -> rusqlite::Result<Vec<(&'static str, Value)>>;
+}
+
 pub fn value<T: ToSql + ?Sized>(field: &T) -> rusqlite::Result<Value> {
     Ok(match field.to_sql()? {
         ToSqlOutput::Owned(v) => v,
@@ -45,14 +51,40 @@ pub fn value<T: ToSql + ?Sized>(field: &T) -> rusqlite::Result<Value> {
     })
 }
 
+#[doc(hidden)]
 #[macro_export]
-macro_rules! text_column {
-    ($ty:ty) => {
+macro_rules! stored_text_column {
+    ($ty:ty, |$this:ident| $to_sql:expr, |$value:ident| $from_sql:expr) => {
+        impl $crate::schema::Column for $ty {
+            const KIND: $crate::schema::ColumnKind = $crate::schema::ColumnKind::Text;
+        }
+
         impl $crate::table::sqlite::ToSql for $ty {
             fn to_sql(
                 &self,
             ) -> $crate::table::sqlite::Result<$crate::table::sqlite::types::ToSqlOutput<'_>> {
-                let text = $crate::table::json::to_value(self)
+                let $this = self;
+                $to_sql
+            }
+        }
+
+        impl $crate::table::sqlite::types::FromSql for $ty {
+            fn column_result(
+                $value: $crate::table::sqlite::types::ValueRef<'_>,
+            ) -> $crate::table::sqlite::types::FromSqlResult<Self> {
+                $from_sql
+            }
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! text_column {
+    ($ty:ty) => {
+        $crate::stored_text_column!(
+            $ty,
+            |this| {
+                let text = $crate::table::json::to_value(this)
                     .ok()
                     .and_then(|v| v.as_str().map(str::to_owned))
                     .ok_or_else(|| {
@@ -61,42 +93,31 @@ macro_rules! text_column {
                         )
                     })?;
                 Ok($crate::table::sqlite::types::ToSqlOutput::from(text))
-            }
-        }
-
-        impl $crate::table::sqlite::types::FromSql for $ty {
-            fn column_result(
-                value: $crate::table::sqlite::types::ValueRef<'_>,
-            ) -> $crate::table::sqlite::types::FromSqlResult<Self> {
+            },
+            |value| {
                 let text = value.as_str()?;
                 $crate::table::json::from_value($crate::table::json::Value::String(text.to_owned()))
                     .map_err(|e| $crate::table::sqlite::types::FromSqlError::Other(Box::new(e)))
             }
-        }
+        );
     };
 }
 
 #[macro_export]
 macro_rules! json_column {
     ($ty:ty) => {
-        impl $crate::table::sqlite::ToSql for $ty {
-            fn to_sql(
-                &self,
-            ) -> $crate::table::sqlite::Result<$crate::table::sqlite::types::ToSqlOutput<'_>> {
-                $crate::table::json::to_string(self)
+        $crate::stored_text_column!(
+            $ty,
+            |this| {
+                $crate::table::json::to_string(this)
                     .map($crate::table::sqlite::types::ToSqlOutput::from)
                     .map_err(|e| $crate::table::sqlite::Error::ToSqlConversionFailure(Box::new(e)))
-            }
-        }
-
-        impl $crate::table::sqlite::types::FromSql for $ty {
-            fn column_result(
-                value: $crate::table::sqlite::types::ValueRef<'_>,
-            ) -> $crate::table::sqlite::types::FromSqlResult<Self> {
+            },
+            |value| {
                 $crate::table::json::from_str(value.as_str()?)
                     .map_err(|e| $crate::table::sqlite::types::FromSqlError::Other(Box::new(e)))
             }
-        }
+        );
     };
 }
 
@@ -113,6 +134,46 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn matching(columns: &[(&str, Value)]) -> Result<Vec<R>> {
+        reading(|tx| tx.matching(columns))
+    }
+
+    pub fn get<K: ToSql>(key: &K) -> Result<Option<R>> {
+        reading(|tx| tx.get(key))
+    }
+
+    pub fn insert(row: &R) -> Result<()> {
+        in_transaction(|tx| tx.insert(row))
+    }
+
+    pub fn upsert(row: &R) -> Result<()> {
+        in_transaction(|tx| tx.upsert(row))
+    }
+
+    pub fn update<K: ToSql>(key: &K, changes: &R::Changes) -> Result<bool>
+    where
+        R: Changeable,
+    {
+        in_transaction(|tx| tx.update::<R, K>(key, changes))
+    }
+
+    pub fn delete<K: ToSql>(key: &K) -> Result<bool> {
+        in_transaction(|tx| tx.delete::<R, K>(key))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Tx<'a>(&'a rusqlite::Connection);
+
+pub fn in_transaction<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
+    Db::process().tx(|tx| f(Tx(tx)))
+}
+
+pub fn reading<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
+    Db::process().read(|conn| f(Tx(conn)))
+}
+
+impl Tx<'_> {
+    pub fn matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<Vec<R>> {
         let clause = columns
             .iter()
             .enumerate()
@@ -124,34 +185,31 @@ impl<R: TableRow> Table<R> {
             format!("{} WHERE {}", select::<R>(), clause.join(" AND "))
         };
         let values: Vec<Value> = columns.iter().map(|(_, v)| v.clone()).collect();
-        Db::process().read(|conn| {
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-        })
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub fn get<K: ToSql>(key: &K) -> Result<Option<R>> {
+    pub fn get<R: TableRow, K: ToSql>(&self, key: &K) -> Result<Option<R>> {
         let sql = format!("{} WHERE {} = ?1", select::<R>(), R::KEY);
-        let key = value(key)?;
-        Db::process().read(|conn| Ok(conn.query_row(&sql, [key], |r| R::read(r)).optional()?))
+        Ok(self
+            .0
+            .query_row(&sql, [value(key)?], |r| R::read(r))
+            .optional()?)
     }
 
-    pub fn insert(row: &R) -> Result<()> {
+    pub fn insert<R: TableRow>(&self, row: &R) -> Result<()> {
         let sql = format!(
             "INSERT INTO {} ({}) VALUES ({})",
             R::TABLE,
             R::WRITTEN.join(", "),
             placeholders(R::WRITTEN.len())
         );
-        let values = row.written()?;
-        Db::process().write(|conn| {
-            conn.execute(&sql, params_from_iter(values))?;
-            Ok(())
-        })
+        self.0.execute(&sql, params_from_iter(row.written()?))?;
+        Ok(())
     }
 
-    pub fn upsert(row: &R) -> Result<()> {
+    pub fn upsert<R: TableRow>(&self, row: &R) -> Result<()> {
         let sets = R::WRITTEN
             .iter()
             .filter(|c| **c != R::KEY)
@@ -165,59 +223,47 @@ impl<R: TableRow> Table<R> {
             placeholders(R::WRITTEN.len()),
             R::KEY
         );
-        let values = row.written()?;
-        Db::process().write(|conn| {
-            conn.execute(&sql, params_from_iter(values))?;
-            Ok(())
-        })
+        self.0.execute(&sql, params_from_iter(row.written()?))?;
+        Ok(())
     }
 
-    pub fn update(row: &R) -> Result<bool> {
-        let sets = R::WRITTEN
+    pub fn update<R: Changeable, K: ToSql>(&self, key: &K, changes: &R::Changes) -> Result<bool> {
+        let columns = R::changed(changes)?;
+        if columns.is_empty() {
+            return Ok(self.get::<R, K>(key)?.is_some());
+        }
+        let sets = columns
             .iter()
             .enumerate()
-            .map(|(i, c)| format!("{c} = ?{}", i + 1))
+            .map(|(i, (c, _))| format!("{c} = ?{}", i + 1))
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
             "UPDATE {} SET {sets} WHERE {} = ?{}",
             R::TABLE,
             R::KEY,
-            R::WRITTEN.len() + 1
+            columns.len() + 1
         );
-        let mut values = row.written()?;
-        values.push(row.key()?);
-        Db::process().write(|conn| Ok(conn.execute(&sql, params_from_iter(values))? > 0))
+        let mut values: Vec<Value> = columns.into_iter().map(|(_, v)| v).collect();
+        values.push(value(key)?);
+        Ok(self.0.execute(&sql, params_from_iter(values))? > 0)
     }
 
-    pub fn set(columns: &[(&str, Value)], wherever: &[(&str, Value)]) -> Result<usize> {
-        let sets = columns
-            .iter()
-            .enumerate()
-            .map(|(i, (c, _))| Ok(format!("{} = ?{}", checked::<R>(c)?, i + 1)))
-            .collect::<Result<Vec<_>>>()?;
-        let clause = wherever
-            .iter()
-            .enumerate()
-            .map(|(i, (c, _))| Ok(format!("{} = ?{}", checked::<R>(c)?, columns.len() + i + 1)))
-            .collect::<Result<Vec<_>>>()?;
-        let mut sql = format!("UPDATE {} SET {}", R::TABLE, sets.join(", "));
-        if !clause.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&clause.join(" AND "));
-        }
-        let values: Vec<Value> = columns
-            .iter()
-            .chain(wherever)
-            .map(|(_, v)| v.clone())
-            .collect();
-        Db::process().write(|conn| Ok(conn.execute(&sql, params_from_iter(values))?))
-    }
-
-    pub fn delete<K: ToSql>(key: &K) -> Result<bool> {
+    pub fn delete<R: TableRow, K: ToSql>(&self, key: &K) -> Result<bool> {
         let sql = format!("DELETE FROM {} WHERE {} = ?1", R::TABLE, R::KEY);
-        let key = value(key)?;
-        Db::process().write(|conn| Ok(conn.execute(&sql, [key])? > 0))
+        Ok(self.0.execute(&sql, [value(key)?])? > 0)
+    }
+
+    pub fn secret_get(&self, name: &str) -> Result<Option<String>> {
+        crate::settings::secret_get(self.0, name)
+    }
+
+    pub fn secret_set(&self, name: &str, secret: &str) -> Result<()> {
+        crate::settings::secret_set(self.0, name, secret)
+    }
+
+    pub fn secret_delete(&self, name: &str) -> Result<()> {
+        crate::settings::secret_delete(self.0, name).map(drop)
     }
 }
 
