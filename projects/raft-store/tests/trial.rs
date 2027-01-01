@@ -716,6 +716,11 @@ impl NodeProcess {
         Ok(())
     }
 
+    async fn stop(mut self) -> Result<()> {
+        self.child.kill().await?;
+        Ok(())
+    }
+
     fn usage(&self) -> Result<Usage> {
         usage(self.child.id().context("node exited")?)
     }
@@ -826,6 +831,9 @@ async fn process_cluster_resource_use_and_sigkill_failover() -> Result<()> {
         killed_at.elapsed()
     ))?;
     let status = killed.child.wait().await?;
+    for node in nodes {
+        node.stop().await?;
+    }
     report(&format!("killed leader exited with {status}"))
 }
 

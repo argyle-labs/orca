@@ -58,12 +58,15 @@ if [ -z "$toolchain" ] && [ -f rust-toolchain.toml ]; then
 fi
 
 resolved_graph() {
-  local meta toolchain_env=()
+  local meta errors toolchain_env=()
   [ -z "$toolchain" ] || toolchain_env=(RUSTUP_TOOLCHAIN="$toolchain")
-  meta="$(env "${toolchain_env[@]}" cargo metadata --format-version 1 --locked --manifest-path "$1/Cargo.toml" 2>&1)" || {
-    printf 'cargo metadata failed at %s: %s\n' "$2" "$(tail -1 <<<"$meta")" >&2
+  errors="$(mktemp)"
+  meta="$(env "${toolchain_env[@]}" cargo metadata --format-version 1 --locked --manifest-path "$1/Cargo.toml" 2>"$errors")" || {
+    printf 'cargo metadata failed at %s: %s\n' "$2" "$(tail -1 "$errors")" >&2
+    rm -f "$errors"
     return 1
   }
+  rm -f "$errors"
   scope_jq resolved_graph <<<"$meta"
 }
 

@@ -44,6 +44,12 @@ pub fn now() -> Timestamp {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct Timestamp(OffsetDateTime);
 
+impl Default for Timestamp {
+    fn default() -> Self {
+        Self(OffsetDateTime::UNIX_EPOCH)
+    }
+}
+
 impl Timestamp {
     #[must_use]
     pub fn now() -> Self {
@@ -117,8 +123,30 @@ impl Timestamp {
     }
 
     #[must_use]
+    pub fn at_unix_seconds(secs: i64) -> Self {
+        Self::from_unix_seconds(secs).unwrap_or_else(|| {
+            Self(if secs < 0 {
+                min_instant()
+            } else {
+                max_instant()
+            })
+        })
+    }
+
+    #[must_use]
     pub fn from_unix_millis(millis: i64) -> Option<Self> {
         Self::from_unix_nanos(i128::from(millis) * 1_000_000)
+    }
+
+    #[must_use]
+    pub fn from_unix_micros(micros: u64) -> Option<Self> {
+        Self::from_unix_nanos(i128::from(micros) * 1_000)
+    }
+
+    #[must_use]
+    pub fn at_unix_millis(millis: i64) -> Self {
+        Self::from_unix_millis(millis)
+            .unwrap_or_else(|| Self::at_unix_seconds(millis.div_euclid(1_000)))
     }
 
     #[must_use]
@@ -271,8 +299,31 @@ impl Serialize for Timestamp {
 
 impl<'de> Deserialize<'de> for Timestamp {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(d)?;
-        Self::parse_rfc3339(&s).map_err(serde::de::Error::custom)
+        d.deserialize_any(TimestampVisitor)
+    }
+}
+
+struct TimestampVisitor;
+
+impl serde::de::Visitor<'_> for TimestampVisitor {
+    type Value = Timestamp;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an RFC 3339 timestamp, or unix seconds from a peer that predates it")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Timestamp, E> {
+        Timestamp::parse_rfc3339(s).map_err(E::custom)
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, secs: i64) -> Result<Timestamp, E> {
+        Ok(Timestamp::at_unix_seconds(secs))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, secs: u64) -> Result<Timestamp, E> {
+        Ok(Timestamp::at_unix_seconds(
+            i64::try_from(secs).unwrap_or(i64::MAX),
+        ))
     }
 }
 
@@ -442,6 +493,30 @@ mod tests {
         let t = Timestamp::from_unix_seconds(0).unwrap();
         assert!(t.plus(Duration::MAX) > t.plus(Duration::from_secs(1 << 40)));
         assert!(t.minus(Duration::MAX) < t.minus(Duration::from_secs(1 << 40)));
+    }
+
+    #[test]
+    fn at_unix_seconds_saturates_out_of_range() {
+        assert_eq!(Timestamp::at_unix_seconds(5).unix_seconds(), 5);
+        assert!(Timestamp::at_unix_seconds(i64::MAX) > Timestamp::at_unix_seconds(1 << 40));
+        assert!(Timestamp::at_unix_seconds(i64::MIN) < Timestamp::at_unix_seconds(-(1 << 40)));
+        assert_eq!(Timestamp::at_unix_millis(5_000).unix_seconds(), 5);
+        assert_eq!(
+            Timestamp::from_unix_micros(5_000_000).map(|t| t.unix_seconds()),
+            Some(5)
+        );
+        assert!(Timestamp::at_unix_millis(i64::MAX) > Timestamp::at_unix_millis(1 << 50));
+    }
+
+    #[test]
+    fn decodes_rfc3339_and_legacy_unix_seconds() {
+        let at: Timestamp = serde_json::from_str("\"2023-11-14T22:13:20Z\"").unwrap();
+        let legacy: Timestamp = serde_json::from_str("1700000000").unwrap();
+        assert_eq!(at, legacy);
+        assert_eq!(
+            serde_json::to_string(&legacy).unwrap(),
+            "\"2023-11-14T22:13:20Z\""
+        );
     }
 
     #[test]

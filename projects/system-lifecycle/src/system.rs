@@ -30,9 +30,9 @@ pub struct StorageReport {
     pub logs_dir_path: String,
     #[orca(
         optional,
-        description = "UNIX epoch seconds of the last retention sweep. `None` until the sweep job lands."
+        description = "When the last retention sweep ran. `None` until the sweep job lands."
     )]
-    pub last_retention_sweep_at: Option<i64>,
+    pub last_retention_sweep_at: Option<utils::time::Timestamp>,
 }
 
 #[orca::object(aliases = camel, verbatim, no_debug)]
@@ -942,10 +942,10 @@ mod tests {
             db_path: String::new(),
             logs_dir_bytes: 0,
             logs_dir_path: String::new(),
-            last_retention_sweep_at: Some(1_700_000_000),
+            last_retention_sweep_at: Some(utils::time::Timestamp::at_unix_seconds(1_700_000_000)),
         };
         let json = serde_json::to_value(&r).unwrap();
-        assert_eq!(json["last_retention_sweep_at"], 1_700_000_000_i64);
+        assert_eq!(json["last_retention_sweep_at"], "2023-11-14T22:13:20Z");
     }
 
     #[test]

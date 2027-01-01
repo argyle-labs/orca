@@ -50,9 +50,9 @@ pub struct Route {
     pub kind_label: Option<String>,
     #[orca(
         optional,
-        description = "Epoch-millis this route was last observed reachable, when tracked."
+        description = "When this route was last observed reachable, when tracked."
     )]
-    pub last_seen_at: Option<i64>,
+    pub last_seen_at: Option<crate::time::Timestamp>,
 }
 
 impl Route {
@@ -84,7 +84,7 @@ impl Route {
     ) -> Self {
         Self {
             source: Some(source.into()),
-            last_seen_at: Some(last_seen_at),
+            last_seen_at: Some(crate::time::Timestamp::at_unix_seconds(last_seen_at)),
             ..Self::mesh(kind, value, None)
         }
     }

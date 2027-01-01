@@ -4,7 +4,8 @@ const SYSTEM: &str = "019f0000-0000-7000-8000-0000000000d1";
 
 #[tokio::test]
 async fn system_update_refuses_keys_it_does_not_know() {
-    let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
+    let mut ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
+    ctx.set_owner_cli(true);
     for key in [
         "osPackages",
         "refreshHost",

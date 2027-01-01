@@ -88,9 +88,7 @@ struct LineTime {
 fn journal_line(entry: JournalEntry) -> WorkloadLog {
     WorkloadLog {
         source: LogSource::Journal,
-        at: i128::from(entry.realtime_usec)
-            .checked_mul(1_000)
-            .and_then(Timestamp::from_unix_nanos),
+        at: entry.realtime,
         level: entry
             .priority
             .and_then(|p| serde_json::to_value(p).ok())
@@ -122,13 +120,12 @@ async fn journal_page(until: Option<i64>, limit: usize) -> Result<Page<WorkloadL
         }
         Err(e) => return Err(e),
     };
-    let oldest = read.entries.first().map(|e| e.realtime_usec);
+    let oldest = read.entries.first().and_then(|e| e.realtime);
     let full = read.entries.len() >= limit;
     let items: Vec<WorkloadLog> = read.entries.into_iter().rev().map(journal_line).collect();
     let next = oldest
         .filter(|_| full)
-        .and_then(|usec| i64::try_from(usec / 1_000_000).ok())
-        .map(|secs| format!("{JOURNAL}{}", secs - 1));
+        .map(|at| format!("{JOURNAL}{}", at.unix_seconds() - 1));
     Ok(Page::keyset(items, next, None))
 }
 

@@ -907,9 +907,10 @@ async fn a_ceremony_is_taken_once_by_the_user_who_began_it() {
         assert!(store::take(&id, CeremonyKind::Assert, "u1").is_err());
         let other = begin("u1");
         assert!(store::take(&other, CeremonyKind::Assert, "u2").is_err());
-        assert!(store::take(&other, CeremonyKind::Assert, "u1").is_err());
+        assert!(store::take(&other, CeremonyKind::Assert, "u1").is_ok());
         let kind = begin("u1");
         assert!(store::take(&kind, CeremonyKind::Register, "u1").is_err());
+        assert!(store::take(&kind, CeremonyKind::Assert, "u1").is_ok());
     })
     .await;
 }

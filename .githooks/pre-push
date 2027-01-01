@@ -40,7 +40,7 @@ gate_prune_orphans
 gate_claim "$GATE_DIR" "$ROOT"
 gate_enforce_cap "$GATE_DIR"
 GATE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/orca-prepush.XXXXXX")"
-trap 'rm -rf "$GATE_TMP"' EXIT
+trap 'rm -rf "$GATE_TMP"; gate_release "$GATE_DIR"' EXIT
 
 RUSTUP_TOOLCHAIN="$(sed -n -E "s/^[[:space:]]*channel[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1/p" rust-toolchain.toml)"
 if [ -z "$RUSTUP_TOOLCHAIN" ]; then

@@ -7,6 +7,7 @@ pub mod topology_infer;
 
 pub use db::replicate_engine::PeerSyncReport;
 use utils::sync::RwLockExt;
+use utils::time::Timestamp;
 
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +38,8 @@ impl Default for MemberTrustWire {
 }
 
 #[orca::object(aliases = camel, verbatim)]
-pub struct MeshPeerDto {
+#[schemars(rename = "MeshPeerDto")]
+pub struct MeshPeerDto<At = Timestamp> {
     #[orca(
         rename = "id",
         alias = "peer_id",
@@ -53,7 +55,7 @@ pub struct MeshPeerDto {
     #[orca(skip_serializing)]
     pub addr: String,
     pub port: u16,
-    pub last_seen_at: i64,
+    pub last_seen_at: At,
     #[orca(flatten)]
     #[orca(skip_deserializing)]
     pub trust_wire: Option<MemberTrustWire>,
@@ -114,9 +116,9 @@ pub struct MeshPeerDto {
     pub update_available: Option<bool>,
     #[orca(
         optional,
-        description = "Age in seconds of the last successful `systems.update.create` dry-run probe against this peer. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row)."
+        description = "When the last successful `systems.update.create` dry-run probe against this peer ran. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row)."
     )]
-    pub update_checked_secs: Option<u64>,
+    pub update_checked_at: Option<At>,
     #[orca(
         optional,
         description = "Lean topology facts (hostname/type/cluster/virt/macs/claims/primary IPs) projected from the peer's `system.detail`. Drives parent-inference, cluster grouping, and host-card rendering. `None` when the probe failed."
@@ -163,25 +165,78 @@ pub enum MeshMember {
     Discovered(MeshDiscoveryRowDto),
 }
 
-trait LegacyPeerId: Serialize {
+trait LegacyPeerId {
+    type Wire<'a>: Serialize
+    where
+        Self: 'a;
+
     fn legacy_peer_id(&self) -> Option<&str>;
+
+    fn wire(&self) -> Self::Wire<'_>;
 }
 
 impl LegacyPeerId for MeshPeerDto {
+    type Wire<'a> = MeshPeerDto<i64>;
+
     fn legacy_peer_id(&self) -> Option<&str> {
         Some(&self.peer_id)
+    }
+
+    fn wire(&self) -> MeshPeerDto<i64> {
+        MeshPeerDto {
+            peer_id: self.peer_id.clone(),
+            hostname: self.hostname.clone(),
+            addr: self.addr.clone(),
+            port: self.port,
+            last_seen_at: self.last_seen_at.unix_seconds(),
+            trust_wire: self.trust_wire,
+            status: self.status.clone(),
+            routes: self.routes.clone(),
+            local: self.local,
+            reachable: self.reachable,
+            latency_ms: self.latency_ms,
+            probe_error: self.probe_error.clone(),
+            version: self.version.clone(),
+            target: self.target.clone(),
+            frontend: self.frontend.clone(),
+            mode: self.mode.clone(),
+            channel: self.channel.clone(),
+            pinned_to: self.pinned_to.clone(),
+            update_latest: self.update_latest.clone(),
+            update_available: self.update_available,
+            update_checked_at: self.update_checked_at.map(|at| at.unix_seconds()),
+            system: self.system.clone(),
+            pubkey_fp: self.pubkey_fp.clone(),
+            asleep: self.asleep,
+            plugin_tools: self.plugin_tools.clone(),
+        }
     }
 }
 
 impl<T: LegacyPeerId> LegacyPeerId for Box<T> {
+    type Wire<'a>
+        = T::Wire<'a>
+    where
+        T: 'a;
+
     fn legacy_peer_id(&self) -> Option<&str> {
         (**self).legacy_peer_id()
+    }
+
+    fn wire(&self) -> T::Wire<'_> {
+        (**self).wire()
     }
 }
 
 impl LegacyPeerId for MeshDiscoveryRowDto {
+    type Wire<'a> = &'a Self;
+
     fn legacy_peer_id(&self) -> Option<&str> {
         self.peer_id.as_deref()
+    }
+
+    fn wire(&self) -> &Self {
+        self
     }
 }
 
@@ -195,14 +250,14 @@ mod legacy_id {
         S: serde::Serializer,
     {
         #[orca::object(omit_empty, serialize_only, no_schema, verbatim, no_debug)]
-        struct WithLegacyId<'a, T> {
+        struct WithLegacyId<'a, W> {
             peer_id: Option<&'a str>,
             #[orca(flatten)]
-            row: &'a T,
+            row: W,
         }
         WithLegacyId {
             peer_id: row.legacy_peer_id(),
-            row,
+            row: row.wire(),
         }
         .serialize(serializer)
     }
@@ -274,8 +329,7 @@ pub struct MeshStaleRow {
     pub port: u16,
     #[orca(description = "\"departed\" | \"orphan\" | \"stale self identity\".")]
     pub reason: String,
-    #[orca(description = "Unix seconds.")]
-    pub last_seen_at: Option<i64>,
+    pub last_seen_at: Option<Timestamp>,
 }
 
 #[orca::object(aliases = camel, omit_empty, verbatim)]
@@ -514,7 +568,7 @@ fn classify_discovered(
             } else {
                 "orphan".into()
             },
-            last_seen_at: Some(d.last_seen_at),
+            last_seen_at: Some(Timestamp::at_unix_seconds(d.last_seen_at)),
         });
     }
 }
@@ -746,17 +800,14 @@ pub struct MeshInstance {
     #[orca(skip_if_none)]
     pub update_latest: Option<String>,
     #[orca(skip_if_none)]
-    pub update_checked_secs: Option<u64>,
+    pub update_checked_at: Option<Timestamp>,
 
     #[orca(description = "`\"up\"` | `\"down\"` | `\"unknown\"`.", filter)]
     pub health: String,
     #[orca(skip_if_none)]
     pub error: Option<String>,
-    #[orca(
-        skip_if_none,
-        description = "Unix seconds when this row was assembled, the unit every other `system.list` timestamp uses."
-    )]
-    pub last_checked: Option<i64>,
+    #[orca(skip_if_none, description = "When this row was assembled.")]
+    pub last_checked: Option<Timestamp>,
 
     #[orca(skip_if_none)]
     pub status: Option<String>,
@@ -779,9 +830,9 @@ pub struct MeshInstance {
     pub state: SystemState,
     #[orca(
         optional,
-        description = "Unix seconds this system was last seen. Set when `state` is `stale`."
+        description = "When this system was last seen. Set when `state` is `stale`."
     )]
-    pub last_seen_at: Option<i64>,
+    pub last_seen_at: Option<Timestamp>,
     #[orca(
         default,
         description = "Address orca dials this system on: the last route that answered, else the first reachable address, else `origin`."
@@ -803,9 +854,9 @@ pub struct MeshInstance {
     pub uptime_secs: Option<u64>,
     #[orca(
         optional,
-        description = "Unix seconds this system announced sleep; `null` while awake."
+        description = "When this system announced sleep; `null` while awake."
     )]
-    pub asleep_since: Option<i64>,
+    pub asleep_since: Option<Timestamp>,
     #[orca(default, description = "The MACs a magic packet wakes this system on.")]
     pub wake_macs: Vec<String>,
     #[orca(
@@ -903,10 +954,10 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
         pinned_to: p.pinned_to.clone(),
         update_available: p.update_available.unwrap_or(false),
         update_latest: p.update_latest.clone(),
-        update_checked_secs: p.update_checked_secs,
+        update_checked_at: p.update_checked_at,
         health,
         error: None,
-        last_checked: Some(now_secs),
+        last_checked: Some(Timestamp::at_unix_seconds(now_secs)),
         status: if is_local {
             None
         } else {
@@ -924,7 +975,11 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
         running: None,
         uptime_secs: None,
         asleep_since: if p.asleep {
-            facts.asleep_since.get(&p.peer_id).copied()
+            facts
+                .asleep_since
+                .get(&p.peer_id)
+                .copied()
+                .map(Timestamp::at_unix_seconds)
         } else {
             None
         },
@@ -984,7 +1039,7 @@ fn newest_stale_per_id(stale: Vec<MeshStaleRow>, members: &[MeshInstance]) -> Ve
             continue;
         }
         match kept.iter_mut().find(|k| k.id == row.id) {
-            Some(k) if row.last_seen_at.unwrap_or(0) > k.last_seen_at.unwrap_or(0) => *k = row,
+            Some(k) if row.last_seen_at > k.last_seen_at => *k = row,
             Some(_) => {}
             None => kept.push(row),
         }
@@ -1181,7 +1236,7 @@ pub struct MeshJoinTokenOutput {
         description = "Single-use token a joiner passes to `system.join --action join --token`."
     )]
     pub token: String,
-    pub expires_at: i64,
+    pub expires_at: Timestamp,
 }
 
 impl std::fmt::Debug for MeshJoinTokenOutput {
@@ -1377,8 +1432,8 @@ pub use contract::mesh_relay::{CaProven, RelayingPeer, custody_cleared};
 )]
 pub struct PromotionGrant {
     pub signature: String,
-    pub issued_at: i64,
-    pub expires_at: i64,
+    pub issued_at: Timestamp,
+    pub expires_at: Timestamp,
     pub nonce: String,
 }
 
@@ -1414,7 +1469,7 @@ pub struct MeshRequireBoundOutput {
 }
 
 mod dto_conversions {
-    use super::{MeshPeerDto, Route, Routes, labeled};
+    use super::{MeshPeerDto, Route, Routes, Timestamp, labeled};
 
     impl From<db::mesh::PeerSummary> for MeshPeerDto {
         fn from(p: db::mesh::PeerSummary) -> Self {
@@ -1432,7 +1487,7 @@ mod dto_conversions {
                 hostname: p.hostname,
                 addr: p.addr,
                 port: p.port,
-                last_seen_at: p.last_seen_at,
+                last_seen_at: Timestamp::at_unix_seconds(p.last_seen_at),
                 trust_wire: None,
                 status: p.status,
                 routes,
@@ -1448,7 +1503,7 @@ mod dto_conversions {
                 pinned_to: None,
                 update_latest: None,
                 update_available: None,
-                update_checked_secs: None,
+                update_checked_at: None,
                 asleep: false,
                 system: None,
                 pubkey_fp: p.pubkey_fp,
@@ -1733,7 +1788,7 @@ impl MeshInstance {
     fn hide_update_state(&mut self) {
         self.update_latest = None;
         self.update_available = false;
-        self.update_checked_secs = None;
+        self.update_checked_at = None;
     }
 
     const fn hide_alerts(&mut self) {
@@ -1816,7 +1871,7 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
             hostname: system::host_identity::hostname().to_owned(),
             addr: String::new(),
             port: 12000,
-            last_seen_at: 0,
+            last_seen_at: Timestamp::at_unix_seconds(0),
             trust_wire: None,
             status: "active".into(),
             routes: Routes::new(),
@@ -1832,7 +1887,7 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
             pinned_to: None,
             update_latest: None,
             update_available: None,
-            update_checked_secs: None,
+            update_checked_at: None,
             asleep: false,
             system: None,
             pubkey_fp: None,
@@ -1846,7 +1901,7 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
             && p.status == "active"
         {
             let mut inst = build_instance(p, false, now_secs);
-            if inst.state == SystemState::Stale && p.last_seen_at > 0 {
+            if inst.state == SystemState::Stale && p.last_seen_at.unix_seconds() > 0 {
                 inst.last_seen_at = Some(p.last_seen_at);
             }
             apply_report(&mut inst, peer_info::cached_health(&p.peer_id).as_ref());
@@ -2144,7 +2199,7 @@ mod tests {
         assert_eq!(route.kind, "lan_v4");
         assert_eq!(route.value, "10.0.0.5");
         assert_eq!(route.source.as_deref(), Some("mdns"));
-        assert_eq!(route.last_seen_at, Some(42));
+        assert_eq!(route.last_seen_at, Some(Timestamp::at_unix_seconds(42)));
         assert_eq!(route.kind_label.as_deref(), Some("LAN IPv4"));
         assert!(route.base_url().is_none());
     }
@@ -3354,7 +3409,7 @@ mod mesh_tests {
                     hostname: "h".into(),
                     addr: String::new(),
                     port: 7777,
-                    last_seen_at: 1,
+                    last_seen_at: Timestamp::at_unix_seconds(1),
                     trust_wire: None,
                     status: "active".into(),
                     routes: Routes::new(),
@@ -3370,7 +3425,7 @@ mod mesh_tests {
                     pinned_to: Some("v".into()),
                     update_latest: Some("v".into()),
                     update_available: Some(false),
-                    update_checked_secs: Some(1),
+                    update_checked_at: Some(Timestamp::at_unix_seconds(1)),
                     asleep: false,
                     system: Some(system::system_info_types::TopologyFacts {
                         system_type: Some("vm".into()),
@@ -3511,7 +3566,7 @@ mod mesh_snapshot_tests {
             hostname: hostname.into(),
             addr: "10.0.0.1".into(),
             port: 7777,
-            last_seen_at: 0,
+            last_seen_at: Timestamp::at_unix_seconds(0),
             trust_wire: None,
             status: status.into(),
             routes: Routes::new(),
@@ -3527,7 +3582,7 @@ mod mesh_snapshot_tests {
             pinned_to: None,
             update_latest: None,
             update_available: None,
-            update_checked_secs: None,
+            update_checked_at: None,
             asleep: false,
             system: None,
             pubkey_fp: None,
@@ -3953,14 +4008,14 @@ mod mesh_snapshot_tests {
         let mut peer = make_peer("p1", "h", "active", false);
         peer.update_latest = Some("v2".into());
         peer.update_available = Some(true);
-        peer.update_checked_secs = Some(5);
+        peer.update_checked_at = Some(Timestamp::at_unix_seconds(5));
         let mut member = build_instance(&peer, false, 0);
         member.hide_update_state();
         assert_eq!(
             (
                 member.update_latest,
                 member.update_available,
-                member.update_checked_secs
+                member.update_checked_at
             ),
             (None, false, None)
         );
@@ -4211,7 +4266,7 @@ mod added_coverage {
             addr: "192.0.2.1".into(),
             port: 7777,
             reason: "departed".into(),
-            last_seen_at,
+            last_seen_at: last_seen_at.map(Timestamp::at_unix_seconds),
         }
     }
 
@@ -4277,7 +4332,7 @@ mod added_coverage {
         let kept = newest_stale_per_id(rows, &[member]);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].id, "019e7105-0000-7000-8000-0000000000b2");
-        assert_eq!(kept[0].last_seen_at, Some(8));
+        assert_eq!(kept[0].last_seen_at, Some(Timestamp::at_unix_seconds(8)));
     }
 
     #[test]
@@ -4428,33 +4483,10 @@ mod added_coverage {
     }
 
     #[test]
-    fn instance_last_checked_shares_the_last_seen_unit() {
-        let now = utils::time::now().unix_seconds();
-        let mut p = peer("p", "h", "active", false);
-        p.last_seen_at = now;
-        let inst = build_instance(&p, false, now);
-        let checked = inst.last_checked.unwrap();
-        assert!(
-            (checked - p.last_seen_at).abs() < 60,
-            "{checked} vs {}",
-            p.last_seen_at
-        );
-        let mut q = peer("q", "h2", "departed", false);
-        q.last_seen_at = now;
-        let SnapshotParts { stale, .. } =
-            classify_snapshot(vec![MeshMember::Joined(Box::new(q))], now);
-        assert!(!stale.is_empty());
-        for s in &stale {
-            let t = s.last_seen_at.expect("stale row carries last_seen_at");
-            assert!((t - now).abs() < 60, "{t} vs {now}");
-        }
-    }
-
-    #[test]
     fn build_instance_down_health_for_inactive_remote() {
         let inst = build_instance(&peer("p", "h", "departed", false), false, 5);
         assert_eq!(inst.health, "down");
-        assert_eq!(inst.last_checked, Some(5));
+        assert_eq!(inst.last_checked, Some(Timestamp::at_unix_seconds(5)));
         assert!(!inst.update_available);
     }
 
@@ -4465,13 +4497,16 @@ mod added_coverage {
         p.update_latest = Some("0.9.0".into());
         p.version = Some("0.8.0".into());
         p.channel = Some("beta".into());
-        p.update_checked_secs = Some(120);
+        p.update_checked_at = Some(Timestamp::at_unix_seconds(120));
         let inst = build_instance(&p, false, 0);
         assert!(inst.update_available);
         assert_eq!(inst.update_latest.as_deref(), Some("0.9.0"));
         assert_eq!(inst.version.as_deref(), Some("0.8.0"));
         assert_eq!(inst.channel.as_deref(), Some("beta"));
-        assert_eq!(inst.update_checked_secs, Some(120));
+        assert_eq!(
+            inst.update_checked_at,
+            Some(Timestamp::at_unix_seconds(120))
+        );
         assert!(inst.available_versions.is_empty());
     }
 
@@ -5050,7 +5085,7 @@ mod handler_dispatch_tests {
             hostname: "hj".into(),
             addr: "10.0.0.1".into(),
             port: 7777,
-            last_seen_at: 0,
+            last_seen_at: Timestamp::at_unix_seconds(0),
             trust_wire: None,
             status: "active".into(),
             routes: Routes::new(),
@@ -5066,7 +5101,7 @@ mod handler_dispatch_tests {
             pinned_to: None,
             update_latest: None,
             update_available: None,
-            update_checked_secs: None,
+            update_checked_at: None,
             asleep: false,
             system: None,
             pubkey_fp: None,
@@ -5271,7 +5306,7 @@ mod handler_dispatch_tests {
                 TARGET,
                 Some(RELAY),
                 Some(&grant),
-                grant.expires_at,
+                grant.expires_at.unix_seconds(),
             ),
             exec::verify_promotion_grant(no_ca.path(), TARGET, Some(RELAY), Some(&grant), now),
             exec::verify_promotion_grant(mesh.path(), TARGET, Some(RELAY), Some(&forged), now),
@@ -5292,7 +5327,7 @@ mod handler_dispatch_tests {
             "a grant names exactly one member"
         );
         assert!(
-            !verify(TARGET, RELAY, &grant, grant.expires_at),
+            !verify(TARGET, RELAY, &grant, grant.expires_at.unix_seconds()),
             "expired grant"
         );
         assert!(
@@ -5848,6 +5883,20 @@ mod rc14_roster_compat_tests {
     }
 
     #[test]
+    fn roster_rows_carry_the_id_under_both_keys() {
+        let wire = serde_json::to_value(roster()).unwrap();
+        let members = wire["members"].as_array().unwrap();
+        assert_eq!(members[0]["state"], "joined");
+        assert_eq!(members[0]["id"], JOINED);
+        assert_eq!(members[0]["peer_id"], JOINED);
+        assert_eq!(members[1]["state"], "discovered");
+        assert_eq!(members[1]["id"], DISCOVERED);
+        assert_eq!(members[1]["peer_id"], DISCOVERED);
+        assert!(members[2].get("id").is_none());
+        assert!(members[2].get("peer_id").is_none());
+    }
+
+    #[test]
     fn rc14_decodes_the_current_roster() {
         let wire = serde_json::to_value(roster()).unwrap();
         let old: rc14::MeshListOutput = serde_json::from_value(wire).unwrap();
@@ -5867,17 +5916,32 @@ mod rc14_roster_compat_tests {
     }
 
     #[test]
-    fn roster_rows_carry_the_id_under_both_keys() {
+    fn the_current_build_decodes_an_rc14_roster() {
+        let wire = serde_json::json!({
+            "members": [{
+                "state": "joined",
+                "peer_id": JOINED,
+                "hostname": "harlo",
+                "port": 7777,
+                "last_seen_at": 1_700_000_000,
+                "local_secure": true,
+                "peer_secure": true,
+                "status": "active",
+                "update_checked_secs": 30,
+            }],
+        });
+        let list: MeshListOutput = serde_json::from_value(wire).unwrap();
+        let MeshMember::Joined(peer) = &list.members[0] else {
+            panic!("an rc14 joined row decodes as joined");
+        };
+        assert_eq!(peer.peer_id, JOINED);
+        assert_eq!(peer.last_seen_at, Timestamp::at_unix_seconds(1_700_000_000));
+    }
+
+    #[test]
+    fn the_roster_wire_keeps_last_seen_at_in_unix_seconds() {
         let wire = serde_json::to_value(roster()).unwrap();
-        let members = wire["members"].as_array().unwrap();
-        assert_eq!(members[0]["state"], "joined");
-        assert_eq!(members[0]["id"], JOINED);
-        assert_eq!(members[0]["peer_id"], JOINED);
-        assert_eq!(members[1]["state"], "discovered");
-        assert_eq!(members[1]["id"], DISCOVERED);
-        assert_eq!(members[1]["peer_id"], DISCOVERED);
-        assert!(members[2].get("id").is_none());
-        assert!(members[2].get("peer_id").is_none());
+        assert_eq!(wire["members"][0]["last_seen_at"], 1);
     }
 
     #[test]

@@ -202,12 +202,8 @@ pub struct Workload {
     pub hardware: WorkloadHardware,
     #[orca(default)]
     pub passthrough: Vec<WorkloadPassthrough>,
-    #[orca(
-        optional,
-        description = "Unix seconds this workload was last observed.",
-        sort
-    )]
-    pub updated_at: Option<i64>,
+    #[orca(optional, description = "When this workload was last observed.", sort)]
+    pub updated_at: Option<utils::time::Timestamp>,
 }
 
 fn runs_on(workload: &Workload, parent: &str) -> bool {
@@ -352,7 +348,7 @@ struct WorkloadReading {
     available: Option<String>,
     pin: Option<String>,
     routes: Routes,
-    updated_at: Option<i64>,
+    updated_at: Option<utils::time::Timestamp>,
 }
 
 fn workload(
@@ -624,7 +620,7 @@ mod tests {
         guest_member.channel = Some("beta".into());
         guest_member.state = SystemState::Unreachable;
         let mut desk = inst("loki", "system", "loki");
-        desk.last_checked = Some(1_760_000_900);
+        desk.last_checked = Some(utils::time::Timestamp::at_unix_seconds(1_760_000_900));
         vec![hypervisor, guest_member, desk]
     }
 

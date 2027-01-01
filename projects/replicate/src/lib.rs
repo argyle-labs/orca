@@ -52,6 +52,8 @@ pub fn run_apply_hooks(conn: &::rusqlite::Connection, table: &str) {
     }
 }
 
+pub type AdmitFn = fn(&::rusqlite::Connection, &[::rusqlite::types::Value]) -> bool;
+
 pub type VerifyFn = fn(
     &::rusqlite::Connection,
     Option<&[::rusqlite::types::Value]>,
@@ -73,6 +75,7 @@ pub struct ConsistentTable {
     pub mutable: &'static [&'static str],
     pub on_apply: Option<ApplyFn>,
     pub verify: Option<VerifyFn>,
+    pub admit: Option<AdmitFn>,
     pub delete: DeletePolicy,
     pub expires: Option<&'static str>,
     pub node_only_read: bool,

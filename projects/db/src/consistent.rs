@@ -150,7 +150,7 @@ fn op<R: TableRow>(op: RowOp) -> TableOp {
     }
 }
 
-fn registered<R: TableRow>() -> Result<&'static ConsistentTable> {
+pub fn registered<R: TableRow>() -> Result<&'static ConsistentTable> {
     let table = ::inventory::iter::<ConsistentTable>()
         .find(|table| table.table == R::TABLE)
         .ok_or_else(|| anyhow::anyhow!("`{}` is not a consistent table", R::TABLE))?;
@@ -225,6 +225,7 @@ struct TableSpec {
     mutable: &'static [&'static str],
     on_apply: Option<fn(&Connection)>,
     verify: Option<::replicate::VerifyFn>,
+    admit: Option<::replicate::AdmitFn>,
     delete: DeletePolicy,
     expires: Option<&'static str>,
     node_only_read: bool,
@@ -651,12 +652,18 @@ impl ConsistentTables {
             spec.written
                 .iter()
                 .zip(cells)
-                .try_for_each(|(name, cell)| column(name)?.admit(table, cell))
+                .try_for_each(|(name, cell)| column(name)?.admit(table, cell))?;
+            anyhow::ensure!(
+                spec.admit.is_none_or(|admit| admit(conn, &values(cells))),
+                "`{table}` refuses this row"
+            );
+            Ok(())
         };
         match &op.op {
             RowOp::Upsert { row: cells } | RowOp::InsertUnique { row: cells } => row(cells),
             RowOp::Update { key: at, set } => {
                 key(at)?;
+                anyhow::ensure!(spec.admit.is_none(), "`{table}` rows are written whole");
                 anyhow::ensure!(!set.is_empty(), "an update of `{table}` sets nothing");
                 set.iter().try_for_each(|(name, cell)| {
                     anyhow::ensure!(
@@ -701,6 +708,7 @@ impl ConsistentTables {
                 mutable: table.mutable,
                 on_apply: table.on_apply,
                 verify: table.verify,
+                admit: table.admit,
                 delete: table.delete,
                 expires: table.expires,
                 node_only_read: table.node_only_read,
@@ -1161,6 +1169,7 @@ mod tests {
         mutable: &["label"],
         on_apply: None,
         verify: None,
+        admit: None,
         delete: DeletePolicy::Verified,
         expires: None,
         node_only_read: false,

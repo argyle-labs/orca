@@ -515,51 +515,17 @@ fn unverifiable_dry_run(name: &str, ctx: &ToolCtx) -> contract::OrcaError {
 }
 
 fn authorize_fallback(name: &str, ctx: &ToolCtx) -> Result<()> {
-    authorize_fallback_role(name, ctx)?;
-    if let Some(needed) = crate::tool_roles::missing_factor(
-        tool_registry::Needs {
-            step_up: false,
+    let needs = tool_registry::CallNeeds {
+        factors: tool_registry::Needs {
+            step_up: crate::tool_roles::requires_fresh_step_up(name),
             second_factor: crate::tool_roles::requires_fresh_second_factor(name),
         },
-        ctx,
-    ) {
-        return Err(contract::refusal::denied(name, &format!("this needs {needed}")).into());
-    }
-    Ok(())
-}
-
-fn authorize_fallback_role(name: &str, ctx: &ToolCtx) -> Result<()> {
-    if ctx.has_no_role()
-        && let Some(required) = crate::tool_roles::known_role(name)
-        && required != "any"
-    {
-        return Err(contract::refusal::denied(
-            name,
-            &format!("requires role '{required}'; a token with no resolvable user has no role"),
-        )
-        .into());
-    }
-    let (Some(caller), Some(required)) = (ctx.relay_caller(), crate::tool_roles::known_role(name))
-    else {
-        return Ok(());
-    };
-    if crate::tool_roles::authorize(
-        crate::tool_roles::CallerGrant::new(&caller.role, caller.can_mutate),
-        crate::tool_roles::ToolRequirement::new(
-            required,
+        ..tool_registry::CallNeeds::role(
+            crate::tool_roles::known_role(name).unwrap_or("any"),
             crate::tool_roles::is_data_mutation(name),
-        ),
-    ) {
-        return Ok(());
-    }
-    Err(contract::refusal::denied(
-        name,
-        &format!(
-            "requires role '{required}'; caller '{}' has '{}'",
-            caller.username, caller.role
-        ),
-    )
-    .into())
+        )
+    };
+    tool_registry::authorize_call(name, needs, &tool_registry::CallerView::of(ctx))
 }
 
 async fn forward_unknown_to_peer(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
@@ -747,6 +713,16 @@ pub fn second_factor_names() -> Vec<&'static str> {
         .ordered
         .iter()
         .filter(|t| t.requires_second_factor())
+        .map(|t| t.name())
+        .collect()
+}
+
+#[must_use]
+pub fn step_up_names() -> Vec<&'static str> {
+    cache()
+        .ordered
+        .iter()
+        .filter(|t| t.requires_step_up())
         .map(|t| t.name())
         .collect()
 }
@@ -2185,6 +2161,7 @@ mod tests {
     const GATED_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.gated";
 
     const REPAIR_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.repair";
+    const STEP_UP_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.rotate";
 
     static GATED_SEEN: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 
@@ -2610,5 +2587,28 @@ mod tests {
             };
             assert_eq!(shape(REPAIR_PLUGIN_TOOL), shape(PLAN_PLUGIN_TOOL));
         }
+    }
+
+    #[test]
+    fn a_step_up_fallback_verb_refuses_a_plain_session() {
+        install_fake_policies();
+        crate::tool_roles::install_plugin_tools([(
+            STEP_UP_PLUGIN_TOOL.to_owned(),
+            crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin),
+        )]);
+        crate::tool_roles::install_step_up([STEP_UP_PLUGIN_TOOL]);
+        let mut ctx = make_ctx().with_auth(identity("host_admin"));
+        assert!(authorize_fallback(STEP_UP_PLUGIN_TOOL, &ctx).is_err());
+        ctx.set_step_up(true);
+        assert!(authorize_fallback(STEP_UP_PLUGIN_TOOL, &ctx).is_ok());
+    }
+
+    #[test]
+    fn a_fallback_verb_with_no_verified_caller_is_refused() {
+        install_fake_policies();
+        let mut ctx = make_ctx();
+        ctx.set_caller(None);
+        assert!(authorize_fallback(PLAN_PLUGIN_TOOL, &ctx).is_err());
+        assert!(authorize_fallback(ANY_READ_PLUGIN_TOOL, &ctx).is_ok());
     }
 }

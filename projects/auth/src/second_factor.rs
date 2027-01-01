@@ -58,10 +58,6 @@ fn pending_key(user_id: &str) -> String {
     format!("auth.totp_pending.{user_id}")
 }
 
-fn last_step_key(user_id: &str) -> String {
-    format!("auth.totp_last_step.{user_id}")
-}
-
 fn totp(secret: Vec<u8>, digits: u8) -> Option<Totp> {
     Builder::new()
         .with_algorithm(Algorithm::SHA1)
@@ -82,22 +78,17 @@ fn matching_step(secret: &str, code: &str, now: u64) -> Option<u64> {
     totp(secret.as_bytes().to_vec(), DIGITS)?.check(code.trim(), now)
 }
 
-fn accept(conn: &db::Conn, user_id: &str, secret: &str, code: &str) -> anyhow::Result<bool> {
+fn accept(user_id: &str, secret: &str, code: &str) -> anyhow::Result<bool> {
     let Some(step) = matching_step(secret, code, now_secs()) else {
         return Ok(false);
     };
-    let last =
-        db::settings::get(conn, &last_step_key(user_id))?.and_then(|s| s.parse::<u64>().ok());
-    if last.is_some_and(|last| step <= last) {
-        return Ok(false);
-    }
-    db::settings::set(conn, &last_step_key(user_id), &step.to_string())?;
-    Ok(true)
+    let step_at_millis = i64::try_from(step.saturating_mul(STEP_SECS * 1000))?;
+    db::user_two_factor::claim_totp_step(user_id, step_at_millis)
 }
 
 pub(crate) fn totp_accepted(conn: &db::Conn, user_id: &str, code: &str) -> anyhow::Result<bool> {
     db::settings::secret_get(conn, &active_key(user_id))?
-        .map_or_else(|| Ok(false), |secret| accept(conn, user_id, &secret, code))
+        .map_or_else(|| Ok(false), |secret| accept(user_id, &secret, code))
 }
 
 fn totp_enrolled(conn: &db::Conn, user_id: &str) -> anyhow::Result<bool> {
@@ -118,7 +109,7 @@ impl StepUp for TotpProvider {
         let secret = db::settings::secret_get(&conn, &active_key(user_id))
             .map_err(|_| StepUpRefusal::FactorUnavailable)?
             .ok_or(StepUpRefusal::FactorUnavailable)?;
-        match accept(&conn, user_id, &secret, proof) {
+        match accept(user_id, &secret, proof) {
             Ok(true) => Ok(Factor::Totp),
             Ok(false) => Err(StepUpRefusal::ProofRejected),
             Err(_) => Err(StepUpRefusal::FactorUnavailable),
@@ -279,7 +270,7 @@ fn act(key: &UserKey, body: &SecondFactorBody, ctx: &ToolCtx) -> anyhow::Result<
             let code = needs_code(body)?;
             let pending = db::settings::secret_get(&conn, &pending_key(user_id))?
                 .ok_or_else(|| OrcaError::invalid("start with `enroll`"))?;
-            if !accept(&conn, user_id, &pending, code)? {
+            if !accept(user_id, &pending, code)? {
                 return Err(OrcaError::forbidden("that code does not match").into());
             }
             db::settings::secret_set(&conn, &active_key(user_id), &pending)?;
@@ -294,7 +285,7 @@ fn act(key: &UserKey, body: &SecondFactorBody, ctx: &ToolCtx) -> anyhow::Result<
             let code = needs_code(body)?;
             let active = db::settings::secret_get(&conn, &active_key(user_id))?
                 .ok_or_else(|| OrcaError::not_found("no TOTP factor is enrolled"))?;
-            if !accept(&conn, user_id, &active, code)? {
+            if !accept(user_id, &active, code)? {
                 return Err(OrcaError::forbidden("that code does not match").into());
             }
             db::settings::secret_delete(&conn, &active_key(user_id))?;
@@ -385,10 +376,38 @@ mod tests {
 
     #[test]
     fn a_code_is_never_accepted_twice() {
-        let conn = db::testing::test_conn().unwrap();
+        db::consistent::testing::solo();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        drop(db::open_unencrypted(&path).unwrap());
         let code = code_at(now_secs());
-        assert!(accept(&conn, "u1", &base32_key(), &code).unwrap());
-        assert!(!accept(&conn, "u1", &base32_key(), &code).unwrap());
+        db::with_thread_db_path(&path, || {
+            assert!(accept("u1", &base32_key(), &code).unwrap());
+            assert!(!accept("u1", &base32_key(), &code).unwrap());
+        });
+    }
+
+    #[test]
+    fn parallel_accepts_of_one_code_let_exactly_one_through() {
+        db::consistent::testing::solo();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        drop(db::open_unencrypted(&path).unwrap());
+        let code = code_at(now_secs());
+        let accepted = std::thread::scope(|s| {
+            let workers: [_; 8] = std::array::from_fn(|_| {
+                let (path, code) = (&path, &code);
+                s.spawn(move || {
+                    db::with_thread_db_path(path, || accept("u1", &base32_key(), code).unwrap())
+                })
+            });
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .filter(|ok| *ok)
+                .count()
+        });
+        assert_eq!(accepted, 1);
     }
 
     #[test]

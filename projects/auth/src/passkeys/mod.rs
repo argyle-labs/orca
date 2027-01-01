@@ -701,7 +701,7 @@ fn asserted(
             challenge: &challenge,
         },
         &key,
-        u32::try_from(row.sign_count).unwrap_or(u32::MAX),
+        u32::try_from(row.sign_count)?,
         Assertion {
             client_data_json: &client_data_json,
             authenticator_data: &authenticator_data,

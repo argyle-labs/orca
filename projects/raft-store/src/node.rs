@@ -844,6 +844,47 @@ mod tests {
         voter.shutdown().await
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_totp_step_claimed_once_is_refused_when_claimed_again_via_another_node()
+    -> anyhow::Result<()> {
+        use crate::types::Written;
+        use db::consistent::WriteOutcome;
+        use db::user_two_factor::TotpStep;
+        let root = tempfile::tempdir()?;
+        let router = InProcessRouter::default();
+        let tables = ConsistentTables::default().with(db::consistent::registered::<TotpStep>()?);
+        let start = |id: NodeId| {
+            let mut config = NodeConfig::new(id, system(id), root.path().join(system(id)))
+                .with_expected_members((1..=2).map(|id| (id, system(id))))
+                .with_tables(tables.clone());
+            config.schema = "CREATE TABLE IF NOT EXISTS user_totp_steps (user_id TEXT PRIMARY KEY, last_step_at INTEGER NOT NULL)";
+            RaftNode::start(config, RaftTransport::InProcess(router.clone()))
+        };
+        let voter = start(1).await?;
+        let learner = start(2).await?;
+        voter
+            .client()
+            .initialize(BTreeMap::from([(1, member(1))]))
+            .await?;
+        voter.wait_for_applied(1, Duration::from_secs(10)).await?;
+        voter.client().add_learner(2, member(2)).await?;
+        let now = utils::time::now_millis_since_epoch();
+        let claim = TableOp::upsert(&TotpStep {
+            user_id: "u1".to_owned(),
+            last_step_at: now - now % 30_000,
+        })?;
+        assert!(matches!(
+            voter.client().write(claim.clone()).await?,
+            Written::Applied { outcomes, .. } if outcomes == [WriteOutcome::Applied]
+        ));
+        assert!(matches!(
+            learner.client().write(claim).await?,
+            Written::Applied { outcomes, .. } if outcomes == [WriteOutcome::Rejected]
+        ));
+        learner.shutdown().await?;
+        voter.shutdown().await
+    }
+
     #[test]
     fn a_lagging_learner_is_not_promoted_and_a_caught_up_one_is() {
         use crate::handler::{PROMOTION_LAG, promotable};

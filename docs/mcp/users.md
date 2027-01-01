@@ -1,5 +1,36 @@
 # users
 
+## `users_bootstrap_create`
+
+Record one of the bootstrap of users by `id`.
+
+REST: `POST /v1/users/{id}/bootstrap` (`users_bootstrap_create`)
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `deviceAccess` | `DeviceAccess or null` | no | Device access an invitee is meant to get. |
+| `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
+| `email` | `string or null` | no | The user's email; on an invite, an email or E.164 phone number to deliver the link to. |
+| `expiresIn` | `string or null` | no | An invite's lifetime as `<n>h` or `<n>d`, at most 30d; 7d when omitted. |
+| `id` | `string (uuid)` | yes |  |
+| `invite` | `string or null or object` | no | Sign up with this invite token instead of a password; needs no caller. |
+| `maxUses` | `integer or null` | no | How many accounts an invite can create, 1 to 100; 1 when omitted. |
+| `note` | `string or null` | no | An invite's private note for admins. |
+| `password` | `string or null or object` | no | Required for an `active` user. Write-only: it is never returned. |
+| `role` | `RoleName` | yes | One of: `any`, `read`, `read-only`, `member`, `user`, `admin`, `super-admin`. |
+| `state` | `UserState or null` | no | `invited` when omitted, or `active`. One of: `invited`, `active`, `disabled`, `unknown`. |
+| `username` | `string or null` | no | Required for an `active` user. |
+
+### Output (`Mutation_for_OrcaUser`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `OrcaUser` | no | A person who signs in to orca: their role, state, tokens and profiles. An invite is a user in the `invited` state. |
+
 ## `users_bulk_patch`
 
 Plan a PATCH of every users a filter matches, then apply the plan by `planId`.

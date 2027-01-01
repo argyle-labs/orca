@@ -631,7 +631,7 @@ async fn cmd_mesh(action: MeshAction, env: &OrcaEnv) -> Result<()> {
             say(&out.token)?;
             say_err(format_args!(
                 "  single-use; expires at {} — on the joiner run `orca mesh join <this-host> --token -` and paste it",
-                out.expires_at
+                out.expires_at.to_rfc3339()
             ))
         }
         MeshAction::List => mesh::cli::cmd_mesh_list(),

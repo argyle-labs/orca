@@ -138,7 +138,7 @@ Read accounts.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `createdAt` | `integer (int64)` | yes |  |
+| `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `enabled` | `boolean` | yes |  |
 | `id` | `string (uuid)` | yes |  |
 | `kind` | `AccountKind` | yes | One of: `os_user`, `app_user`, `api_key`, `service_token`, `ssh_key`, `unknown`. |
@@ -151,7 +151,7 @@ Read accounts.
 | `state` | `AccountState` | yes | One of: `pending`, `active`. |
 | `tags` | `string[]` | yes |  |
 | `unitId` | `string (uuid)` | yes |  |
-| `updatedAt` | `integer (int64)` | yes |  |
+| `updatedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 
 #### Errors
 
@@ -502,7 +502,7 @@ The account fields to set; every omitted field is left as it is.
 |---|---|---|---|
 | `accountId` | `string (uuid)` | yes |  |
 | `consumerUnitId` | `string (uuid)` | yes |  |
-| `createdAt` | `integer (int64)` | yes |  |
+| `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `provider` | `string` | yes |  |
 | `setting` | `string` | yes |  |
 
@@ -566,7 +566,7 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 | `confirmation` | `Confirmation` | no | What the operator must do before `activities.patch` runs the plan. |
 | `detailed` | `boolean` | yes | Whether `changes` is a real enumeration. False = the generic gate response; the verb refused nothing, it simply cannot yet describe itself. |
 | `dryRun` | `boolean` | yes | Always `true`. Nothing was changed. |
-| `expiresAtMs` | `integer or null` | no | Unix milliseconds after which `activities.patch` answers `plan_expired`. |
+| `expiresAt` | `Timestamp or null` | no | When `activities.patch` starts answering `plan_expired`. |
 | `howToExecute` | `string` | yes | How to actually apply it. |
 | `inputs` | `JsonAny` | yes | The arguments as received, echoed so an operator can confirm the inputs before opting in, with every secret-shaped field redacted (the key is kept, the value replaced — see [`ExecutionPlan::generic`]). Free-form by nature — it is whatever this verb's Args are — which is what `JsonAny` is for. |
 | `planId` | `string or null` | no | Pass to `activities.patch` to run exactly this plan. Absent when the plan was not recorded, e.g. on a nested call. |
@@ -596,10 +596,10 @@ Something about a resource that needs attention, with its cause and the actions 
 | `error` | `string or null` | no |  |
 | `id` | `string (uuid)` | yes |  |
 | `secretRef` | `string` | yes |  |
-| `startedAt` | `integer (int64)` | yes |  |
+| `startedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `status` | `JournalStatus` | yes | One of: `running`, `rotated`, `failed`, `rolled_back`, `rollback_incomplete`, `recovered`. |
 | `step` | `JournalStep` | yes | One of: `started`, `stored`, `applied`, `verified`, `rolling_back`, `done`. |
-| `updatedAt` | `integer (int64)` | yes |  |
+| `updatedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 
 ## Example
 

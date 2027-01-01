@@ -251,7 +251,7 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 | `confirmation` | `Confirmation` | no | What the operator must do before `activities.patch` runs the plan. |
 | `detailed` | `boolean` | yes | Whether `changes` is a real enumeration. False = the generic gate response; the verb refused nothing, it simply cannot yet describe itself. |
 | `dryRun` | `boolean` | yes | Always `true`. Nothing was changed. |
-| `expiresAtMs` | `integer or null` | no | Unix milliseconds after which `activities.patch` answers `plan_expired`. |
+| `expiresAt` | `Timestamp or null` | no | When `activities.patch` starts answering `plan_expired`. |
 | `howToExecute` | `string` | yes | How to actually apply it. |
 | `inputs` | `JsonAny` | yes | The arguments as received, echoed so an operator can confirm the inputs before opting in, with every secret-shaped field redacted (the key is kept, the value replaced — see [`ExecutionPlan::generic`]). Free-form by nature — it is whatever this verb's Args are — which is what `JsonAny` is for. |
 | `planId` | `string or null` | no | Pass to `activities.patch` to run exactly this plan. Absent when the plan was not recorded, e.g. on a nested call. |

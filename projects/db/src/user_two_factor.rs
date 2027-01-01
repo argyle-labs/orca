@@ -5,6 +5,8 @@ use contract::risk::Risk;
 use contract::step_up::UserTwoFactor;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::consistent::{Consistent, WriteOutcome};
+
 pub fn get(conn: &Connection, user_id: &str) -> Result<UserTwoFactor> {
     let row = conn
         .query_row(
@@ -48,6 +50,38 @@ pub fn put(conn: &Connection, user_id: &str, setting: &UserTwoFactor) -> Result<
     Ok(())
 }
 
+const TOTP_STEP_MILLIS: i64 = 30_000;
+const STEPS_AHEAD: i64 = 3;
+
+#[orca::object(
+    no_schema,
+    eq,
+    verbatim,
+    replicate(crate = ::orca, tier = "consistent", table = "user_totp_steps", pk = "user_id", mutable = "last_step_at", verify = steps_forward, admit = near_the_clock, delete = "append_only")
+)]
+#[derive(orca::SqlRow)]
+#[sql(table = "user_totp_steps", key = "user_id")]
+pub struct TotpStep {
+    pub user_id: String,
+    pub last_step_at: i64,
+}
+
+fn steps_forward(_: &Connection, before: Option<&TotpStep>, row: &TotpStep) -> bool {
+    before.is_none_or(|before| row.last_step_at > before.last_step_at)
+}
+
+fn near_the_clock(_: &Connection, row: &TotpStep) -> bool {
+    row.last_step_at <= utils::time::now_millis_since_epoch() + STEPS_AHEAD * TOTP_STEP_MILLIS
+}
+
+pub fn claim_totp_step(user_id: &str, step_at_millis: i64) -> Result<bool> {
+    let step = TotpStep {
+        user_id: user_id.to_owned(),
+        last_step_at: step_at_millis,
+    };
+    Ok(Consistent::<TotpStep>::upsert(&step)? == WriteOutcome::Applied)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,5 +111,74 @@ mod tests {
         s.step_up_tools.clear();
         put(&conn, &uid, &s).unwrap();
         assert_eq!(get(&conn, &uid).unwrap(), s);
+    }
+
+    fn in_solo_db(test: impl FnOnce(&std::path::Path)) {
+        crate::consistent::testing::solo();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        drop(crate::open_unencrypted(&path).unwrap());
+        crate::with_thread_db_path(&path, || test(&path));
+    }
+
+    #[test]
+    fn a_totp_step_is_claimed_once_and_only_forward() {
+        in_solo_db(|_| {
+            let uid = utils::id::new();
+            assert!(claim_totp_step(&uid, 3_000_000).unwrap());
+            assert!(!claim_totp_step(&uid, 3_000_000).unwrap());
+            assert!(!claim_totp_step(&uid, 2_970_000).unwrap());
+            assert!(claim_totp_step(&uid, 3_030_000).unwrap());
+        });
+    }
+
+    #[test]
+    fn deleting_a_user_deletes_its_totp_step() {
+        in_solo_db(|path| {
+            let uid = utils::id::new();
+            let conn = crate::open_unencrypted(path).unwrap();
+            crate::testing::insert_user(&conn, &uid, "alice", "member", "2026-12-31T00:00:00.000Z");
+            assert!(claim_totp_step(&uid, 3_000_000).unwrap());
+            conn.execute("DELETE FROM users WHERE id = ?1", params![uid])
+                .unwrap();
+            let left: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM user_totp_steps WHERE user_id = ?1",
+                    params![uid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(left, 0);
+        });
+    }
+
+    #[test]
+    fn the_leader_refuses_a_step_past_its_clock_and_a_partial_update() {
+        let conn = test_conn().unwrap();
+        let tables = crate::consistent::ConsistentTables::registered();
+        let claim = |at: i64| {
+            crate::consistent::TableOp::upsert(&TotpStep {
+                user_id: "u1".to_owned(),
+                last_step_at: at,
+            })
+            .unwrap()
+        };
+        let now = utils::time::now_millis_since_epoch();
+        assert!(
+            tables
+                .validate(&conn, &claim(now + STEPS_AHEAD * TOTP_STEP_MILLIS - 1_000))
+                .is_ok()
+        );
+        assert!(
+            tables
+                .validate(&conn, &claim(now + (STEPS_AHEAD + 1) * TOTP_STEP_MILLIS))
+                .is_err()
+        );
+        let partial = crate::consistent::TableOp::update(&TotpStep {
+            user_id: "u1".to_owned(),
+            last_step_at: now,
+        })
+        .unwrap();
+        assert!(tables.validate(&conn, &partial).is_err());
     }
 }

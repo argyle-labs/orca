@@ -20,8 +20,8 @@ pub fn federation_client_config(
         .context("build federation client TLS config")?;
     let mut config = tls::client_config(tls::TlsVersions::Tls13)?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(PinnedServer {
-            ca_fp: ca_fp.to_owned(),
+        .with_custom_certificate_verifier(Arc::new(PinnedCa {
+            pins: CaPins::Fixed(ca_fp.to_owned()),
         }))
         .with_client_cert_resolver(crate::single_cert_resolver(certified));
     config.alpn_protocols = crate::mesh_tls::alpn_list(alpn);
@@ -40,7 +40,9 @@ pub fn federation_server_config(
     let resolver =
         crate::mesh_tls::HotReloadResolver::new(pki_dir, crate::mesh_tls::Surface::Federation);
     let mut config = tls::server_config(tls::TlsVersions::Tls13)?
-        .with_client_cert_verifier(Arc::new(PinnedClient { admitted }))
+        .with_client_cert_verifier(Arc::new(PinnedCa {
+            pins: CaPins::Admitted(admitted),
+        }))
         .with_cert_resolver(Arc::new(resolver));
     config.alpn_protocols = crate::mesh_tls::alpn_list(alpn);
     Ok(config)
@@ -72,37 +74,30 @@ fn other_error(e: impl std::fmt::Display) -> rustls::Error {
     rustls::Error::General(e.to_string())
 }
 
-fn schemes() -> Vec<SignatureScheme> {
-    tls::crypto_provider()
-        .signature_verification_algorithms
-        .supported_schemes()
-}
-
-fn tls12_refused() -> Result<HandshakeSignatureValid, rustls::Error> {
-    Err(rustls::Error::General(
-        "federation speaks TLS 1.3 only".to_owned(),
-    ))
-}
-
-fn tls13(
-    message: &[u8],
-    cert: &CertificateDer<'_>,
-    dss: &DigitallySignedStruct,
-) -> Result<HandshakeSignatureValid, rustls::Error> {
-    rustls::crypto::verify_tls13_signature(
-        message,
-        cert,
-        dss,
-        &tls::crypto_provider().signature_verification_algorithms,
-    )
+#[derive(Debug)]
+enum CaPins {
+    Fixed(String),
+    Admitted(AdmittedCaPins),
 }
 
 #[derive(Debug)]
-struct PinnedServer {
-    ca_fp: String,
+struct PinnedCa {
+    pins: CaPins,
 }
 
-impl ServerCertVerifier for PinnedServer {
+impl PinnedCa {
+    fn roots(
+        &self,
+        intermediates: &[CertificateDer<'_>],
+    ) -> Result<Arc<rustls::RootCertStore>, rustls::Error> {
+        match &self.pins {
+            CaPins::Fixed(ca_fp) => pinned_roots(intermediates, std::slice::from_ref(ca_fp)),
+            CaPins::Admitted(admitted) => pinned_roots(intermediates, &admitted()),
+        }
+    }
+}
+
+impl ServerCertVerifier for PinnedCa {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
@@ -111,9 +106,8 @@ impl ServerCertVerifier for PinnedServer {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let roots = pinned_roots(intermediates, std::slice::from_ref(&self.ca_fp))?;
         rustls::client::WebPkiServerVerifier::builder_with_provider(
-            roots,
+            self.roots(intermediates)?,
             Arc::new(tls::crypto_provider()),
         )
         .build()
@@ -129,7 +123,9 @@ impl ServerCertVerifier for PinnedServer {
         _cert: &CertificateDer<'_>,
         _dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        tls12_refused()
+        Err(rustls::Error::General(
+            "federation speaks TLS 1.3 only".to_owned(),
+        ))
     }
 
     fn verify_tls13_signature(
@@ -138,24 +134,22 @@ impl ServerCertVerifier for PinnedServer {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        tls13(message, cert, dss)
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &tls::crypto_provider().signature_verification_algorithms,
+        )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        schemes()
+        tls::crypto_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 
-#[derive(Debug)]
-struct PinnedClient {
-    admitted: AdmittedCaPins,
-}
-
-impl ClientCertVerifier for PinnedClient {
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        schemes()
-    }
-
+impl ClientCertVerifier for PinnedCa {
     fn root_hint_subjects(&self) -> &[DistinguishedName] {
         &[]
     }
@@ -166,9 +160,8 @@ impl ClientCertVerifier for PinnedClient {
         intermediates: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> Result<ClientCertVerified, rustls::Error> {
-        let roots = pinned_roots(intermediates, &(self.admitted)())?;
         rustls::server::WebPkiClientVerifier::builder_with_provider(
-            roots,
+            self.roots(intermediates)?,
             Arc::new(tls::crypto_provider()),
         )
         .build()
@@ -178,11 +171,11 @@ impl ClientCertVerifier for PinnedClient {
 
     fn verify_tls12_signature(
         &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        tls12_refused()
+        ServerCertVerifier::verify_tls12_signature(self, message, cert, dss)
     }
 
     fn verify_tls13_signature(
@@ -191,7 +184,11 @@ impl ClientCertVerifier for PinnedClient {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        tls13(message, cert, dss)
+        ServerCertVerifier::verify_tls13_signature(self, message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        ServerCertVerifier::supported_verify_schemes(self)
     }
 }
 

@@ -12,6 +12,7 @@ pub const PROBE: ConsistentTable = ConsistentTable {
     mutable: &["value"],
     on_apply: None,
     verify: None,
+    admit: None,
     delete: DeletePolicy::Verified,
     expires: None,
     node_only_read: false,

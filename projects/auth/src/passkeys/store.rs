@@ -283,11 +283,13 @@ pub fn take_as(member: &str, id: &str, kind: CeremonyKind, user_id: &str) -> Res
         ))
         .into());
     }
-    let row = Ceremonies::take(&id)?.ok_or_else(refused)?;
-    if row.kind != kind
-        || row.user_id != user_id
-        || row.expires_at <= utils::time::now_millis_since_epoch()
-    {
+    let row = Ceremonies::take_matching(&[
+        ("id", db::table::value(id)?),
+        ("user_id", db::table::value(user_id)?),
+        ("kind", db::table::value(&kind)?),
+    ])?
+    .ok_or_else(refused)?;
+    if row.expires_at <= utils::time::now_millis_since_epoch() {
         return Err(refused().into());
     }
     Ok(row)

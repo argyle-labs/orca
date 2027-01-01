@@ -180,6 +180,7 @@ struct ConsistentAttr {
     mutable: Vec<String>,
     on_apply: Option<syn::Path>,
     verify: Option<syn::Path>,
+    admit: Option<syn::Path>,
     delete: DeleteAttr,
     expires: Option<String>,
     node_only_read: bool,
@@ -238,6 +239,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
     let mut mutable = Vec::new();
     let mut on_apply = None;
     let mut verify = None;
+    let mut admit = None;
     let mut delete = DeleteAttr::Verified;
     let mut expires = None;
     let mut node_only_read = false;
@@ -253,6 +255,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
             "crate" => crate_path = Some(parse_path(&nv.value)?),
             "on_apply" => on_apply = Some(parse_path(&nv.value)?),
             "verify" => verify = Some(parse_path(&nv.value)?),
+            "admit" => admit = Some(parse_path(&nv.value)?),
             "delete" => delete = DeleteAttr::parse(&nv.value)?,
             "expires" => expires = Some(replicate_string(&nv.value)?),
             "node_only_read" => node_only_read = replicate_bool(&nv.value)?,
@@ -274,6 +277,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
         mutable,
         on_apply,
         verify,
+        admit,
         delete,
         expires,
         node_only_read,
@@ -288,28 +292,9 @@ fn optional(value: Option<impl quote::ToTokens>) -> TokenStream2 {
     )
 }
 
-fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<TokenStream2> {
-    let ty = &input.ident;
-    let field_names: Vec<String> = named_fields(input)?
-        .iter()
-        .filter_map(|f| f.ident.as_ref().map(ToString::to_string))
-        .collect();
-    require_field(&field_names, ty, "pk", &cfg.pk)?;
-    for f in &cfg.mutable {
-        require_field(&field_names, ty, "mutable", f)?;
-    }
-    if let Some(f) = &cfg.expires {
-        require_field(&field_names, ty, "expires", f)?;
-    }
+fn consistent_verify(ty: &Ident, cfg: &ConsistentAttr) -> (TokenStream2, TokenStream2) {
     let crate_path = &cfg.crate_path;
-    let table = &cfg.table;
-    let pk = &cfg.pk;
-    let mutable = &cfg.mutable;
-    let delete = cfg.delete.variant();
-    let expires = optional(cfg.expires.as_ref());
-    let node_only_read = cfg.node_only_read;
-    let on_apply = optional(cfg.on_apply.as_ref());
-    let (verify_fn, verify) = cfg.verify.as_ref().map_or_else(
+    cfg.verify.as_ref().map_or_else(
         || (quote! {}, quote! { ::std::option::Option::None }),
         |check| {
             let checked = if cfg.delete == DeleteAttr::Verified {
@@ -350,10 +335,56 @@ fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<T
                 quote! { ::std::option::Option::Some(__consistent_verify) },
             )
         },
-    );
+    )
+}
+
+fn consistent_admit(ty: &Ident, cfg: &ConsistentAttr) -> (TokenStream2, TokenStream2) {
+    let crate_path = &cfg.crate_path;
+    cfg.admit.as_ref().map_or_else(
+        || (quote! {}, quote! { ::std::option::Option::None }),
+        |check| {
+            (
+                quote! {
+                    fn __consistent_admit(
+                        conn: &#crate_path::rusqlite::Connection,
+                        row: &[#crate_path::rusqlite::types::Value],
+                    ) -> bool {
+                        ::db::consistent::row_of::<#ty>(conn, row).is_ok_and(|row| #check(conn, &row))
+                    }
+                },
+                quote! { ::std::option::Option::Some(__consistent_admit) },
+            )
+        },
+    )
+}
+
+fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<TokenStream2> {
+    let ty = &input.ident;
+    let field_names: Vec<String> = named_fields(input)?
+        .iter()
+        .filter_map(|f| f.ident.as_ref().map(ToString::to_string))
+        .collect();
+    require_field(&field_names, ty, "pk", &cfg.pk)?;
+    for f in &cfg.mutable {
+        require_field(&field_names, ty, "mutable", f)?;
+    }
+    if let Some(f) = &cfg.expires {
+        require_field(&field_names, ty, "expires", f)?;
+    }
+    let crate_path = &cfg.crate_path;
+    let table = &cfg.table;
+    let pk = &cfg.pk;
+    let mutable = &cfg.mutable;
+    let delete = cfg.delete.variant();
+    let expires = optional(cfg.expires.as_ref());
+    let node_only_read = cfg.node_only_read;
+    let on_apply = optional(cfg.on_apply.as_ref());
+    let (verify_fn, verify) = consistent_verify(ty, cfg);
+    let (admit_fn, admit) = consistent_admit(ty, cfg);
     Ok(quote! {
         const _: () = {
             #verify_fn
+            #admit_fn
 
             #crate_path::inventory::submit! {
                 #crate_path::ConsistentTable {
@@ -363,6 +394,7 @@ fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<T
                     mutable: &[ #( #mutable ),* ],
                     on_apply: #on_apply,
                     verify: #verify,
+                    admit: #admit,
                     delete: #crate_path::DeletePolicy::#delete,
                     expires: #expires,
                     node_only_read: #node_only_read,
@@ -829,7 +861,6 @@ impl<'a> ReplicationAttr<'a> {
         let cfg = &self.cfg;
         if cfg.fixed.is_empty() {
             return Ok(quote! {
-                let __supersedes = false;
                 let __owner: ::std::option::Option<()> = ::std::option::Option::None;
             });
         }
@@ -862,6 +893,7 @@ impl<'a> ReplicationAttr<'a> {
             );
             continue;
         };
+        let owner_tys = self.tys_of(&owner_columns)?;
         let (matching, conflicting) = self.seal_arms(&owner_vars, refuse);
         Ok(quote! {
             let __local = conn
@@ -869,8 +901,8 @@ impl<'a> ReplicationAttr<'a> {
                     ::std::result::Result::Ok(( #( r.get::<_, #tys>(#idx)?, )* ))
                 })
                 .optional()?;
-            let (__supersedes, __owner) = match __local {
-                ::std::option::Option::None => (false, ::std::option::Option::None),
+            let __owner: ::std::option::Option<( #( #owner_tys, )* )> = match __local {
+                ::std::option::Option::None => ::std::option::Option::None,
                 ::std::option::Option::Some(( #( #vars, )* ))
                     if #( row.#fixed_idents == #fixed_vars )&&* => { #matching }
                 ::std::option::Option::Some(( #( #vars, )* )) => { #conflicting }
@@ -887,56 +919,31 @@ impl<'a> ReplicationAttr<'a> {
         let crate_path = &cfg.crate_path;
         let table = &cfg.table;
         let pk_ident = &self.pk_ident;
+        let keep_local_owner = quote! { ::std::option::Option::Some(( #( #owner_vars, )* )) };
         if cfg.is_sealed() {
             (
                 quote! {
-                    if row.sealed_by == __local_sealed_by
-                        && #crate_path::replicate_table::seal_is_earlier(
-                            (&__local_sealed_at, &__local_sealed_by),
-                            (&row.sealed_at, &row.sealed_by),
-                        )
-                    {
-                        (false, ::std::option::Option::None)
-                    } else {
-                        (false, ::std::option::Option::Some(( #( #owner_vars, )* )))
-                    }
-                },
-                quote! {
-                    if #crate_path::replicate_table::seal_is_earlier(
-                        (&row.sealed_at, &row.sealed_by),
-                        (&__local_sealed_at, &__local_sealed_by),
-                    ) {
+                    if row.sealed_by != __local_sealed_by {
                         #crate_path::replicate_table::audit_reject(
                             #table,
                             &row.#pk_ident,
-                            "an earlier sealed row replaces a conflicting local row",
+                            "re-seal by a member other than the original sealer refused",
                         );
-                        (true, ::std::option::Option::None)
+                        continue;
+                    }
+                    if #crate_path::replicate_table::seal_is_earlier(
+                        (&__local_sealed_at, &__local_sealed_by),
+                        (&row.sealed_at, &row.sealed_by),
+                    ) {
+                        ::std::option::Option::None
                     } else {
-                        #refuse
+                        #keep_local_owner
                     }
                 },
-            )
-        } else {
-            (
-                quote! { (false, ::std::option::Option::Some(( #( #owner_vars, )* ))) },
                 refuse,
             )
-        }
-    }
-
-    fn superseded_delete(&self) -> TokenStream2 {
-        let cfg = &self.cfg;
-        if cfg.fixed.is_empty() {
-            return quote! {};
-        }
-        let crate_path = &cfg.crate_path;
-        let pk_ident = &self.pk_ident;
-        let delete_sql = format!("DELETE FROM {} WHERE {} = ?1", cfg.table, cfg.pk);
-        quote! {
-            if __supersedes {
-                conn.execute(#delete_sql, #crate_path::rusqlite::params![row.#pk_ident])?;
-            }
+        } else {
+            (keep_local_owner, refuse)
         }
     }
 
@@ -1017,7 +1024,6 @@ impl<'a> ReplicationAttr<'a> {
         let seal_guard = self.seal_guard();
         let ca_signature_guard = self.ca_signature_guard();
         let fixed_guard = self.fixed_guard()?;
-        let superseded_delete = self.superseded_delete();
         let max_on_skip = self.max_on_skip();
         Ok(quote! {
             fn __replicate_merge(
@@ -1041,8 +1047,7 @@ impl<'a> ReplicationAttr<'a> {
                     let existing: ::std::option::Option<::std::string::String> = conn
                         .query_row(#lww_select_sql, #lww_lookup_params, |r| r.get(0))
                         .optional()?;
-                    if !__supersedes
-                        && let ::std::option::Option::Some(local) = &existing
+                    if let ::std::option::Option::Some(local) = &existing
                         && !#crate_path::replicate_table::lww_str_is_newer(&row.#lww_ident, local)
                     {
                         #max_on_skip
@@ -1050,7 +1055,6 @@ impl<'a> ReplicationAttr<'a> {
                     }
                     #poison_guard
                     #protected_guard
-                    #superseded_delete
                     match conn.execute(
                         #insert_sql,
                         #crate_path::rusqlite::params![ #( #param_exprs, )* ],
