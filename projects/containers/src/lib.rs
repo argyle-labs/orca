@@ -240,6 +240,46 @@ fn publish_audit()
 
 pub fn register_audit() {
     contract::diagnostics::register_audit(PUBLISH_AUDIT, publish_audit);
+    contract::topology::register_collector(Arc::new(LocalContainerClaims));
+}
+
+struct LocalContainerClaims;
+
+const fn claim_state(state: ContainerState) -> Option<&'static str> {
+    match state {
+        ContainerState::Running | ContainerState::Starting | ContainerState::Stopping => {
+            Some("running")
+        }
+        ContainerState::Paused => Some("paused"),
+        ContainerState::Created | ContainerState::Exited | ContainerState::Dead => Some("stopped"),
+        ContainerState::Unknown => None,
+    }
+}
+
+fn claim_of(c: &Container) -> contract::TopologyClaim {
+    contract::TopologyClaim {
+        kind: "container".to_owned(),
+        id: c.id.clone(),
+        name: c.name.clone(),
+        provider: c.runtime.as_str().to_owned(),
+        provider_instance: "local".to_owned(),
+        image: c.image.clone(),
+        labels: c.labels.iter().cloned().collect(),
+        state: claim_state(c.state).map(str::to_owned),
+        ..contract::TopologyClaim::default()
+    }
+}
+
+#[orca::async_trait::async_trait]
+impl contract::topology::TopologyCollector for LocalContainerClaims {
+    fn name(&self) -> &str {
+        "containers"
+    }
+
+    async fn collect_claims(&self) -> anyhow::Result<Vec<contract::TopologyClaim>> {
+        let (_, rows, _) = collect_locally().await?;
+        Ok(rows.iter().map(claim_of).collect())
+    }
 }
 
 async fn collect_locally() -> anyhow::Result<LocalListing> {
