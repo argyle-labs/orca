@@ -37,7 +37,6 @@ db = { workspace = true, default-features = true }
 identities = { workspace = true }
 notifications = { workspace = true, default-features = true }
 futures = { workspace = true }
-rusqlite = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }

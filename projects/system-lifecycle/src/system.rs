@@ -339,8 +339,8 @@ pub(crate) fn addresses_this_system(id: &str, ctx: &contract::ToolCtx) -> anyhow
 
 fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
     let daemon = daemon::collect_runtime_status(&utils::state::state_path_in(&ctx.config.app_dir))?;
-    let conn = db::open_default()?;
-    let display_name = db::host_addressing::list_host_addressing(&conn)?
+    let display_name = db::Db::process()
+        .read(db::host_addressing::list_host_addressing)?
         .into_iter()
         .map(HostChannel::from)
         .find(|c| c.kind == "display_name")
@@ -562,8 +562,8 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
         current().map_or_else(TopologyFacts::default, |snap| TopologyFacts::from(&*snap));
     let diagnostic = diagnostic::collect(&ctx.config)?;
 
-    let conn = db::open_default()?;
-    let channels: Vec<HostChannel> = db::host_addressing::list_host_addressing(&conn)?
+    let channels: Vec<HostChannel> = db::Db::process()
+        .read(db::host_addressing::list_host_addressing)?
         .into_iter()
         .map(Into::into)
         .collect();
