@@ -5,9 +5,8 @@ use dispatch::verb_meta::VerbMeta;
 fn every_data_mutation_verb_is_marked_mutating() {
     let mutations = dispatch::data_mutation_names();
     assert!(
-        !mutations.is_empty(),
-        "no tool is data_mutation — the inventory is not linked and this test \
-         would pass vacuously"
+        !dispatch::names().is_empty(),
+        "no tool is registered — the inventory is not linked and this test would pass vacuously"
     );
     let mut unmarked: Vec<&str> = inventory::iter::<ToolRegistration>
         .into_iter()

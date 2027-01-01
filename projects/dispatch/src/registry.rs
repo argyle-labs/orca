@@ -7,8 +7,6 @@ use anyhow::Result;
 use utils::sync::LockExt;
 
 #[cfg(feature = "server")]
-pub const PEER_HEADER: &str = "x-orca-peer";
-
 #[cfg(feature = "server")]
 #[derive(Clone, Debug, Copy)]
 pub struct UnboundCaller;
@@ -232,42 +230,15 @@ pub fn dynamic_owns(name: &str) -> bool {
     dynamic_tool_defs().contains(name)
 }
 
-pub const AMBIENT_PEER_KEY: &str = "peer";
 pub const SYSTEM_ID_KEY: &str = "systemId";
 pub(crate) const AMBIENT_CORRELATION_KEY: &str = "correlation_id";
 
-pub(crate) fn peer_selector(
-    raw: Option<&Value>,
-) -> std::result::Result<Option<String>, contract::OrcaError> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let Some(s) = raw.as_str() else {
-        return Err(invalid_peer("a peer selector must be a string"));
-    };
-    match s.trim() {
-        "" => Err(invalid_peer(
-            "a blank peer selector does not mean this system; omit it to run here",
-        )),
-        s => Ok(Some(s.to_owned())),
-    }
-}
+pub type Ambient = (Value, Option<String>);
 
-fn invalid_peer(why: &str) -> contract::OrcaError {
-    contract::OrcaError::invalid(format!("{AMBIENT_PEER_KEY}: {why}"))
-        .with_code(contract::ErrorCode::ArgsInvalid)
-}
-
-pub type Ambient = (Value, Option<String>, Option<String>);
-
-pub fn take_ambient(mut args: Value) -> std::result::Result<Ambient, contract::OrcaError> {
-    let peer = peer_selector(
-        args.as_object_mut()
-            .and_then(|obj| obj.remove(AMBIENT_PEER_KEY))
-            .as_ref(),
-    )?;
+#[must_use]
+pub fn take_ambient(mut args: Value) -> Ambient {
     let correlation_id = take_correlation_id(&mut args);
-    Ok((args, peer, correlation_id))
+    (args, correlation_id)
 }
 
 fn take_correlation_id(args: &mut Value) -> Option<String> {
@@ -275,25 +246,6 @@ fn take_correlation_id(args: &mut Value) -> Option<String> {
         .remove(AMBIENT_CORRELATION_KEY)
         .and_then(|v| v.as_str().map(str::trim).map(str::to_owned))
         .filter(|s| !s.is_empty())
-}
-
-fn advertise_ambient(mut schema: Value, remote_ok: bool) -> Value {
-    if !remote_ok {
-        return schema;
-    }
-    let Some(obj) = schema.as_object_mut() else {
-        return schema;
-    };
-    let props = obj.entry("properties").or_insert_with(|| json!({}));
-    if let Some(props) = props.as_object_mut() {
-        props.entry(AMBIENT_PEER_KEY).or_insert_with(|| {
-            json!({
-                "type": "string",
-                "description": "Optional. Run this tool on a remote system over the mesh — universal peer-dispatch. Accepts the peer's machine_id (peer_id), hostname/display name, or LAN address (any of the three). Prefer the stable machine_id — the display name is mutable and can duplicate, in which case a name/addr selector is rejected as ambiguous and you must use the machine_id. Omit to run on the local host."
-            })
-        });
-    }
-    schema
 }
 
 pub(crate) fn declares_system(name: &str) -> bool {
@@ -373,7 +325,7 @@ pub fn mcp_definitions() -> Vec<Value> {
                 "id": t.id(),
                 "name": t.name(),
                 "description": t.description(),
-                "inputSchema": advertise_ambient(t.input_schema(), t.remote_ok()),
+                "inputSchema": t.input_schema(),
                 "annotations": crate::verb_meta::VerbMeta::of_tool(t.as_ref()).mcp_annotations(),
             })
         })
@@ -564,11 +516,14 @@ fn unverifiable_dry_run(name: &str, ctx: &ToolCtx) -> contract::OrcaError {
 
 fn authorize_fallback(name: &str, ctx: &ToolCtx) -> Result<()> {
     authorize_fallback_role(name, ctx)?;
-    if crate::tool_roles::second_factor_missing(
-        crate::tool_roles::requires_fresh_second_factor(name),
+    if let Some(needed) = crate::tool_roles::missing_factor(
+        tool_registry::Needs {
+            step_up: false,
+            second_factor: crate::tool_roles::requires_fresh_second_factor(name),
+        },
         ctx,
     ) {
-        return Err(contract::refusal::denied(name, "requires a verified second factor").into());
+        return Err(contract::refusal::denied(name, &format!("this needs {needed}")).into());
     }
     Ok(())
 }
@@ -645,7 +600,7 @@ pub async fn run_on_system(
 pub(crate) async fn forward_to_peer(
     peer: &str,
     name: &str,
-    mut args: Value,
+    args: Value,
     ctx: &ToolCtx,
 ) -> Result<Value> {
     let svc = ctx
@@ -654,9 +609,6 @@ pub(crate) async fn forward_to_peer(
             anyhow::anyhow!("unknown tool: {name} (no mesh transport to reach peer {peer})")
         })?;
     let dry_run = tool_registry::dry_run_requested(&args)?;
-    if let Some(obj) = args.as_object_mut() {
-        obj.remove(AMBIENT_PEER_KEY);
-    }
     let result = svc
         .exec(
             peer,
@@ -1602,14 +1554,11 @@ mod tests {
     }
 
     #[test]
-    fn take_ambient_strips_peer_and_correlation_keys() {
-        let (clean, peer, cid) = take_ambient(json!({
-            "peer": "host-a",
+    fn take_ambient_strips_the_correlation_key() {
+        let (clean, cid) = take_ambient(json!({
             "correlation_id": "abc-123",
             "secure": true
-        }))
-        .unwrap();
-        assert_eq!(peer.as_deref(), Some("host-a"));
+        }));
         assert_eq!(cid.as_deref(), Some("abc-123"));
         assert_eq!(clean, json!({ "secure": true }));
     }
@@ -1652,54 +1601,12 @@ mod tests {
 
     #[test]
     fn take_ambient_missing_yields_none() {
-        let (clean, peer, cid) = take_ambient(json!({ "x": 1 })).unwrap();
-        assert!(peer.is_none());
+        let (clean, cid) = take_ambient(json!({ "x": 1 }));
         assert!(cid.is_none());
         assert_eq!(clean, json!({ "x": 1 }));
-        let (clean2, peer2, cid2) = take_ambient(json!("scalar")).unwrap();
+        let (clean2, cid2) = take_ambient(json!("scalar"));
         assert_eq!(clean2, json!("scalar"));
-        assert!(peer2.is_none() && cid2.is_none());
-    }
-
-    #[test]
-    fn a_blank_peer_selector_is_refused_not_run_locally() {
-        for blank in [json!(""), json!("   ")] {
-            let err = take_ambient(json!({ "peer": blank, "x": 1 })).unwrap_err();
-            assert_eq!(err.kind, contract::ErrorKind::Invalid, "{blank}");
-            assert!(err.message.starts_with("peer: a blank"), "{err}");
-        }
-    }
-
-    #[test]
-    fn a_non_string_peer_selector_is_refused_as_such() {
-        let err = take_ambient(json!({ "peer": 7 })).unwrap_err();
-        assert_eq!(err.kind, contract::ErrorKind::Invalid);
-        assert!(err.message.contains("must be a string"), "{err}");
-    }
-
-    #[test]
-    fn advertise_ambient_injects_peer_only_for_remote_ok() {
-        let base = json!({ "type": "object", "properties": { "secure": { "type": "boolean" } } });
-        let with = advertise_ambient(base.clone(), true);
-        assert!(
-            with["properties"]["peer"].is_object(),
-            "remote_ok tool must advertise `peer`"
-        );
-        let without = advertise_ambient(base, false);
-        assert!(without["properties"].get("peer").is_none());
-    }
-
-    #[test]
-    fn advertise_ambient_never_overrides_a_tools_own_field() {
-        let base = json!({ "type": "object", "properties": { "peer": { "type": "integer" } } });
-        let out = advertise_ambient(base, true);
-        assert_eq!(out["properties"]["peer"]["type"], "integer");
-    }
-
-    #[test]
-    fn advertise_ambient_creates_properties_when_absent() {
-        let out = advertise_ambient(json!({ "type": "object" }), true);
-        assert!(out["properties"]["peer"].is_object());
+        assert!(cid2.is_none());
     }
 
     struct DupOfEcho;

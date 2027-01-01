@@ -354,6 +354,7 @@ macro_rules! resource_tool {
                 Method::List | Method::Get => R::READ_ROLE,
             };
             const DRY_RUN_AWARE: bool = Method::$method.writes();
+            const REQUIRES_STEP_UP: bool = Method::$method.within(R::STEP_UP);
             const REQUIRES_SECOND_FACTOR: bool = Method::$method.within(R::SECOND_FACTOR);
             const RISK: contract::Risk = if Method::$method.within(R::STEP_UP) {
                 contract::Risk::High
@@ -427,6 +428,7 @@ impl<S: SubResource> OrcaToolDef for SubPostTool<S> {
     const DESCRIPTION: &'static str = S::TOOL.summary;
     const REQUIRED_ROLE: &'static str = S::REQUIRED_ROLE;
     const SENSITIVE: bool = S::SENSITIVE;
+    const REQUIRES_STEP_UP: bool = S::STEP_UP;
     const REQUIRES_SECOND_FACTOR: bool = S::SECOND_FACTOR;
     const DRY_RUN_AWARE: bool = true;
     const RISK: contract::Risk = if S::STEP_UP {
@@ -441,7 +443,6 @@ impl<S: SubResource> OrcaToolDef for SubPostTool<S> {
 #[async_trait]
 impl<S: SubResource> OrcaTool for SubPostTool<S> {
     async fn run(args: Self::Args, ctx: &ToolCtx) -> Result<Self::Output> {
-        authorize_factors::<S>(ctx)?;
         if !S::SENSITIVE {
             return S::post(args.key, args.body, ctx).await;
         }
@@ -491,6 +492,9 @@ fn reveal_outcome(error: Option<&anyhow::Error>) -> RevealOutcome {
 
 fn authorize_patch<R: Resource>(changes: &R::Changes, ctx: &ToolCtx) -> Result<()> {
     let needed = R::patch_role(changes);
+    if needed == R::WRITE_ROLE {
+        return Ok(());
+    }
     let allowed = ctx
         .relay_caller()
         .is_some_and(|caller| contract::roles::satisfies(&caller.role, needed));
@@ -503,23 +507,6 @@ fn authorize_patch<R: Resource>(changes: &R::Changes, ctx: &ToolCtx) -> Result<(
     )
     .with_code(contract::ErrorCode::AuthForbidden)
     .into())
-}
-
-fn authorize_factors<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
-    let missing = if S::STEP_UP && !ctx.step_up() {
-        Some("a fresh step-up: `POST /v1/sessions/current/step_up`")
-    } else if S::SECOND_FACTOR && !ctx.second_factor() {
-        Some("a fresh second factor: `POST /v1/sessions/current/second_factor`")
-    } else {
-        None
-    };
-    missing.map_or(Ok(()), |needed| {
-        Err(
-            contract::refusal::denied(S::TOOL.name, &format!("this needs {needed}"))
-                .with_code(contract::ErrorCode::AuthForbidden)
-                .into(),
-        )
-    })
 }
 
 fn authorize_reveal<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
@@ -835,6 +822,7 @@ pub struct RestRoute {
     pub path: &'static str,
     pub item: bool,
     pub sensitive: bool,
+    pub needs: crate::Needs,
     pub schemas: fn(&mut SchemaGenerator) -> (Schema, Schema),
     pub call: RestCall,
 }
@@ -866,6 +854,11 @@ pub const fn rest_watch_route<R: Watchable>(path: &'static str) -> RestWatchRout
 
 pub fn rest_routes() -> impl Iterator<Item = &'static RestRoute> {
     inventory::iter::<RestRoute>.into_iter()
+}
+
+#[must_use]
+pub fn is_write_tool(name: &str) -> bool {
+    rest_routes().any(|route| route.tool == name && route.method.writes())
 }
 
 #[must_use]
@@ -1016,6 +1009,7 @@ pub const fn rest_route<T: ResourceTool>(path: &'static str, item: bool) -> Rest
         path,
         item,
         sensitive: T::SENSITIVE,
+        needs: crate::Needs::of::<T>(),
         schemas: route_schemas::<T>,
         call: rest_call::<T>,
     }
@@ -1096,6 +1090,8 @@ pub struct OpenApiOperation {
     pub responses: BTreeMap<String, OpenApiResponse>,
     #[orca(rename = "x-orca-sensitive", default, skip_if = "std::ops::Not::not")]
     pub sensitive: bool,
+    #[orca(flatten)]
+    pub needs: crate::Needs,
     #[orca(rename = "x-orca-watch", default, skip_if = "std::ops::Not::not")]
     pub watch: bool,
 }
@@ -1259,6 +1255,7 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
         parameters,
         request_body,
         sensitive: route.sensitive,
+        needs: route.needs,
         watch,
         responses,
     }
@@ -1830,10 +1827,7 @@ mod tests {
         type Draft = Singleton;
         type Changes = LampChanges;
 
-        fn list(
-            query: contract::resource::Query<Self>,
-            _ctx: &ToolCtx,
-        ) -> BoxFuture<'_, Result<Page<Lamp>>> {
+        fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Lamp>>> {
             Box::pin(async move {
                 let bulb = Self {
                     id: "l1".to_owned(),
@@ -1867,8 +1861,8 @@ mod tests {
         resource: &'static str,
         method: Method,
         user: String,
-        _args: serde_json::Value,
-    ) -> BoxFuture<'static, Result<serde_json::Value>> {
+        _args: JsonRpcValue,
+    ) -> BoxFuture<'static, Result<JsonRpcValue>> {
         Box::pin(async move {
             if mesh != "b" || resource != "bulb" || method != Method::Patch {
                 return Err(OrcaError::forbidden("not granted").into());
@@ -1912,6 +1906,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_write_to_another_mesh_goes_to_its_home_mesh() {
+        type Homed = crate::federation::Homed<PatchTool<Bulb>>;
         crate::federation::set_source(federation_source());
         let ctx = crate::test_ctx().with_auth(contract::CallerIdentity {
             user_id: "u1".to_owned(),
@@ -1919,7 +1914,6 @@ mod tests {
             role: "admin".to_owned(),
             can_mutate: true,
         });
-        type Homed = crate::federation::Homed<PatchTool<Bulb>>;
         let applied = <Homed as OrcaTool>::run(homed_patch("b"), &ctx)
             .await
             .unwrap();
@@ -1937,12 +1931,11 @@ mod tests {
 
     #[test]
     fn a_watch_diff_sends_a_resync_then_only_changes() {
+        use crate::federation::RowChange;
         use contract::resource::ChangeOp;
-        let mut seen = std::collections::BTreeMap::new();
+        let mut seen = BTreeMap::new();
         let rows = |v: u8| vec![("w1".to_owned(), serde_json::json!({ "v": v }))];
-        let ops = |changes: Vec<crate::federation::RowChange>| {
-            changes.into_iter().map(|c| c.op).collect::<Vec<_>>()
-        };
+        let ops = |changes: Vec<RowChange>| changes.into_iter().map(|c| c.op).collect::<Vec<_>>();
         assert_eq!(
             ops(crate::federation::diff(&mut seen, rows(1), true)),
             [ChangeOp::Resync, ChangeOp::Upsert]
@@ -1999,32 +1992,12 @@ mod tests {
 
     #[test]
     fn a_verb_declares_step_up_and_a_second_factor() {
-        const {
-            assert!(matches!(
-                <PatchTool<Bulb> as OrcaToolDef>::RISK,
-                contract::Risk::High
-            ))
-        };
+        const { assert!(<PatchTool<Bulb> as OrcaToolDef>::REQUIRES_STEP_UP) };
         const { assert!(<PatchTool<Bulb> as OrcaToolDef>::REQUIRES_SECOND_FACTOR) };
-        const {
-            assert!(matches!(
-                <BulkPatchTool<Bulb> as OrcaToolDef>::RISK,
-                contract::Risk::High
-            ))
-        };
-        const {
-            assert!(matches!(
-                <GetTool<Bulb> as OrcaToolDef>::RISK,
-                contract::Risk::Low
-            ))
-        };
+        const { assert!(<BulkPatchTool<Bulb> as OrcaToolDef>::REQUIRES_STEP_UP) };
+        const { assert!(!<GetTool<Bulb> as OrcaToolDef>::REQUIRES_STEP_UP) };
         const { assert!(!<GetTool<Bulb> as OrcaToolDef>::REQUIRES_SECOND_FACTOR) };
-        const {
-            assert!(matches!(
-                <PatchTool<Lamp> as OrcaToolDef>::RISK,
-                contract::Risk::Medium
-            ))
-        };
+        const { assert!(!<PatchTool<Lamp> as OrcaToolDef>::REQUIRES_STEP_UP) };
     }
 
     #[orca_macros::object(args, default, description = "Filter lamps.")]
@@ -2854,6 +2827,29 @@ mod tests {
                 .get(SENSITIVE_EXTENSION)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn every_guarded_operation_is_marked_in_the_spec() {
+        let spec = serde_json::to_value(openapi()).unwrap_or_default();
+        for route in rest_routes() {
+            let op = &spec["paths"][route.path][route.method.http().as_str()];
+            for (flag, extension) in [
+                (route.needs.step_up, utils::extension::STEP_UP_EXTENSION),
+                (
+                    route.needs.second_factor,
+                    utils::extension::SECOND_FACTOR_EXTENSION,
+                ),
+            ] {
+                assert_eq!(
+                    op.get(extension).is_some(),
+                    flag,
+                    "{} {}: {extension}",
+                    route.method.http().as_str(),
+                    route.path
+                );
+            }
+        }
     }
 
     #[tokio::test]

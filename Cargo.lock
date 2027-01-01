@@ -4818,7 +4818,6 @@ dependencies = [
  "orca-containers",
  "orca-contract",
  "orca-db",
- "orca-dispatch",
  "orca-files",
  "orca-identities",
  "orca-mesh",

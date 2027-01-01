@@ -36,6 +36,7 @@ pub enum LinkHealth {
     verbs(list, get, create(step_up), patch(step_up), delete(step_up), watch),
     sublist(grants = GrantView),
     sub(invite = Invite),
+    step_up(invite),
 )]
 pub struct MeshView {
     #[orca(search)]
@@ -343,14 +344,13 @@ impl Resource for MeshView {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Invite;
 
 impl SubResource for Invite {
     type Of = MeshView;
     type Body = InviteArgs;
     type Output = InviteToken;
-    const STEP_UP: bool = true;
 
     fn post(
         key: MeshKey,

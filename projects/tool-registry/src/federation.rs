@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 use std::sync::OnceLock;
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -12,7 +13,6 @@ use contract::resource::{
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
 use futures::SinkExt;
 use futures::channel::mpsc;
-use serde_json::Value;
 use utils::BoxFuture;
 
 use crate::resource::ResourceTool;
@@ -23,12 +23,17 @@ pub const LOCAL: &str = "local";
 pub struct FederationSource {
     pub local_mesh: fn() -> Option<String>,
     pub readable: fn(&'static str) -> Vec<String>,
-    pub rows: fn(&'static str, &str) -> Vec<Value>,
+    pub rows: fn(&'static str, &str) -> Vec<JsonRpcValue>,
     pub forward: Forward,
 }
 
-pub type Forward =
-    fn(String, &'static str, Method, String, Value) -> BoxFuture<'static, Result<Value>>;
+pub type Forward = fn(
+    String,
+    &'static str,
+    Method,
+    String,
+    JsonRpcValue,
+) -> BoxFuture<'static, Result<JsonRpcValue>>;
 
 static SOURCE: OnceLock<FederationSource> = OnceLock::new();
 
@@ -72,11 +77,7 @@ pub struct FederatedQuery<
     pub mesh: Option<String>,
 }
 
-#[orca_macros::object(
-    eq,
-    no_schema,
-    description = "Where a federated page stopped: a mesh and its own cursor."
-)]
+#[orca_macros::object(eq, no_schema)]
 struct MeshCursor {
     mesh: String,
     #[orca(optional)]
@@ -183,16 +184,16 @@ pub async fn list<R: Resource>(
     Ok(Page::keyset(items, next.map(|c| c.encode()), None))
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowChange {
     pub id: String,
     pub op: ChangeOp,
-    pub value: Option<Value>,
+    pub value: Option<JsonRpcValue>,
 }
 
 pub type RowSender = mpsc::Sender<RowChange>;
 pub type WatchRows = fn(ToolCtx, RowSender) -> BoxFuture<'static, Result<()>>;
-pub type CallHome = fn(Method, Value, ToolCtx) -> BoxFuture<'static, Result<Value>>;
+pub type CallHome = fn(Method, JsonRpcValue, ToolCtx) -> BoxFuture<'static, Result<JsonRpcValue>>;
 
 #[derive(Debug, Clone, Copy)]
 pub struct FederatedResource {
@@ -218,7 +219,7 @@ pub fn watched(name: &str) -> bool {
 #[must_use]
 pub fn diff(
     seen: &mut BTreeMap<String, String>,
-    rows: Vec<(String, Value)>,
+    rows: Vec<(String, JsonRpcValue)>,
     reset: bool,
 ) -> Vec<RowChange> {
     let mut out = Vec::new();
@@ -259,7 +260,7 @@ pub fn diff(
     out
 }
 
-async fn rows<R: Resource>(ctx: &ToolCtx) -> Result<Vec<(String, Value)>> {
+async fn rows<R: Resource>(ctx: &ToolCtx) -> Result<Vec<(String, JsonRpcValue)>> {
     let (items, _) = <R::Store as ResourceStore<R::Item>>::all(ctx).await?;
     items
         .iter()
@@ -272,6 +273,7 @@ async fn rows<R: Resource>(ctx: &ToolCtx) -> Result<Vec<(String, Value)>> {
         .collect()
 }
 
+#[must_use]
 pub fn watch<R: Watchable>(ctx: ToolCtx, mut out: RowSender) -> BoxFuture<'static, Result<()>> {
     Box::pin(async move {
         let mut feed = R::changes();
@@ -292,11 +294,12 @@ pub fn watch<R: Watchable>(ctx: ToolCtx, mut out: RowSender) -> BoxFuture<'stati
     })
 }
 
+#[must_use]
 pub fn call<R: Resource>(
     method: Method,
-    args: Value,
+    args: JsonRpcValue,
     ctx: ToolCtx,
-) -> BoxFuture<'static, Result<Value>> {
+) -> BoxFuture<'static, Result<JsonRpcValue>> {
     Box::pin(async move {
         R::require(method)?;
         Ok(match method {
@@ -357,6 +360,7 @@ where
     const NAME: &'static str = T::NAME;
     const DESCRIPTION: &'static str = T::DESCRIPTION;
     const REQUIRED_ROLE: &'static str = T::REQUIRED_ROLE;
+    const REQUIRES_STEP_UP: bool = T::REQUIRES_STEP_UP;
     const REQUIRES_SECOND_FACTOR: bool = T::REQUIRES_SECOND_FACTOR;
     const DRY_RUN_AWARE: bool = T::DRY_RUN_AWARE;
     const RISK: contract::Risk = T::RISK;

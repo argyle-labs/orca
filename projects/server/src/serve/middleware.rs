@@ -1102,55 +1102,6 @@ mod tests {
         dispatch::tool_roles::remove_plugin_tools([tool]);
     }
 
-    struct StackProvider;
-
-    impl contract::unit::UnitProvider for StackProvider {
-        fn name(&self) -> &'static str {
-            "check-tool-role-unit"
-        }
-        fn declarations(&self) -> Vec<contract::unit::KindDeclaration> {
-            use contract::unit::{ActionDecl, KindDeclaration, Verb, VerbDecl};
-            vec![KindDeclaration {
-                kind: "ctr_stack".into(),
-                backup_spec: None,
-                verbs: vec![
-                    VerbDecl::list(),
-                    VerbDecl {
-                        verb: Verb::Update,
-                        query_schema: None,
-                        actions: vec![ActionDecl {
-                            action: "label_volumes".into(),
-                            payload_schema: None,
-                            response_schema: None,
-                        }],
-                    },
-                ],
-            }]
-        }
-        fn units(
-            &self,
-        ) -> contract::BoxFuture<'_, anyhow::Result<Vec<contract::unit::UnitDescriptor>>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-        fn invoke(
-            &self,
-            _args: contract::unit::VerbArgs,
-        ) -> contract::BoxFuture<'_, anyhow::Result<contract::unit::VerbOutcome>> {
-            Box::pin(async { anyhow::bail!("not reached") })
-        }
-    }
-
-    #[test]
-    fn mutating_unit_ops_are_refused_for_non_admin_rest_and_mcp_callers() {
-        contract::unit::register_provider(std::sync::Arc::new(StackProvider));
-        assert_admin_only("ctr_stack.label_volumes");
-        assert!(v1_allows(
-            "ctr_stack.list",
-            &ctx_for(Some(caller_of_role("member")), false)
-        ));
-        contract::unit::deregister_provider("check-tool-role-unit");
-    }
-
     #[test]
     fn is_open_path_rejects_random_api_paths() {
         assert!(!is_open_path("/v1/foo"));

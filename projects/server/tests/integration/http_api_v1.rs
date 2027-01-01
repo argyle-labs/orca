@@ -62,11 +62,11 @@ async fn read_role_is_refused_an_admin_read_without_naming_the_role() -> anyhow:
 }
 
 #[tokio::test]
-async fn read_role_lists_systems() -> anyhow::Result<()> {
+async fn read_role_lists_activities() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_token(&env, "read")?;
     let (status, body) =
-        oneshot_json(env.router()?, "GET", "/v1/systems", Some(&token), None).await?;
+        oneshot_json(env.router()?, "GET", "/v1/activities", Some(&token), None).await?;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert!(body["items"].is_array(), "body: {body}");
     drop(env);

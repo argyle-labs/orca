@@ -595,7 +595,32 @@ impl<'a> ReplicationAttr<'a> {
             );
             continue;
         };
-        let (matching, conflicting) = if cfg.signed {
+        let (matching, conflicting) = self.seal_arms(&owner_vars, refuse);
+        Ok(quote! {
+            let __local = conn
+                .query_row(#select_sql, #crate_path::rusqlite::params![row.#pk_ident], |r| {
+                    ::std::result::Result::Ok(( #( r.get::<_, #tys>(#idx)?, )* ))
+                })
+                .optional()?;
+            let (__supersedes, __owner) = match __local {
+                ::std::option::Option::None => (false, ::std::option::Option::None),
+                ::std::option::Option::Some(( #( #vars, )* ))
+                    if #( row.#fixed_idents == #fixed_vars )&&* => { #matching }
+                ::std::option::Option::Some(( #( #vars, )* )) => { #conflicting }
+            };
+        })
+    }
+
+    fn seal_arms(
+        &self,
+        owner_vars: &[Ident],
+        refuse: TokenStream2,
+    ) -> (TokenStream2, TokenStream2) {
+        let cfg = &self.cfg;
+        let crate_path = &cfg.crate_path;
+        let table = &cfg.table;
+        let pk_ident = &self.pk_ident;
+        if cfg.signed {
             (
                 quote! {
                     if row.sealed_by == __local_sealed_by
@@ -630,20 +655,7 @@ impl<'a> ReplicationAttr<'a> {
                 quote! { (false, ::std::option::Option::Some(( #( #owner_vars, )* ))) },
                 refuse,
             )
-        };
-        Ok(quote! {
-            let __local = conn
-                .query_row(#select_sql, #crate_path::rusqlite::params![row.#pk_ident], |r| {
-                    ::std::result::Result::Ok(( #( r.get::<_, #tys>(#idx)?, )* ))
-                })
-                .optional()?;
-            let (__supersedes, __owner) = match __local {
-                ::std::option::Option::None => (false, ::std::option::Option::None),
-                ::std::option::Option::Some(( #( #vars, )* ))
-                    if #( row.#fixed_idents == #fixed_vars )&&* => { #matching }
-                ::std::option::Option::Some(( #( #vars, )* )) => { #conflicting }
-            };
-        })
+        }
     }
 
     fn superseded_delete(&self) -> TokenStream2 {

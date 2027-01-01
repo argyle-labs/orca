@@ -141,13 +141,17 @@ impl LeafWindow {
     }
 
     #[must_use]
-    pub fn finding_at(&self) -> i64 {
+    pub const fn finding_at(&self) -> i64 {
         self.not_after - self.lifetime_secs() / 4
     }
 }
 
 fn serial_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        write!(out, "{b:02x}").unwrap_or_default();
+        out
+    })
 }
 
 fn jitter(serial: &str, spread: i64) -> i64 {
@@ -159,7 +163,9 @@ fn jitter(serial: &str, spread: i64) -> i64 {
     }
     let digest = Sha256::digest(serial.as_bytes());
     let mut head = [0_u8; 8];
-    head.copy_from_slice(&digest[..8]);
+    for (slot, byte) in head.iter_mut().zip(digest.iter()) {
+        *slot = *byte;
+    }
     i64::try_from(u64::from_be_bytes(head) % spread).unwrap_or(0)
 }
 

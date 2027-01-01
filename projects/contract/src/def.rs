@@ -8,6 +8,7 @@ pub trait OrcaToolDef: Send + Sync + 'static {
     const DESCRIPTION: &'static str;
     const REMOTE_OK: bool = false;
     const REQUIRED_ROLE: &'static str = "any";
+    const REQUIRES_STEP_UP: bool = false;
     const REQUIRES_SECOND_FACTOR: bool = false;
     const SENSITIVE: bool = false;
     const DATA_MUTATION: bool = false;

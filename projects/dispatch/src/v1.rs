@@ -343,6 +343,7 @@ fn declared_operation(entry: &crate::routes::RouteEntry, error: &Schema) -> Open
         },
         parameters: Vec::new(),
         request_body: None,
+        needs: tool_registry::Needs::default(),
         responses,
         sensitive: false,
         watch: false,

@@ -54,9 +54,39 @@ fn make_erased<T: contract::OrcaTool>() -> Box<dyn ErasedTool> {
 
 inventory::collect!(ToolRegistration);
 
+#[orca_macros::object(serialize_only, no_schema, copy, eq, default)]
+pub struct Needs {
+    #[orca(rename = "x-orca-step-up", default, skip_if = "std::ops::Not::not")]
+    pub step_up: bool,
+    #[orca(
+        rename = "x-orca-second-factor",
+        default,
+        skip_if = "std::ops::Not::not"
+    )]
+    pub second_factor: bool,
+}
+
+impl Needs {
+    #[must_use]
+    pub const fn of<T: contract::OrcaToolDef>() -> Self {
+        Self {
+            step_up: T::REQUIRES_STEP_UP,
+            second_factor: T::REQUIRES_SECOND_FACTOR,
+        }
+    }
+}
+
 #[must_use]
-pub const fn second_factor_missing(requires_second_factor: bool, ctx: &contract::ToolCtx) -> bool {
-    requires_second_factor && !ctx.owner_cli() && !ctx.second_factor()
+pub const fn missing_factor(needs: Needs, ctx: &contract::ToolCtx) -> Option<&'static str> {
+    if ctx.owner_cli() {
+        None
+    } else if needs.step_up && !ctx.step_up() {
+        Some("a fresh step-up: `POST /v1/sessions/current/step_up`")
+    } else if needs.second_factor && !ctx.second_factor() {
+        Some("a fresh second factor: `POST /v1/sessions/current/second_factor`")
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

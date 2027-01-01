@@ -12,7 +12,6 @@ path = "src/lib.rs"
 [dependencies]
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
-dispatch = { workspace = true, default-features = true, features = ["core"] }
 contract = { workspace = true }
 orca = { workspace = true }
 inventory = { workspace = true }

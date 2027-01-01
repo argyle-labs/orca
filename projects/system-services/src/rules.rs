@@ -688,7 +688,7 @@ mod tests {
             let Mutation::Applied { value } = mutation else {
                 panic!("expected applied");
             };
-            assert_eq!(value.health.findings[0].id, "rule.unrealized");
+            assert_eq!(value.health.findings[0].id, "rules.unrealized");
             let query = |peer: &str| Query::<RuleItem> {
                 cursor: None,
                 limit: None,

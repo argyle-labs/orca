@@ -145,11 +145,12 @@ fn operation_section(
         lines.push(summary);
         lines.push(String::new());
     }
-    lines.push("| Method | Path | Operation |".to_owned());
-    lines.push("|---|---|---|".to_owned());
+    lines.push("| Method | Path | Operation | Needs |".to_owned());
+    lines.push("|---|---|---|---|".to_owned());
     lines.push(format!(
-        "| `{method}` | `{path}` | `{}` |",
-        operation.operation_id
+        "| `{method}` | `{path}` | `{}` | {} |",
+        operation.operation_id,
+        operation.guard()
     ));
     lines.push(String::new());
     for parameter in &operation.parameters {

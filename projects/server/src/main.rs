@@ -202,15 +202,6 @@ enum MeshAction {
     Token,
     #[command(about = "List known peers")]
     List,
-    #[command(about = "Show days-remaining + rotation status for every cert on this host")]
-    CertStatus,
-    #[command(
-        about = "Rotate the mesh CA. Both old (`previous`) and new (`current`) CAs are trusted during the overlap window; existing peer certs stay valid until they auto-rotate or the overlap expires."
-    )]
-    CaRotate {
-        #[arg(long, default_value_t = 14)]
-        overlap_days: i64,
-    },
     #[command(
         about = "Leave the mesh. Notifies peers, wipes mesh PKI + mesh tables. Use `--wipe-secrets` to also truncate the secrets table; `--wipe-all` for a near-fresh-install state (also wipes plugin_data, oauth tokens, profile credentials). Bootstrap identity (host pubkey) is preserved."
     )]
@@ -639,8 +630,6 @@ async fn cmd_mesh(action: MeshAction, env: &OrcaEnv) -> Result<()> {
             ))
         }
         MeshAction::List => mesh::cli::cmd_mesh_list(),
-        MeshAction::CertStatus => mesh::cli::cmd_mesh_cert_status(),
-        MeshAction::CaRotate { overlap_days } => mesh::cli::cmd_mesh_ca_rotate(overlap_days).await,
         MeshAction::Leave {
             wipe_secrets,
             wipe_all,

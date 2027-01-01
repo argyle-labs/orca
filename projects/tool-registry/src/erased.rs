@@ -213,6 +213,7 @@ pub trait ErasedTool: Send + Sync {
     fn remote_ok(&self) -> bool;
     fn required_role(&self) -> &'static str;
     fn data_mutation(&self) -> bool;
+    fn requires_step_up(&self) -> bool;
     fn requires_second_factor(&self) -> bool;
     fn sensitive(&self) -> bool;
     fn core_planned(&self) -> bool;
@@ -265,8 +266,12 @@ fn authorize_call<T: OrcaTool>(args: &Value, ctx: &ToolCtx) -> Result<()> {
         };
         owner_check::<T>(scope, &caller, args, ctx)?;
     }
-    if crate::second_factor_missing(T::REQUIRES_SECOND_FACTOR, ctx) {
-        return Err(contract::refusal::denied(T::NAME, "requires a verified second factor").into());
+    if let Some(needed) = crate::missing_factor(crate::Needs::of::<T>(), ctx) {
+        return Err(
+            contract::refusal::denied(T::NAME, &format!("this needs {needed}"))
+                .with_code(contract::ErrorCode::AuthForbidden)
+                .into(),
+        );
     }
     Ok(())
 }
@@ -342,6 +347,10 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
 
     fn data_mutation(&self) -> bool {
         T::DATA_MUTATION
+    }
+
+    fn requires_step_up(&self) -> bool {
+        T::REQUIRES_STEP_UP
     }
 
     fn requires_second_factor(&self) -> bool {

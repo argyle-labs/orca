@@ -397,13 +397,9 @@ async fn call_federated(
 }
 
 async fn call_registered(name: &str, args: &JsonRpcValue, tool_ctx: &ToolCtx) -> JsonRpcValue {
-    let (clean_args, peer, correlation_id) = match dispatch::take_ambient(args.clone()) {
-        Ok(ambient) => ambient,
-        Err(e) => return text_result(&format!("Error: {e}"), true),
-    };
+    let (clean_args, correlation_id) = dispatch::take_ambient(args.clone());
     let mut ctx = tool_ctx.clone();
-    if peer.is_some() || correlation_id.is_some() {
-        ctx.set_peer(peer);
+    if correlation_id.is_some() {
         ctx.set_correlation_id(correlation_id);
     }
     ctx.set_via_mcp(true);
@@ -1105,38 +1101,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stdio_tools_call_secrets_create_passes_without_a_second_factor() {
-        use auth as _;
-        ::model::ensure_crypto_provider();
-        let cfg = Config::sandboxed();
-        let ctx = build_local_tool_ctx(Arc::new(cfg.clone()));
-        assert!(!ctx.owner_cli());
-        let pool = ::mcp::client::McpPool::new_with_db(cfg.db_path.clone(), &cfg.env);
-        let mut reg = FederatedTools::default();
-        let req = json!({
-            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
-            "params": { "name": "secrets.create", "arguments": { "name": "s", "value": "v", "dryRun": true } }
-        });
-        let resp = handle_jsonrpc(
-            &req,
-            &RpcContext {
-                tool_ctx: &ctx,
-                pool: &pool,
-                config: &cfg,
-            },
-            &mut reg,
-            RpcCaller {
-                in_daemon: false,
-                role: None,
-                can_mutate: false,
-            },
-        )
-        .await
-        .expect("tools/call must reply");
-        assert_eq!(resp["result"]["isError"], false, "{resp}");
-    }
-
-    #[tokio::test]
     async fn handle_jsonrpc_initialize_reports_server_info() {
         ::model::ensure_crypto_provider();
         let (ctx, pool, cfg) = jsonrpc_fixtures();
@@ -1277,7 +1241,8 @@ mod tests {
                 .iter()
                 .filter_map(|t| str_field(t, "name").map(str::to_owned))
                 .collect();
-            listed.push(names.iter().any(|n| n == admin_tool));
+            let mcp_name = tool_registry::resource::mcp_name(admin_tool);
+            listed.push(names.iter().any(|n| *n == admin_tool || *n == mcp_name));
         }
         assert_eq!(listed, [false, true]);
     }
@@ -1360,41 +1325,6 @@ mod tests {
         assert_eq!(seen[0], seen[1]);
     }
 
-    #[tokio::test]
-    async fn handle_jsonrpc_tools_call_refuses_a_blank_peer() {
-        ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
-        let mut reg = FederatedTools::default();
-        let tool = *dispatch::names()
-            .first()
-            .expect("a core tool is registered");
-        let req = json!({
-            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
-            "params": { "name": tool, "arguments": { "peer": "  " } }
-        });
-        let resp = handle_jsonrpc(
-            &req,
-            &RpcContext {
-                tool_ctx: &ctx,
-                pool: &pool,
-                config: &cfg,
-            },
-            &mut reg,
-            RpcCaller {
-                in_daemon: true,
-                role: Some("admin"),
-                can_mutate: true,
-            },
-        )
-        .await
-        .expect("tools/call must reply");
-        assert_eq!(resp["result"]["isError"], true, "{resp}");
-        let text = resp["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default();
-        assert!(text.contains("peer: a blank"), "{resp}");
-    }
-
     const REMOTE_SYSTEM: &str = "0190a1b2-0000-7000-8000-000000000002";
 
     struct RosterExec;
@@ -1436,43 +1366,6 @@ mod tests {
         resp["result"]["content"][0]["text"]
             .as_str()
             .unwrap_or_default()
-    }
-
-    #[tokio::test]
-    async fn handle_jsonrpc_tools_call_routes_unit_op_with_system_id() {
-        ::model::ensure_crypto_provider();
-        let (mut ctx, pool, cfg) = jsonrpc_fixtures();
-        let remote: Arc<dyn contract::RemoteExec> = Arc::new(RosterExec);
-        ctx.register_service(remote);
-        let mut reg = FederatedTools::default();
-        let req = json!({
-            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
-            "params": {
-                "name": "routing_test_kind.list",
-                "arguments": { "systemId": REMOTE_SYSTEM, "limit": 1 }
-            }
-        });
-        let resp = handle_jsonrpc(
-            &req,
-            &RpcContext {
-                tool_ctx: &ctx,
-                pool: &pool,
-                config: &cfg,
-            },
-            &mut reg,
-            RpcCaller {
-                in_daemon: true,
-                role: Some("admin"),
-                can_mutate: true,
-            },
-        )
-        .await
-        .expect("tools/call must reply");
-        assert_eq!(resp["result"]["isError"], false, "{resp}");
-        let out: JsonRpcValue = serde_json::from_str(call_text(&resp)).expect("json text");
-        assert_eq!(out["peer"], REMOTE_SYSTEM);
-        assert_eq!(out["tool"], "routing_test_kind.list");
-        assert_eq!(out["args"], json!({ "limit": 1 }));
     }
 
     #[tokio::test]

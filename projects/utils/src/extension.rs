@@ -3,6 +3,7 @@ pub const REF_EXTENSION: &str = "x-orca-ref";
 pub const ROLE_EXTENSION: &str = "x-orca-role";
 pub const RISK_EXTENSION: &str = "x-orca-risk";
 pub const SECOND_FACTOR_EXTENSION: &str = "x-orca-second-factor";
+pub const STEP_UP_EXTENSION: &str = "x-orca-step-up";
 pub const SENSITIVE_EXTENSION: &str = "x-orca-sensitive";
 pub const MUTATES_EXTENSION: &str = "x-orca-mutates";
 pub const LOCAL_ONLY_EXTENSION: &str = "x-orca-local-only";

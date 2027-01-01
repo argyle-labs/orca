@@ -280,7 +280,7 @@ pub fn is_custody(tool: &str) -> bool {
 
 pub use contract::roles::{effective_role, role_rank, satisfies};
 
-pub use tool_registry::{CallerGrant, ToolRequirement, authorize, second_factor_missing};
+pub use tool_registry::{CallerGrant, ToolRequirement, authorize, missing_factor};
 
 #[cfg(test)]
 mod tests {
@@ -354,12 +354,18 @@ mod tests {
     }
 
     #[test]
-    fn second_factor_ok_is_independent_of_role() {
+    fn a_missing_factor_is_independent_of_role() {
         let mut ctx = tool_registry::test_ctx();
-        assert!(second_factor_missing(true, &ctx));
-        assert!(!second_factor_missing(false, &ctx));
+        let needs = |step_up, second_factor| tool_registry::Needs {
+            step_up,
+            second_factor,
+        };
+        assert!(missing_factor(needs(false, true), &ctx).is_some());
+        assert!(missing_factor(needs(true, false), &ctx).is_some());
+        assert!(missing_factor(needs(false, false), &ctx).is_none());
         ctx.set_second_factor(true);
-        assert!(!second_factor_missing(true, &ctx));
+        assert!(missing_factor(needs(false, true), &ctx).is_none());
+        assert!(missing_factor(needs(true, true), &ctx).is_some());
     }
 
     #[test]

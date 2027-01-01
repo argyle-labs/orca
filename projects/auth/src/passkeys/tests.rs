@@ -1059,7 +1059,10 @@ async fn in_fresh_db<T, F: Future<Output = T>>(test: impl FnOnce() -> F) -> T {
     db::with_db_path(path, test()).await
 }
 
-fn delete_op(sealed_by: &str, seal: &str) -> std::collections::BTreeMap<String, serde_json::Value> {
+fn delete_op(
+    sealed_by: &str,
+    seal: &str,
+) -> std::collections::BTreeMap<String, utils::json::JsonRpcValue> {
     std::iter::once((
         "replication_ops".to_owned(),
         serde_json::json!([{

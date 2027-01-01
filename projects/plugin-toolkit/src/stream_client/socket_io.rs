@@ -338,6 +338,18 @@ mod tests {
         assert_eq!(p.silence_limit(), None);
     }
 
+    fn assert_same_frame(sent: &str, recorded: &str) {
+        let split = |frame: &str| {
+            let at = frame.find(['[', '{']).unwrap_or(frame.len());
+            let (prefix, body) = frame.split_at(at);
+            (
+                prefix.to_owned(),
+                serde_json::from_str::<utils::json::JsonRpcValue>(body).ok(),
+            )
+        };
+        assert_eq!(split(sent), split(recorded), "{sent}");
+    }
+
     #[test]
     fn calls_encode_as_recorded_frames() {
         let mut p = Dockge::default();
@@ -345,9 +357,9 @@ mod tests {
             username: "admin".into(),
             password: "pw".into(),
         };
-        assert_eq!(
-            text(&p.encode(login, Some(0)).unwrap()),
-            r#"420["login",{"password":"pw","username":"admin"}]"#
+        assert_same_frame(
+            &text(&p.encode(login, Some(0)).unwrap()),
+            r#"420["login",{"password":"pw","username":"admin"}]"#,
         );
         assert_eq!(
             text(&p.encode(Call::Pause(4, true), None).unwrap()),
@@ -376,9 +388,9 @@ mod tests {
                 continue;
             }
             let login = ws.next().await.unwrap().unwrap();
-            assert_eq!(
-                text(&login),
-                r#"420["login",{"password":"pw","username":"admin"}]"#
+            assert_same_frame(
+                &text(&login),
+                r#"420["login",{"password":"pw","username":"admin"}]"#,
             );
             ws.send(Message::text(r#"430[{"ok":true,"token":"jwt"}]"#))
                 .await

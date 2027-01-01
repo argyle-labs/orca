@@ -3056,6 +3056,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::under(tmp.path())));
         std::fs::write(tmp.path().join("machine_id"), utils::id::new()).expect("seed machine_id");
+        system::host_identity::init(tmp.path()).expect("init identity");
         let pins = db::with_db_path(tmp.path().join("orca.db"), async {
             let args = SystemUpdateArgs {
                 version: Some(utils::build_info::version().to_owned()),

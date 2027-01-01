@@ -30,7 +30,9 @@ pub fn repair(
     logs: crate::log_guard::DiskLogsRepairArgs,
 ) -> contract::Remediation {
     let call = RepairCall {
-        id: system::host_identity::machine_id().to_owned(),
+        id: system::host_identity::try_machine_id()
+            .unwrap_or_default()
+            .to_owned(),
         kind: kind.to_owned(),
         reason: reason.to_owned(),
         cleanup,

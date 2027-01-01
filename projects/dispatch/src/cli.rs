@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 use clap::{ArgMatches, Command};
@@ -12,8 +11,6 @@ pub use tool_registry::cli::{
     local_daemon_reachable, local_daemon_url, local_http_port, print, resolve_http_port,
     set_daemon_client,
 };
-
-const PEER_FLAG: &str = "__orca_peer";
 
 pub fn ops() -> impl Iterator<Item = &'static CliOp> {
     inventory::iter::<CliOp>()
@@ -73,52 +70,12 @@ pub fn build_root(mut root: Command) -> Command {
             .default_value("table")
             .help("How to print the reply."),
     )
-    .arg(
-        clap::Arg::new(PEER_FLAG)
-            .long("peer")
-            .value_name("HOSTNAME")
-            .global(true)
-            .help(
-                "Run this command on a remote peer over the mesh. Any tool \
-                 that isn't marked local-only can be peer-dispatched; the peer \
-                 enforces the same role checks as a local call.",
-            ),
-    )
-}
-
-fn extract_peer_flag(matches: &ArgMatches) -> Result<Option<String>> {
-    let mut cur = matches;
-    loop {
-        if let Some(v) = cur.try_get_one::<String>(PEER_FLAG).ok().flatten() {
-            let v = JsonRpcValue::String(v.clone());
-            return Ok(crate::registry::peer_selector(Some(&v))?);
-        }
-        match cur.subcommand() {
-            Some((_, sub)) => cur = sub,
-            None => return Ok(None),
-        }
-    }
 }
 
 pub async fn try_dispatch(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Result<()>> {
     let (domain, verb, op_matches) = walk_to_verb(matches)?;
     let op = ops().find(|o| o.domain == domain && o.verb == verb)?;
-    let ctx = match ctx_with_peer(matches, ctx) {
-        Ok(ctx) => ctx,
-        Err(e) => return Some(Err(e)),
-    };
     Some((op.run)(op_matches, ctx, &crate::DISPATCHER).await)
-}
-
-fn ctx_with_peer(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Result<Arc<ToolCtx>> {
-    Ok(match extract_peer_flag(matches)? {
-        Some(peer) => {
-            let mut owned = (*ctx).clone();
-            owned.set_peer(Some(peer));
-            Arc::new(owned)
-        }
-        None => ctx,
-    })
 }
 
 fn walk_to_verb(matches: &ArgMatches) -> Option<(String, &str, &ArgMatches)> {
@@ -141,6 +98,7 @@ mod tests {
     use super::*;
     use clap::Command;
     use contract::RemoteExec;
+    use utils::json::JsonRpcValue;
 
     fn flat_root() -> Command {
         Command::new("orca").subcommand(
@@ -215,38 +173,6 @@ mod tests {
         let cmd = build_root(Command::new("orca"));
         let m = cmd.try_get_matches_from(["orca", "--peer", "host-e"]);
         assert!(m.is_ok(), "global --peer must parse: {m:?}");
-    }
-
-    #[test]
-    fn extract_peer_flag_reads_top_level_then_subcommand_and_refuses_blank() {
-        let root = || {
-            Command::new("orca")
-                .arg(clap::Arg::new(PEER_FLAG).long("peer").global(true))
-                .subcommand(
-                    Command::new("engine")
-                        .subcommand_required(true)
-                        .subcommand(Command::new("list")),
-                )
-        };
-        let peer = |args: &[&str]| extract_peer_flag(&root().get_matches_from(args));
-
-        assert_eq!(
-            peer(&["orca", "--peer", "host-a", "engine", "list"])
-                .unwrap()
-                .as_deref(),
-            Some("host-a")
-        );
-        assert_eq!(
-            peer(&["orca", "engine", "list", "--peer", "host-b"])
-                .unwrap()
-                .as_deref(),
-            Some("host-b")
-        );
-        for blank in ["", "   "] {
-            let err = peer(&["orca", "--peer", blank, "engine", "list"]).unwrap_err();
-            assert!(err.to_string().contains("peer: "), "{err}");
-        }
-        assert!(peer(&["orca", "engine", "list"]).unwrap().is_none());
     }
 
     #[tokio::test]

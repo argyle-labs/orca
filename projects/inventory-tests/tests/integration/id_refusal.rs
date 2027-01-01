@@ -6,6 +6,8 @@
 use inventory_tests::{is_id_name, is_uuid_typed};
 use serde_json::Value;
 
+const ADDRESSED_ID: &str = "0190c5a8-0000-7000-8000-000000000001";
+
 fn uuid_id_props() -> Vec<(String, String)> {
     let mut out = Vec::new();
     for tool in dispatch::mcp_definitions() {
@@ -32,6 +34,9 @@ async fn non_ids_accepted(tool: &str, prop: &str, ctx: &contract::ToolCtx) -> Ve
     let mut accepted = Vec::new();
     for bad in ["orca-id-probe-host", "", "   "] {
         let mut args = serde_json::Map::new();
+        if prop != "id" {
+            args.insert("id".to_owned(), Value::String(ADDRESSED_ID.into()));
+        }
         args.insert(prop.to_owned(), Value::String(bad.into()));
         match dispatch::dispatch(tool, Value::Object(args), ctx).await {
             Err(e)

@@ -33,7 +33,8 @@ inventory::submit! {
     pk = "id",
     lww = "revoked_at",
     immutable = "true",
-    signed,
+    signed = "true",
+    immutable_fields = "serial,subject,identity_fp,issued_before,expires_at,signer_id,ca_fp",
     on_apply = revocations_merged
 ),
 )]

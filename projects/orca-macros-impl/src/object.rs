@@ -148,19 +148,24 @@ impl ObjectAttr {
                 for option in
                     options.parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)?
                 {
-                    match option.to_string().as_str() {
-                        "step_up" => self.step_up.push(name.clone()),
-                        "second_factor" => self.second_factor.push(name.clone()),
-                        _ => {
-                            return Err(syn::Error::new_spanned(
-                                option,
-                                "expected `step_up` or `second_factor`",
-                            ));
-                        }
-                    }
+                    self.guard_verb(&name, &option)?;
                 }
             }
             self.verbs.push(name);
+        }
+        Ok(())
+    }
+
+    fn guard_verb(&mut self, verb: &Ident, option: &Ident) -> syn::Result<()> {
+        match option.to_string().as_str() {
+            "step_up" => self.step_up.push(verb.clone()),
+            "second_factor" => self.second_factor.push(verb.clone()),
+            _ => {
+                return Err(syn::Error::new_spanned(
+                    option,
+                    "expected `step_up` or `second_factor`",
+                ));
+            }
         }
         Ok(())
     }

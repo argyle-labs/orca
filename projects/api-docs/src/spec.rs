@@ -57,6 +57,22 @@ pub struct SpecOperation {
     pub parameters: Vec<SpecParameter>,
     pub request_body: Option<SpecBody>,
     pub responses: BTreeMap<String, SpecResponse>,
+    #[orca(rename = "x-orca-step-up")]
+    pub step_up: bool,
+    #[orca(rename = "x-orca-second-factor")]
+    pub second_factor: bool,
+}
+
+impl SpecOperation {
+    #[must_use]
+    pub const fn guard(&self) -> &'static str {
+        match (self.step_up, self.second_factor) {
+            (true, true) => "step-up and second factor",
+            (true, false) => "step-up",
+            (false, true) => "second factor",
+            (false, false) => "—",
+        }
+    }
 }
 
 #[orca::object(deserialize_only, no_schema, default, no_clone)]

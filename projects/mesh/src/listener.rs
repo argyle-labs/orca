@@ -613,7 +613,8 @@ fn inbound_is_work(method: &str, params: Option<&Value>) -> bool {
 }
 
 fn is_mutating_tool(tool: &str) -> bool {
-    dispatch::tool_roles::is_data_mutation(tool)
+    orca::tool_registry::resource::is_write_tool(tool)
+        || dispatch::tool_roles::is_data_mutation(tool)
         || dispatch::tool_roles::plugin_core_planned(tool)
         || dispatch::tool_roles::plugin_dry_run_aware(tool)
         || dispatch::tool_roles::plugin_read_unconfirmed(tool)

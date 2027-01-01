@@ -76,7 +76,7 @@ pub fn mesh_client_config(bundle: &crate::NodeBundle, alpn: &[&[u8]]) -> Result<
 }
 
 #[derive(Debug)]
-pub(crate) struct RevocationChecked<V>(pub(crate) V);
+pub(crate) struct RevocationChecked<V: ?Sized>(pub(crate) Arc<V>);
 
 pub(crate) fn refuse_revoked(
     end_entity: &rustls::pki_types::CertificateDer<'_>,
@@ -89,8 +89,8 @@ pub(crate) fn refuse_revoked(
     Ok(())
 }
 
-impl<V: rustls::client::danger::ServerCertVerifier> rustls::client::danger::ServerCertVerifier
-    for RevocationChecked<V>
+impl<V: rustls::client::danger::ServerCertVerifier + ?Sized>
+    rustls::client::danger::ServerCertVerifier for RevocationChecked<V>
 {
     fn verify_server_cert(
         &self,
@@ -206,32 +206,36 @@ impl HotReloadResolver {
     fn load_bootstrap_ck(&self) -> Result<Arc<rustls::sign::CertifiedKey>> {
         self.load_with_ca(
             &self.bootstrap,
-            crate::bootstrap_cert_path(&self.pki_dir),
-            crate::bootstrap_key_path(&self.pki_dir),
+            &crate::bootstrap_cert_path(&self.pki_dir),
+            &crate::bootstrap_key_path(&self.pki_dir),
         )
     }
 
     fn load_federation_ck(&self) -> Result<Arc<rustls::sign::CertifiedKey>> {
         self.load_with_ca(
             &self.federation,
-            crate::mesh_server_cert_path(&self.pki_dir),
-            crate::mesh_server_key_path(&self.pki_dir),
+            &crate::mesh_server_cert_path(&self.pki_dir),
+            &crate::mesh_server_key_path(&self.pki_dir),
         )
     }
 
     fn load_with_ca(
         &self,
         cache: &CachedKey,
-        cert_path: PathBuf,
-        key_path: PathBuf,
+        cert_path: &Path,
+        key_path: &Path,
     ) -> Result<Arc<rustls::sign::CertifiedKey>> {
         let ca_path = crate::mesh_ca_cert_path(&self.pki_dir);
         cache.get_or_load(
-            &[cert_path.clone(), key_path.clone(), ca_path.clone()],
+            &[
+                cert_path.to_path_buf(),
+                key_path.to_path_buf(),
+                ca_path.clone(),
+            ],
             || {
-                let mut cert_pem = std::fs::read_to_string(&cert_path)
+                let mut cert_pem = std::fs::read_to_string(cert_path)
                     .with_context(|| format!("read {}", cert_path.display()))?;
-                let key_pem = crate::read_key_file(&key_path)
+                let key_pem = crate::read_key_file(key_path)
                     .with_context(|| format!("read {}", key_path.display()))?;
                 if let Ok(ca_pem) = std::fs::read_to_string(&ca_path) {
                     cert_pem.push('\n');
@@ -273,7 +277,7 @@ struct HotReloadClientVerifier {
     pki_dir: PathBuf,
     mandatory: bool,
     state: StdMutex<VerifierState>,
-    revoked: StdMutex<(FileStamp, Arc<Vec<crate::revocation::Revocation>>)>,
+    revoked: StdMutex<(FileStamp, Arc<[crate::revocation::Revocation]>)>,
 }
 
 #[derive(Debug)]
@@ -354,14 +358,14 @@ impl HotReloadClientVerifier {
         Arc::clone(&state.inner)
     }
 
-    fn revoked(&self) -> Arc<Vec<crate::revocation::Revocation>> {
+    fn revoked(&self) -> Arc<[crate::revocation::Revocation]> {
         let path = crate::revocation::revocations_path(&self.pki_dir);
         let stamp = file_stamp(&path);
         let mut cached = self.revoked.locked();
         if cached.0 != stamp {
             *cached = (
                 stamp,
-                Arc::new(crate::revocation::read_revocations(&self.pki_dir)),
+                Arc::from(crate::revocation::read_revocations(&self.pki_dir)),
             );
         }
         Arc::clone(&cached.1)

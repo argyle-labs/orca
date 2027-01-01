@@ -2322,7 +2322,12 @@ mod tests {
                 .await
                 .unwrap();
             let body: Catalog = serde_json::from_slice(&bytes).unwrap();
-            listed.push(body.tools.iter().any(|t| t.name == admin_tool));
+            let mcp_name = tool_registry::resource::mcp_name(admin_tool);
+            listed.push(
+                body.tools
+                    .iter()
+                    .any(|t| t.name == admin_tool || t.name == mcp_name),
+            );
         }
         assert_eq!(listed, [false, true]);
     }

@@ -163,13 +163,13 @@ pub(crate) fn prepare(
     chain.push(principal.to_owned());
     refuse_loop(&call.tool, &chain, owner(&call.tool).as_deref())?;
     let caller = authorize_call(&call.tool, principal, inv)?;
-    let (mut args, peer, correlation_id) = dispatch::take_ambient(call.args)?;
-    if peer.is_some() || args.get(dispatch::SYSTEM_ID_KEY).is_some() {
+    let (mut args, correlation_id) = dispatch::take_ambient(call.args);
+    if args.get(dispatch::SYSTEM_ID_KEY).is_some() {
         return Err(forbidden(
             principal,
             &call.tool,
             &format!(
-                "remote routing (peer/{}) is not available through tool.call",
+                "remote routing ({}) is not available through tool.call",
                 dispatch::SYSTEM_ID_KEY
             ),
         ));

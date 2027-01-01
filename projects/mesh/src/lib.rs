@@ -3942,7 +3942,8 @@ mod mesh_snapshot_tests {
         };
         assert!(!may_see_update_state(&as_role("read-only")));
         assert!(!may_see_update_state(&as_role("user")));
-        assert!(may_see_update_state(&as_role("admin")));
+        assert!(!may_see_update_state(&as_role("admin")));
+        assert!(may_see_update_state(&as_role("super-admin")));
         let mut owner = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         owner.set_owner_cli(true);
         assert!(may_see_update_state(&owner));

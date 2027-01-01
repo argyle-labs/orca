@@ -38,5 +38,6 @@ mod mutation_docs;
 mod registry_sets;
 mod secrets_run_cli_only;
 mod secrets_write_gate;
+mod step_up_gate;
 mod support;
 mod system_update_args;

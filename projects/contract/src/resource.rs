@@ -550,8 +550,6 @@ pub trait SubResource: SubResourceDecl {
     type Output: ResourceData;
     const REQUIRED_ROLE: &'static str = "admin";
     const SENSITIVE: bool = false;
-    const STEP_UP: bool = false;
-    const SECOND_FACTOR: bool = false;
 
     fn reason(_body: &Self::Body) -> Option<&str> {
         None

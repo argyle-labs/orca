@@ -30,7 +30,7 @@ pub(crate) fn not_owner(scope: &str, tool: &str) -> anyhow::Error {
 #[derive(Debug, Clone, Copy)]
 pub struct MemberRoute {
     pub tool: &'static str,
-    pub member_of: fn(&serde_json::Value) -> Option<String>,
+    pub member_of: fn(&utils::json::JsonRpcValue) -> Option<String>,
 }
 
 inventory::collect!(MemberRoute);

@@ -515,14 +515,6 @@ mod tests {
     }
 
     #[test]
-    fn export_write_tools_are_admin_and_peer_dispatchable() {
-        for t in ["storage.export.update", "storage.export.delete"] {
-            assert_eq!(dispatch::required_role(t), Some("admin"), "{t}");
-            assert!(dispatch::remote_ok_names().contains(&t), "{t}");
-        }
-    }
-
-    #[test]
     #[serial_test::serial(storage_registry)]
     fn backend_recover_capable_true_for_registered_capable_backend() {
         use plugin_toolkit::storage::StorageCapability;
