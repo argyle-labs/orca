@@ -390,6 +390,20 @@ impl RaftHandler {
         self.raft.metrics().borrow_watched().id
     }
 
+    pub(crate) fn caught_up(&self, learner: NodeId) -> bool {
+        let metrics = self.raft.metrics();
+        let watched = metrics.borrow_watched();
+        let matched = watched
+            .replication
+            .as_ref()
+            .and_then(|replication| replication.get(&learner))
+            .and_then(|log_id| log_id.as_ref().map(LogId::index));
+        promotable(
+            matched,
+            watched.cluster_committed.as_ref().map(LogId::index),
+        )
+    }
+
     pub(crate) fn status(&self) -> NodeStatus {
         let index = |log_id: Option<&LogId>| log_id.map(LogId::index);
         let metrics = self.raft.metrics();
@@ -416,4 +430,9 @@ impl fmt::Debug for RaftHandler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RaftHandler").finish_non_exhaustive()
     }
+}
+pub(crate) const PROMOTION_LAG: u64 = 64;
+
+pub(crate) fn promotable(matched: Option<u64>, committed: Option<u64>) -> bool {
+    matched.is_some_and(|matched| matched + PROMOTION_LAG >= committed.unwrap_or(0))
 }

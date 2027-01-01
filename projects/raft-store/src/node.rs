@@ -247,7 +247,10 @@ impl RaftNode {
         let voters: std::collections::BTreeSet<NodeId> = members
             .voters
             .keys()
-            .filter(|id| admitted.contains(id))
+            .filter(|id| {
+                admitted.contains(id)
+                    && (status.voters.contains(id) || self.handler.caught_up(**id))
+            })
             .copied()
             .collect();
         if !voters.is_empty() && voters != status.voters.iter().copied().collect() {
@@ -567,5 +570,14 @@ mod tests {
             RaftResponse::Status(_)
         ));
         node.shutdown().await
+    }
+
+    #[test]
+    fn a_lagging_learner_is_not_promoted_and_a_caught_up_one_is() {
+        use crate::handler::{PROMOTION_LAG, promotable};
+        assert!(!promotable(None, Some(10)));
+        assert!(!promotable(Some(10), Some(11 + PROMOTION_LAG)));
+        assert!(promotable(Some(10), Some(10 + PROMOTION_LAG)));
+        assert!(promotable(Some(12), Some(12)));
     }
 }

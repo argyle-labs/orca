@@ -107,10 +107,12 @@ pub fn reset_schema_init_cache() {
     *SCHEMA_GUARDS.locked() = None;
 }
 
+#[cfg(feature = "config")]
 pub(crate) fn to_json_arr<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
 }
 
+#[cfg(feature = "config")]
 pub(crate) fn to_json_obj<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "{}".into())
 }
