@@ -57,6 +57,7 @@ moka = { workspace = true }
 # override across `.await` points and worker threads. Cheap: `rt` feature
 # alone, no runtime is constructed in this crate.
 tokio = { workspace = true, features = ["rt"] }
+libsqlite3-sys = { workspace = true }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 libsqlite3-sys = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl"] }
