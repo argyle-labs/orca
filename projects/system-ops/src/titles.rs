@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use contract::api::{Finding, Health, HealthState, Mutation};
 use contract::remediation::ManualSteps;
-use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
+use contract::resource::{
+    BroadcastChanges, ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, Watchable,
+};
 use contract::swr::Swr;
 use contract::{OrcaError, ToolCtx};
 use plugin_toolkit::media::{
@@ -28,7 +30,7 @@ static CACHE: LazyLock<Swr<Vec<TitleItem>>> =
     sort(name = TitleSortKey, description = "What a title list is ordered by."),
     resource = "titles",
     federated,
-    verbs(list, get, create, patch, delete),
+    verbs(list, get, create, patch, delete, watch),
 )]
 pub struct TitleItem {
     pub id: Id,
@@ -605,6 +607,12 @@ async fn apply(t: &TitleItem, changes: TitleChanges) -> anyhow::Result<()> {
         rejoin(t, &names).await?;
     }
     Ok(())
+}
+
+impl Watchable for TitleItem {
+    fn changes() -> Box<dyn ChangeFeed> {
+        Box::new(BroadcastChanges(CACHE.changes()))
+    }
 }
 
 impl ResourceStore<Self> for TitleItem {

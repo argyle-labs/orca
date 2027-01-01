@@ -268,12 +268,31 @@ fn a_home_write_runs_as_the_federated_identity_when_granted() {
 
 #[test]
 fn a_resource_without_watch_cannot_be_granted_for_reading() {
-    let err = super::scope::ensure_watchable(&parse_scopes(["read:titles"]).unwrap()).unwrap_err();
+    let err = super::scope::ensure_watchable(&parse_scopes(["read:backups"]).unwrap()).unwrap_err();
     assert_eq!(
         err.code.map(|c| c.to_string()).as_deref(),
         Some("federation.unwatched")
     );
-    assert!(super::scope::ensure_watchable(&parse_scopes(["call:titles"]).unwrap()).is_ok());
+    assert!(
+        super::scope::ensure_watchable(&parse_scopes(["read:systems", "call:backups"]).unwrap())
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_call_grant_on_one_resource_never_reaches_another() {
+    let mut link = linked();
+    link.approve(parse_scopes(["call:workloads"]).unwrap(), &key(1))
+        .unwrap();
+    for verb in [HomeVerb::Create, HomeVerb::Patch, HomeVerb::Delete] {
+        assert!(super::wire::admit_call(&link, "u1", Grantable::Workloads, verb).is_ok());
+        let err = super::wire::admit_call(&link, "u1", Grantable::Systems, verb).unwrap_err();
+        assert_eq!(code(&err), "federation.not_granted");
+    }
+    let err = link
+        .authorize(&friend(), "workloads", Method::List)
+        .unwrap_err();
+    assert_eq!(code(&err), "federation.not_granted");
 }
 
 #[test]

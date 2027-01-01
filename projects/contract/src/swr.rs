@@ -10,6 +10,8 @@ const KEY_SEPARATOR: char = '\u{1f}';
 
 const IDLE_TTLS_BEFORE_EVICTION: u32 = 4;
 
+const STORED_BUFFER: usize = 16;
+
 pub const MAX_KEYS_PER_CACHE: usize = 1024;
 
 pub const WARMING: &str = "warming";
@@ -112,6 +114,7 @@ pub struct Swr<T> {
     when_idle: WhenIdle,
     registered: AtomicBool,
     slots: Mutex<Slots<T>>,
+    stored: tokio::sync::broadcast::Sender<()>,
     #[cfg(test)]
     settled: tokio::sync::watch::Sender<u64>,
 }
@@ -309,6 +312,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
                 by_key: HashMap::new(),
                 last_ticket: 0,
             }),
+            stored: tokio::sync::broadcast::channel(STORED_BUFFER).0,
             #[cfg(test)]
             settled: tokio::sync::watch::Sender::new(0),
         }
@@ -427,10 +431,12 @@ impl<T: Send + Sync + 'static> Swr<T> {
 
     pub fn remove(&self, key: &str) {
         self.lock().by_key.remove(key);
+        self.announce();
     }
 
     pub fn clear(&self) {
         self.lock().by_key.clear();
+        self.announce();
     }
 
     pub fn expire(&self) {
@@ -544,7 +550,17 @@ impl<T: Send + Sync + 'static> Swr<T> {
         !slot.marked_stale && slot.attempted_at.is_some_and(|t| t.elapsed() < self.ttl)
     }
 
+    #[must_use]
+    pub fn changes(&self) -> tokio::sync::broadcast::Receiver<()> {
+        self.stored.subscribe()
+    }
+
+    fn announce(&self) {
+        drop(self.stored.send(()));
+    }
+
     fn store(&self, key: &str, ticket: u64, outcome: anyhow::Result<T>) {
+        let mut stored = false;
         let mut slots = self.lock();
         if let Some(slot) = slots.by_key.get_mut(key)
             && slot.issued_this_incarnation(ticket)
@@ -557,6 +573,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
                         slot.value = Some(Arc::new(v));
                         slot.value_at = Some(now);
                         slot.error = None;
+                        stored = true;
                     }
                     Err(e) => slot.error = Some(format!("{e:#}")),
                 }
@@ -569,6 +586,9 @@ impl<T: Send + Sync + 'static> Swr<T> {
             }
         }
         drop(slots);
+        if stored {
+            self.announce();
+        }
         #[cfg(test)]
         self.note_settled();
     }
@@ -1005,6 +1025,20 @@ mod tests {
         let expired = FLEET.peek("node-1").unwrap();
         assert_eq!(expired.value.as_deref(), Some(&1));
         assert!(expired.stale);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_stored_value_is_announced_and_a_failed_fetch_is_not() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
+        let mut changes = CACHE.changes();
+        CACHE.refresh("k", || async { Ok(1) }).await;
+        assert!(changes.try_recv().is_ok());
+        CACHE
+            .refresh("k", || async { Err(anyhow::anyhow!("down")) })
+            .await;
+        assert!(changes.try_recv().is_err());
+        CACHE.remove("k");
+        assert!(changes.try_recv().is_ok());
     }
 
     #[tokio::test(start_paused = true)]

@@ -1,13 +1,15 @@
 use contract::SyncTargetSpec;
 use contract::api::{Finding, Health, HealthState, Mutation};
 use contract::remediation::ManualSteps;
-use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
+use contract::resource::{ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, Watchable};
 use contract::{OrcaError, ToolCtx};
 use notifications::dismissable::OpenAudits;
 use plugin_toolkit::route::{Route, Routes};
 use plugin_toolkit::storage::MountHealth;
 use utils::BoxFuture;
 use utils::id::Id;
+
+const SHARES_TABLE: &str = "shares";
 
 #[orca::object(table(
     plugin = "storage.share",
@@ -53,7 +55,7 @@ pub struct ShareMount {
     sort(name = ShareSortKey, description = "What a share list is ordered by."),
     resource = "shares",
     federated,
-    verbs(list, get, create, patch, delete),
+    verbs(list, get, create, patch, delete, watch),
 )]
 pub struct ShareItem {
     pub id: Id,
@@ -439,6 +441,12 @@ async fn repair(row: &ShareRow) -> anyhow::Result<()> {
             errors.join("; ")
         ))
         .into())
+    }
+}
+
+impl Watchable for ShareItem {
+    fn changes() -> Box<dyn ChangeFeed> {
+        db::replicate::changes(&[SHARES_TABLE, crate::mounts::TABLE])
     }
 }
 

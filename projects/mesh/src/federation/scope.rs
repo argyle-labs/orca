@@ -57,7 +57,7 @@ pub const NEVER_GRANTABLE: &[&str] = &[
     "meshes",
 ];
 
-pub const DEFAULT_SCOPES: [Scope; 2] = [
+pub const DEFAULT_SCOPES: [Scope; 3] = [
     Scope {
         verb: GrantVerb::Read,
         resource: Grantable::Workloads,
@@ -65,6 +65,10 @@ pub const DEFAULT_SCOPES: [Scope; 2] = [
     Scope {
         verb: GrantVerb::Read,
         resource: Grantable::Systems,
+    },
+    Scope {
+        verb: GrantVerb::Read,
+        resource: Grantable::Titles,
     },
 ];
 
