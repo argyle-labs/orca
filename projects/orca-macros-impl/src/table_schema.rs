@@ -29,6 +29,13 @@ enum OnDelete {
     Cascade,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Paging {
+    #[default]
+    Unsorted,
+    Keyset,
+}
+
 #[derive(Default)]
 struct ColumnKeys {
     constraint: Option<ColumnRole>,
@@ -39,6 +46,7 @@ struct ColumnKeys {
     default: Option<ColumnDefault>,
     was: Option<LitStr>,
     assigned: bool,
+    paging: Paging,
 }
 
 enum ColumnDefault {
@@ -47,7 +55,7 @@ enum ColumnDefault {
     Expression(String),
 }
 
-const KEYS: &str = "one of key, unique or index, auto (the store assigns it; with key, an autoincrement key), optional, clear, drop, references = Type, cascade, default = <literal, now or sql(\"(...)\")>, was = \"old\"";
+const KEYS: &str = "one of key, unique, index or filter, sort, auto (the store assigns it; with key, an autoincrement key), optional, clear, drop, references = Type, cascade, default = <literal, now or sql(\"(...)\")>, was = \"old\"";
 
 impl ColumnKeys {
     fn constrain(&mut self, meta: &Meta, constraint: ColumnRole) -> syn::Result<()> {
@@ -64,7 +72,10 @@ impl ColumnKeys {
         match meta {
             Meta::Path(p) if p.is_ident("key") => self.constrain(meta, ColumnRole::Key)?,
             Meta::Path(p) if p.is_ident("unique") => self.constrain(meta, ColumnRole::Unique)?,
-            Meta::Path(p) if p.is_ident("index") => self.constrain(meta, ColumnRole::Index)?,
+            Meta::Path(p) if p.is_ident("index") || p.is_ident("filter") => {
+                self.constrain(meta, ColumnRole::Index)?;
+            }
+            Meta::Path(p) if p.is_ident("sort") => self.paging = Paging::Keyset,
             Meta::Path(p) if p.is_ident("optional") => {
                 if self.nulls == Nulls::FromType {
                     self.nulls = Nulls::Optional;
@@ -238,10 +249,12 @@ struct TableParts {
     schema: Vec<TokenStream2>,
     dropped: Vec<String>,
     columns: Vec<String>,
-    reads: Vec<TokenStream2>,
+    reads: Vec<(syn::Ident, Option<String>)>,
     written: Vec<syn::Ident>,
     keys: Vec<syn::Ident>,
     table_key: Vec<String>,
+    sorted: Vec<String>,
+    references: Vec<(syn::Path, String)>,
 }
 
 fn optional_tokens<T: ToTokens>(value: Option<T>) -> TokenStream2 {
@@ -289,14 +302,20 @@ impl TableParts {
             .ok_or_else(|| syn::Error::new_spanned(&*field, "a table needs named fields"))?;
         let name = ident.to_string();
         if keys.drop {
-            self.reads
-                .push(quote!(#ident: ::core::default::Default::default()));
+            self.reads.push((ident, None));
             self.dropped.push(name);
             return Ok(());
         }
         let key = self.claim_key(&ident, &name, &mut keys)?;
         if key && keys.assigned {
             keys.constraint = Some(ColumnRole::Auto);
+        }
+        if let Some(target) = &keys.references {
+            self.references.push((target.clone(), name.clone()));
+            keys.constraint.get_or_insert(ColumnRole::Index);
+        }
+        if keys.paging == Paging::Keyset {
+            self.sorted.push(name.clone());
         }
         let ty = &field.ty;
         let constraint = optional_tokens(keys.constraint.map(|constraint| {
@@ -348,7 +367,7 @@ impl TableParts {
             let changed = inner.filter(|_| !clear).unwrap_or(ty).clone();
             self.changes.push((ident.clone(), changed, name.clone()));
         }
-        self.reads.push(quote!(#ident: row.get(#name)?));
+        self.reads.push((ident.clone(), Some(name.clone())));
         if !assigned {
             self.written.push(ident);
         }
@@ -547,6 +566,46 @@ fn columns_of(
     Ok(parts)
 }
 
+fn keyset_indexes(
+    db: &TokenStream2,
+    table: &LitStr,
+    keys: &[syn::Ident],
+    sorted: &[String],
+) -> Vec<TokenStream2> {
+    let key_names: Vec<String> = keys.iter().map(ToString::to_string).collect();
+    sorted
+        .iter()
+        .map(|column| {
+            let name = format!("{}_{column}_keyset", table.value());
+            quote! {
+                #db::schema::IndexSchema {
+                    name: #name,
+                    columns: &[#column, #(#key_names),*],
+                    unique: false,
+                    filter: ::core::option::Option::None,
+                }
+            }
+        })
+        .collect()
+}
+
+fn relations(
+    db: &TokenStream2,
+    ident: &syn::Ident,
+    references: &[(syn::Path, String)],
+) -> Vec<TokenStream2> {
+    references
+        .iter()
+        .map(|(target, column)| {
+            quote! {
+                impl #db::table::relations::References<#target> for #ident {
+                    const COLUMN: &'static str = #column;
+                }
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn expand(
     table: &LitStr,
     extras: &[MetaList],
@@ -578,8 +637,12 @@ pub(crate) fn expand(
         written,
         keys,
         table_key,
+        sorted,
+        references,
     } = parts;
     keys_declared(table, &input.ident, &keys, &table_key)?;
+    let keyset = keyset_indexes(&db, table, &keys, &sorted);
+    let relations = relations(&db, &input.ident, &references);
     let ident = &input.ident;
     let vis = &input.vis;
     let changeable = changeable(&db, ident, vis, &changes);
@@ -587,6 +650,7 @@ pub(crate) fn expand(
         &db,
         ident,
         &TableRowParts {
+            vis: input.vis.clone(),
             table: table.value(),
             conflict,
             keys,
@@ -607,12 +671,14 @@ pub(crate) fn expand(
                 name: #table,
                 columns: &[#(#schema),*],
                 dropped: &[#(#dropped),*],
-                indexes: &[#(#indexes),*],
+                indexes: &[#(#indexes,)* #(#keyset),*],
                 triggers: &[#(#triggers),*],
             };
         }
 
         #changeable
+
+        #(#relations)*
 
         #db::schema::inventory::submit! {
             #db::schema::RegisteredTable(&<#ident as #db::schema::DeclaredTable>::SCHEMA)

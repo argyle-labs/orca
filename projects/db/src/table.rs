@@ -1,4 +1,7 @@
+use std::any::TypeId;
+use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::sync::{OnceLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use contract::api::SortDir;
@@ -10,6 +13,9 @@ use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{OptionalExtension, ToSql, params_from_iter};
 
 use crate::pool::Db;
+
+#[path = "relations.rs"]
+pub mod relations;
 
 pub use rusqlite as sqlite;
 pub use rusqlite::Row as SqlRow;
@@ -26,6 +32,55 @@ pub trait TableRow: Sized + Send + 'static {
     fn key(&self) -> rusqlite::Result<Vec<Value>>;
     fn written(&self) -> rusqlite::Result<Vec<Value>>;
     fn read(row: &SqlRow<'_>) -> rusqlite::Result<Self>;
+
+    fn read_at(row: &SqlRow<'_>, offset: usize) -> rusqlite::Result<Self> {
+        if offset == 0 {
+            Self::read(row)
+        } else {
+            Err(rusqlite::Error::InvalidColumnIndex(offset))
+        }
+    }
+}
+
+pub trait ColumnName: Copy {
+    fn name(self) -> &'static str;
+}
+
+pub trait Columns: TableRow {
+    type Column: ColumnName;
+}
+
+#[derive(Debug, Clone)]
+pub struct Where<R>(Vec<(&'static str, Value)>, PhantomData<R>);
+
+impl<R: Columns> Where<R> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(Vec::new(), PhantomData)
+    }
+
+    pub fn is<T: ToSql + ?Sized>(
+        mut self,
+        column: R::Column,
+        wanted: &T,
+    ) -> rusqlite::Result<Self> {
+        self.0.push((column.name(), value(wanted)?));
+        Ok(self)
+    }
+}
+
+impl<R: Columns> Default for Where<R> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<R> std::ops::Deref for Where<R> {
+    type Target = [(&'static str, Value)];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 pub trait Changeable: TableRow {
@@ -102,13 +157,32 @@ impl<A: KeyPart, B: KeyPart, C: KeyPart> TableKey for (A, B, C) {
     }
 }
 
-fn keyed<R: TableRow>(first: usize) -> String {
-    R::KEY
+fn numbered(columns: &[&str], first: usize, op: &str) -> Vec<String> {
+    columns
         .iter()
         .enumerate()
-        .map(|(i, c)| format!("{c} = ?{}", first + i))
-        .collect::<Vec<_>>()
-        .join(" AND ")
+        .map(|(i, c)| format!("{c} {op} ?{}", first + i))
+        .collect()
+}
+
+fn conditions(columns: &[&str], first: usize, op: &str) -> String {
+    numbered(columns, first, op).join(" AND ")
+}
+
+fn assignments(columns: &[&str], first: usize) -> String {
+    numbered(columns, first, "=").join(", ")
+}
+
+fn keyed<R: TableRow>(first: usize) -> String {
+    conditions(R::KEY, first, "=")
+}
+
+fn where_of(columns: &[&str], first: usize) -> String {
+    if columns.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", conditions(columns, first, "IS"))
+    }
 }
 
 fn key_values<R: TableRow, K: TableKey + ?Sized>(key: &K) -> Result<Vec<Value>> {
@@ -211,8 +285,85 @@ impl<T: serde::de::DeserializeOwned> FromSql for Json<T> {
 #[derive(Debug)]
 pub struct Table<R>(PhantomData<R>);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Statement {
+    Matching,
+    Latest,
+    LatestPer,
+    DeleteBelow,
+    Get,
+    Count,
+    CountAbove,
+    Insert,
+    InsertNew,
+    InsertReturning,
+    TakeMatching,
+    DeleteMatching,
+    Overwrite,
+    Upsert,
+    UpdateReturning,
+    UpdateMatching,
+    Delete,
+    Below,
+    Join,
+    With,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Matched {
+    Equals,
+    Present(bool),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PageShape {
+    columns: Vec<(&'static str, Matched)>,
+    search: Option<&'static [&'static str]>,
+    order: Option<(&'static str, bool)>,
+    desc: bool,
+    after: Option<bool>,
+    counted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Shape {
+    Plain(Statement, Vec<&'static str>),
+    Page(PageShape),
+}
+
+type Statements = RwLock<HashMap<(TypeId, Shape), &'static str>>;
+
+fn shaped<R: 'static>(shape: Shape, build: impl FnOnce(&Shape) -> String) -> &'static str {
+    static STATEMENTS: OnceLock<Statements> = OnceLock::new();
+    let statements = STATEMENTS.get_or_init(Statements::default);
+    let key = (TypeId::of::<R>(), shape);
+    if let Some(sql) = statements
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key)
+    {
+        return sql;
+    }
+    let mut statements = statements.write().unwrap_or_else(PoisonError::into_inner);
+    let sql: &&'static str = statements
+        .entry(key)
+        .or_insert_with_key(|(_, shape)| Box::leak(build(shape).into_boxed_str()));
+    sql
+}
+
+pub(crate) fn cached<R: 'static>(
+    statement: Statement,
+    columns: Vec<&'static str>,
+    build: impl FnOnce(&[&'static str]) -> String,
+) -> &'static str {
+    shaped::<R>(Shape::Plain(statement, columns), |shape| match shape {
+        Shape::Plain(_, columns) => build(columns),
+        Shape::Page(_) => build(&[]),
+    })
+}
+
 fn select<R: TableRow>() -> String {
-    format!("SELECT {} FROM {}", R::COLUMNS.join(", "), R::TABLE)
+    select_sql(R::TABLE, R::COLUMNS)
 }
 
 fn conflict<R: TableRow>() -> String {
@@ -221,6 +372,16 @@ fn conflict<R: TableRow>() -> String {
     } else {
         R::CONFLICT.join(", ")
     }
+}
+
+fn filtered<R: TableRow>(columns: &[(&str, Value)]) -> Result<(Vec<&'static str>, Vec<Value>)> {
+    let mut names = Vec::with_capacity(columns.len());
+    let mut values = Vec::with_capacity(columns.len());
+    for (column, wanted) in columns {
+        names.push(checked::<R>(column)?);
+        values.push(wanted.clone());
+    }
+    Ok((names, values))
 }
 
 impl<R: TableRow> Table<R> {
@@ -257,11 +418,11 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn delete_matching(columns: &[(&str, Value)]) -> Result<usize> {
-        announced::<R, _>(in_transaction(|tx| tx.delete_matching::<R>(columns)))
+        writing_tables(&[R::TABLE], |tx| tx.delete_matching::<R>(columns))
     }
 
     pub fn replace_matching(columns: &[(&str, Value)], rows: &[R]) -> Result<()> {
-        announced::<R, _>(in_transaction(|tx| tx.replace_matching(columns, rows)))
+        writing_tables(&[R::TABLE], |tx| tx.replace_matching(columns, rows))
     }
 
     pub fn overwrite(row: &R) -> Result<bool> {
@@ -301,11 +462,11 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn delete<K: TableKey + ?Sized>(key: &K) -> Result<bool> {
-        announced::<R, _>(in_transaction(|tx| tx.delete::<R, K>(key)))
+        writing_tables(&[R::TABLE], |tx| tx.delete::<R, K>(key))
     }
 
     pub fn take_matching(columns: &[(&str, Value)]) -> Result<Option<R>> {
-        announced::<R, _>(in_transaction(|tx| tx.take_matching::<R>(columns)))
+        writing_tables(&[R::TABLE], |tx| tx.take_matching::<R>(columns))
     }
 
     pub fn delete_below(column: &str, bound: Value) -> Result<usize> {
@@ -317,9 +478,9 @@ impl<R: TableRow> Table<R> {
         column: &str,
         bound: Value,
     ) -> Result<usize> {
-        announced::<R, _>(in_transaction(|tx| {
+        writing_tables(&[R::TABLE], |tx| {
             tx.delete_below_matching::<R>(columns, column, bound)
-        }))
+        })
     }
 
     pub fn latest(columns: &[(&str, Value)], by: &str, limit: usize) -> Result<Vec<R>> {
@@ -331,15 +492,7 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn count_above(column: &str, bound: Value) -> Result<usize> {
-        let sql = format!(
-            "SELECT COUNT(*) FROM {} WHERE {} > ?1",
-            R::TABLE,
-            checked::<R>(column)?
-        );
-        Db::process().read(|conn| {
-            let count: i64 = conn.query_row(&sql, [bound], |r| r.get(0))?;
-            Ok(usize::try_from(count)?)
-        })
+        reading(|tx| tx.count_above::<R>(column, bound))
     }
 }
 
@@ -351,7 +504,7 @@ impl<R: TableRow + Clone + Sync> Table<R> {
 
 fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
     if written.is_ok() {
-        crate::changes::announce(R::TABLE);
+        crate::replicate::announce(R::TABLE);
     }
     written
 }
@@ -368,8 +521,8 @@ pub fn writing_tables<T>(
     f: impl FnOnce(Tx<'_>) -> Result<T>,
 ) -> Result<T> {
     let written = in_transaction(f)?;
-    for table in tables {
-        crate::changes::announce(table);
+    for table in relations::delete_order(tables) {
+        crate::replicate::announce(table);
     }
     Ok(written)
 }
@@ -402,21 +555,57 @@ impl<'a> Tx<'a> {
     }
 }
 
-impl Tx<'_> {
+fn matching_sql<R: TableRow>(columns: Vec<&'static str>) -> &'static str {
+    cached::<R>(Statement::Matching, columns, |c| {
+        format!("{}{}", select::<R>(), where_of(c, 1))
+    })
+}
+
+fn returning<R: TableRow>() -> String {
+    format!(" RETURNING {}", R::COLUMNS.join(", "))
+}
+
+impl<'a> Tx<'a> {
+    pub(crate) fn rows<R: TableRow>(self, sql: &str, values: Vec<Value>) -> Result<Vec<R>> {
+        let mut stmt = self.0.prepare_cached(sql)?;
+        let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub(crate) const fn conn(self) -> &'a rusqlite::Connection {
+        self.0
+    }
+
+    fn row<R: TableRow>(self, sql: &str, values: Vec<Value>) -> Result<Option<R>> {
+        Ok(self
+            .0
+            .prepare_cached(sql)?
+            .query_row(params_from_iter(values), |r| R::read(r))
+            .optional()?)
+    }
+
+    fn run(self, sql: &str, values: Vec<Value>) -> Result<usize> {
+        Ok(self
+            .0
+            .prepare_cached(sql)?
+            .execute(params_from_iter(values))?)
+    }
+
+    fn counted(self, sql: &str, values: Vec<Value>) -> Result<usize> {
+        let count: i64 = self
+            .0
+            .prepare_cached(sql)?
+            .query_row(params_from_iter(values), |r| r.get(0))?;
+        Ok(usize::try_from(count)?)
+    }
+
     pub fn all<R: TableRow>(&self) -> Result<Vec<R>> {
         self.matching(&[])
     }
 
     pub fn matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<Vec<R>> {
-        let mut values = Vec::new();
-        let sql = format!(
-            "{}{}",
-            select::<R>(),
-            where_clause::<R>(columns, &mut values)?
-        );
-        let mut stmt = self.0.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let (names, values) = filtered::<R>(columns)?;
+        self.rows(matching_sql::<R>(names), values)
     }
 
     pub fn latest<R: TableRow>(
@@ -425,28 +614,31 @@ impl Tx<'_> {
         by: &str,
         limit: usize,
     ) -> Result<Vec<R>> {
-        let mut values = Vec::new();
-        let sql = format!(
-            "{}{} ORDER BY {} DESC LIMIT {limit}",
-            select::<R>(),
-            where_clause::<R>(columns, &mut values)?,
-            checked::<R>(by)?
-        );
-        let mut stmt = self.0.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let (mut names, mut values) = filtered::<R>(columns)?;
+        let by = checked::<R>(by)?;
+        names.push(by);
+        values.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+        let sql = cached::<R>(Statement::Latest, names, |c| {
+            format!(
+                "{}{} ORDER BY {by} DESC LIMIT ?{}",
+                select::<R>(),
+                where_of(c.strip_suffix(&[by]).unwrap_or(c), 1),
+                c.len()
+            )
+        });
+        self.rows(sql, values)
     }
 
     pub fn latest_per<R: TableRow>(&self, group_by: &str, order_by: &str) -> Result<Vec<R>> {
         let (group, order) = (checked::<R>(group_by)?, checked::<R>(order_by)?);
-        let sql = format!(
-            "{} AS outer_row WHERE {order} = (SELECT MAX({order}) FROM {table} WHERE {group} = outer_row.{group}) ORDER BY {group}",
-            select::<R>(),
-            table = R::TABLE
-        );
-        let mut stmt = self.0.prepare(&sql)?;
-        let rows = stmt.query_map([], |r| R::read(r))?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let sql = cached::<R>(Statement::LatestPer, vec![group, order], |_| {
+            format!(
+                "{} AS outer_row WHERE {order} = (SELECT MAX({order}) FROM {table} WHERE {group} = outer_row.{group}) ORDER BY {group}",
+                select::<R>(),
+                table = R::TABLE
+            )
+        });
+        self.rows(sql, Vec::new())
     }
 
     pub fn delete_below_matching<R: TableRow>(
@@ -455,110 +647,106 @@ impl Tx<'_> {
         column: &str,
         bound: Value,
     ) -> Result<usize> {
-        let mut values = Vec::new();
-        let filter = where_clause::<R>(columns, &mut values)?;
-        let joiner = if filter.is_empty() { " WHERE" } else { " AND" };
+        let (mut names, mut values) = filtered::<R>(columns)?;
+        let column = checked::<R>(column)?;
+        names.push(column);
         values.push(bound);
-        let sql = format!(
-            "DELETE FROM {}{filter}{joiner} {} <= ?{}",
-            R::TABLE,
-            checked::<R>(column)?,
-            values.len()
-        );
-        Ok(self.0.execute(&sql, params_from_iter(values))?)
+        let sql = cached::<R>(Statement::DeleteBelow, names, |c| {
+            let filter = c.strip_suffix(&[column]).unwrap_or(c);
+            let joiner = if filter.is_empty() { " WHERE" } else { " AND" };
+            format!(
+                "DELETE FROM {}{}{joiner} {column} <= ?{}",
+                R::TABLE,
+                where_of(filter, 1),
+                c.len()
+            )
+        });
+        self.run(sql, values)
     }
 
     pub fn get<R: TableRow, K: TableKey + ?Sized>(&self, key: &K) -> Result<Option<R>> {
-        let sql = format!("{} WHERE {}", select::<R>(), keyed::<R>(1));
-        Ok(self
-            .0
-            .query_row(&sql, params_from_iter(key_values::<R, K>(key)?), |r| {
-                R::read(r)
-            })
-            .optional()?)
+        let sql = cached::<R>(Statement::Get, Vec::new(), |_| {
+            format!("{} WHERE {}", select::<R>(), keyed::<R>(1))
+        });
+        self.row(sql, key_values::<R, K>(key)?)
     }
 
     pub fn count<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<usize> {
-        let mut values = Vec::new();
-        let sql = format!(
-            "SELECT COUNT(*) FROM {}{}",
-            R::TABLE,
-            where_clause::<R>(columns, &mut values)?
-        );
-        let count: i64 = self
-            .0
-            .query_row(&sql, params_from_iter(values), |r| r.get(0))?;
-        Ok(usize::try_from(count)?)
+        let (names, values) = filtered::<R>(columns)?;
+        let sql = cached::<R>(Statement::Count, names, |c| {
+            format!("SELECT COUNT(*) FROM {}{}", R::TABLE, where_of(c, 1))
+        });
+        self.counted(sql, values)
+    }
+
+    pub fn count_above<R: TableRow>(&self, column: &str, bound: Value) -> Result<usize> {
+        let column = checked::<R>(column)?;
+        let sql = cached::<R>(Statement::CountAbove, vec![column], |_| {
+            format!("SELECT COUNT(*) FROM {} WHERE {column} > ?1", R::TABLE)
+        });
+        self.counted(sql, vec![bound])
     }
 
     pub fn insert<R: TableRow>(&self, row: &R) -> Result<()> {
-        self.0
-            .execute(&insert_row_sql::<R>(), params_from_iter(row.written()?))?;
-        Ok(())
+        let sql = cached::<R>(Statement::Insert, Vec::new(), |_| insert_row_sql::<R>());
+        self.run(sql, row.written()?).map(drop)
     }
 
     pub fn insert_new<R: TableRow>(&self, row: &R) -> Result<bool> {
-        let sql = format!(
-            "{} ON CONFLICT({}) DO NOTHING",
-            insert_row_sql::<R>(),
-            conflict::<R>()
-        );
-        Ok(self.0.execute(&sql, params_from_iter(row.written()?))? > 0)
+        let sql = cached::<R>(Statement::InsertNew, Vec::new(), |_| {
+            format!(
+                "{} ON CONFLICT({}) DO NOTHING",
+                insert_row_sql::<R>(),
+                conflict::<R>()
+            )
+        });
+        Ok(self.run(sql, row.written()?)? > 0)
     }
 
     pub fn insert_returning<R: TableRow>(&self, row: &R) -> Result<R> {
-        let sql = format!(
-            "{} RETURNING {}",
-            insert_row_sql::<R>(),
-            R::COLUMNS.join(", ")
-        );
-        Ok(self
-            .0
-            .query_row(&sql, params_from_iter(row.written()?), |r| R::read(r))?)
+        let sql = cached::<R>(Statement::InsertReturning, Vec::new(), |_| {
+            format!("{}{}", insert_row_sql::<R>(), returning::<R>())
+        });
+        self.row(sql, row.written()?)?
+            .ok_or_else(|| anyhow::anyhow!("insert into {} returned no row", R::TABLE))
     }
 
     pub fn take_matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<Option<R>> {
         if columns.is_empty() {
             anyhow::bail!("take_matching on {} needs at least one column", R::TABLE);
         }
-        let mut values = Vec::new();
-        let sql = format!(
-            "DELETE FROM {}{} RETURNING {}",
-            R::TABLE,
-            where_clause::<R>(columns, &mut values)?,
-            R::COLUMNS.join(", ")
-        );
-        Ok(self
-            .0
-            .query_row(&sql, params_from_iter(values), |r| R::read(r))
-            .optional()?)
+        let (names, values) = filtered::<R>(columns)?;
+        let sql = cached::<R>(Statement::TakeMatching, names, |c| {
+            format!(
+                "DELETE FROM {}{}{}",
+                R::TABLE,
+                where_of(c, 1),
+                returning::<R>()
+            )
+        });
+        self.row(sql, values)
     }
 
     pub fn delete_matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<usize> {
-        let mut values = Vec::new();
-        let sql = format!(
-            "DELETE FROM {}{}",
-            R::TABLE,
-            where_clause::<R>(columns, &mut values)?
-        );
-        Ok(self.0.execute(&sql, params_from_iter(values))?)
+        let (names, values) = filtered::<R>(columns)?;
+        let sql = cached::<R>(Statement::DeleteMatching, names, |c| {
+            format!("DELETE FROM {}{}", R::TABLE, where_of(c, 1))
+        });
+        self.run(sql, values)
     }
 
     pub fn overwrite<R: TableRow>(&self, row: &R) -> Result<bool> {
-        let sets = R::WRITTEN
-            .iter()
-            .enumerate()
-            .map(|(i, c)| format!("{c} = ?{}", i + 1))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "UPDATE {} SET {sets} WHERE {}",
-            R::TABLE,
-            keyed::<R>(R::WRITTEN.len() + 1)
-        );
+        let sql = cached::<R>(Statement::Overwrite, Vec::new(), |_| {
+            format!(
+                "UPDATE {} SET {} WHERE {}",
+                R::TABLE,
+                assignments(R::WRITTEN, 1),
+                keyed::<R>(R::WRITTEN.len() + 1)
+            )
+        });
         let mut values = row.written()?;
         values.extend(row.key()?);
-        Ok(self.0.execute(&sql, params_from_iter(values))? > 0)
+        Ok(self.run(sql, values)? > 0)
     }
 
     pub fn replace_matching<R: TableRow>(
@@ -567,7 +755,8 @@ impl Tx<'_> {
         rows: &[R],
     ) -> Result<()> {
         self.delete_matching::<R>(columns)?;
-        let mut insert = self.0.prepare(&insert_row_sql::<R>())?;
+        let sql = cached::<R>(Statement::Insert, Vec::new(), |_| insert_row_sql::<R>());
+        let mut insert = self.0.prepare_cached(sql)?;
         for row in rows {
             insert.execute(params_from_iter(row.written()?))?;
         }
@@ -575,19 +764,20 @@ impl Tx<'_> {
     }
 
     pub fn upsert<R: TableRow>(&self, row: &R) -> Result<()> {
-        let sets = R::WRITTEN
-            .iter()
-            .filter(|c| !R::KEY.contains(c) && !R::CONFLICT.contains(c))
-            .map(|c| format!("{c} = excluded.{c}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "{} ON CONFLICT({}) DO UPDATE SET {sets}",
-            insert_row_sql::<R>(),
-            conflict::<R>()
-        );
-        self.0.execute(&sql, params_from_iter(row.written()?))?;
-        Ok(())
+        let sql = cached::<R>(Statement::Upsert, Vec::new(), |_| {
+            let sets = R::WRITTEN
+                .iter()
+                .filter(|c| !R::KEY.contains(c) && !R::CONFLICT.contains(c))
+                .map(|c| format!("{c} = excluded.{c}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "{} ON CONFLICT({}) DO UPDATE SET {sets}",
+                insert_row_sql::<R>(),
+                conflict::<R>()
+            )
+        });
+        self.run(sql, row.written()?).map(drop)
     }
 
     pub fn update<R: Changeable, K: TableKey + ?Sized>(
@@ -603,28 +793,22 @@ impl Tx<'_> {
         key: &K,
         changes: &R::Changes,
     ) -> Result<Option<R>> {
-        let columns = R::changed(changes)?;
-        if columns.is_empty() {
+        let assigned = R::changed(changes)?;
+        if assigned.is_empty() {
             return self.get::<R, K>(key);
         }
-        let sets = columns
-            .iter()
-            .enumerate()
-            .map(|(i, (c, _))| format!("{c} = ?{}", i + 1))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "UPDATE {} SET {sets} WHERE {} RETURNING {}",
-            R::TABLE,
-            keyed::<R>(columns.len() + 1),
-            R::COLUMNS.join(", ")
-        );
-        let mut values: Vec<Value> = columns.into_iter().map(|(_, v)| v).collect();
+        let (names, mut values): (Vec<_>, Vec<_>) = assigned.into_iter().unzip();
         values.extend(key_values::<R, K>(key)?);
-        Ok(self
-            .0
-            .query_row(&sql, params_from_iter(values), |r| R::read(r))
-            .optional()?)
+        let sql = cached::<R>(Statement::UpdateReturning, names, |c| {
+            format!(
+                "UPDATE {} SET {} WHERE {}{}",
+                R::TABLE,
+                assignments(c, 1),
+                keyed::<R>(c.len() + 1),
+                returning::<R>()
+            )
+        });
+        self.row(sql, values)
     }
 
     pub fn update_matching<R: Changeable>(
@@ -636,33 +820,37 @@ impl Tx<'_> {
         if assigned.is_empty() {
             return self.count::<R>(columns);
         }
-        let mut values: Vec<Value> = Vec::new();
-        let sets = assigned
-            .into_iter()
-            .map(|(c, v)| {
-                values.push(v);
-                format!("{c} = ?{}", values.len())
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let filter = where_clause::<R>(columns, &mut values)?;
-        let sql = format!("UPDATE {} SET {sets}{filter}", R::TABLE);
-        Ok(self.0.execute(&sql, params_from_iter(values))?)
+        let (mut names, mut values): (Vec<_>, Vec<_>) = assigned.into_iter().unzip();
+        let sets = names.len();
+        let (filter, filter_values) = filtered::<R>(columns)?;
+        names.push("");
+        names.extend(filter);
+        values.extend(filter_values);
+        let sql = cached::<R>(Statement::UpdateMatching, names, |c| {
+            let (assigned, filter) = c.split_at_checked(sets).unwrap_or((c, &[]));
+            format!(
+                "UPDATE {} SET {}{}",
+                R::TABLE,
+                assignments(assigned, 1),
+                where_of(filter.get(1..).unwrap_or_default(), sets + 1)
+            )
+        });
+        self.run(sql, values)
     }
 
     pub fn delete<R: TableRow, K: TableKey + ?Sized>(&self, key: &K) -> Result<bool> {
-        let sql = format!("DELETE FROM {} WHERE {}", R::TABLE, keyed::<R>(1));
-        Ok(self
-            .0
-            .execute(&sql, params_from_iter(key_values::<R, K>(key)?))?
-            > 0)
+        let sql = cached::<R>(Statement::Delete, Vec::new(), |_| {
+            format!("DELETE FROM {} WHERE {}", R::TABLE, keyed::<R>(1))
+        });
+        Ok(self.run(sql, key_values::<R, K>(key)?)? > 0)
     }
 
     pub fn below<R: TableRow>(&self, column: &str, bound: Value) -> Result<Vec<R>> {
-        let sql = format!("{} WHERE {} <= ?1", select::<R>(), checked::<R>(column)?);
-        let mut stmt = self.0.prepare(&sql)?;
-        let rows = stmt.query_map([bound], |r| R::read(r))?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let column = checked::<R>(column)?;
+        let sql = cached::<R>(Statement::Below, vec![column], |_| {
+            format!("{} WHERE {column} <= ?1", select::<R>())
+        });
+        self.rows(sql, vec![bound])
     }
 
     pub fn delete_below<R: TableRow>(&self, column: &str, bound: Value) -> Result<usize> {
@@ -724,23 +912,13 @@ impl Listing {
     }
 }
 
-struct Clauses {
-    sql: Vec<String>,
-    values: Vec<Value>,
-}
+#[derive(Default)]
+struct Binds(usize);
 
-impl Clauses {
-    fn bind(&mut self, value: Value) -> String {
-        self.values.push(value);
-        format!("?{}", self.values.len())
-    }
-
-    fn sql(&self) -> String {
-        if self.sql.is_empty() {
-            String::new()
-        } else {
-            format!(" WHERE {}", self.sql.join(" AND "))
-        }
+impl Binds {
+    fn next(&mut self) -> String {
+        self.0 += 1;
+        format!("?{}", self.0)
     }
 }
 
@@ -801,89 +979,166 @@ fn next_cursor(listing: &Listing, key: Value, id: Value) -> Result<String> {
     .encode())
 }
 
-fn after(clauses: &mut Clauses, order: &str, desc: bool, key: Value, id: Value) {
-    let id = clauses.bind(id);
-    let (past, ids) = if desc { ("<", "<") } else { (">", ">") };
-    if order == "id" {
-        clauses.sql.push(format!("id {ids} {id}"));
-        return;
+fn after(binds: &mut Binds, order: &str, tie: &str, shape: &PageShape) -> Option<String> {
+    let null_key = shape.after?;
+    let id = binds.next();
+    let (past, ids) = if shape.desc { ("<", "<") } else { (">", ">") };
+    if order == tie {
+        return Some(format!("{tie} {ids} {id}"));
     }
-    let tail = match (key, desc) {
-        (Value::Null, false) => format!("({order} IS NOT NULL OR id {ids} {id})"),
-        (Value::Null, true) => format!("({order} IS NULL AND id {ids} {id})"),
-        (key, desc) => {
-            let key = clauses.bind(key);
+    Some(match (null_key, shape.desc) {
+        (true, false) => format!("({order} IS NOT NULL OR {tie} {ids} {id})"),
+        (true, true) => format!("({order} IS NULL AND {tie} {ids} {id})"),
+        (false, desc) => {
+            let key = binds.next();
             let nulls = if desc {
                 format!(" OR {order} IS NULL")
             } else {
                 String::new()
             };
-            format!("({order} {past} {key}{nulls} OR ({order} = {key} AND id {ids} {id}))")
+            format!("({order} {past} {key}{nulls} OR ({order} = {key} AND {tie} {ids} {id}))")
         }
+    })
+}
+
+fn tie<R: TableRow>() -> Result<&'static str> {
+    match R::KEY {
+        [key] => Ok(key),
+        _ => anyhow::bail!("{} pages by a single-column key", R::TABLE),
+    }
+}
+
+fn page_sql<R: TableRow>(shape: &PageShape, tie: &str) -> String {
+    let mut binds = Binds::default();
+    let mut clauses: Vec<String> = shape
+        .columns
+        .iter()
+        .map(|(column, matched)| match matched {
+            Matched::Equals => format!("{column} = {}", binds.next()),
+            Matched::Present(true) => format!("{column} IS NOT NULL"),
+            Matched::Present(false) => format!("{column} IS NULL"),
+        })
+        .collect();
+    if let Some(columns) = shape.search {
+        let like = binds.next();
+        let any: Vec<String> = columns
+            .iter()
+            .map(|c| format!("{c} LIKE {like} ESCAPE '\\'"))
+            .collect();
+        clauses.push(format!("({})", any.join(" OR ")));
+    }
+    let order = match shape.order {
+        Some((name, true)) => format!("{name} COLLATE NOCASE"),
+        Some((name, false)) => name.to_owned(),
+        None => tie.to_owned(),
     };
-    clauses.sql.push(tail);
+    clauses.extend(after(&mut binds, &order, tie, shape));
+    let filter = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    if shape.counted {
+        return format!("SELECT COUNT(*) FROM {}{filter}", R::TABLE);
+    }
+    let way = if shape.desc { "DESC" } else { "ASC" };
+    let tail = if order == tie {
+        String::new()
+    } else {
+        format!(", {tie} {way}")
+    };
+    let key_column = shape.order.map_or(tie, |(name, _)| name);
+    format!(
+        "SELECT {}, {key_column} AS orca_page_key, {tie} AS orca_page_id FROM {}{filter} ORDER BY {order} {way}{tail} LIMIT {}",
+        R::COLUMNS.join(", "),
+        R::TABLE,
+        binds.next()
+    )
+}
+
+struct PagePlan {
+    counted: &'static str,
+    counted_values: Vec<Value>,
+    select: &'static str,
+    values: Vec<Value>,
+}
+
+fn page_plan<R: TableRow>(listing: &Listing) -> Result<PagePlan> {
+    let tie = tie::<R>()?;
+    let mut values = Vec::new();
+    let mut columns = Vec::with_capacity(listing.columns.len());
+    for (column, wanted) in &listing.columns {
+        let column = checked::<R>(column)?;
+        columns.push(match wanted {
+            ColumnMatch::Equals(v) => {
+                values.push(sql_of(v));
+                (column, Matched::Equals)
+            }
+            ColumnMatch::Present(present) => (column, Matched::Present(*present)),
+        });
+    }
+    let search = match &listing.search {
+        Some((search, needle)) => {
+            for column in *search {
+                checked::<R>(column)?;
+            }
+            values.push(Value::Text(escaped(needle)));
+            Some(*search)
+        }
+        None => None,
+    };
+    let order = match listing.order {
+        Some(SortColumn { name, folded }) => Some((checked::<R>(name)?, folded)),
+        None => None,
+    };
+    let counted_values = values.clone();
+    let after = match &listing.cursor {
+        Some(cursor) => {
+            let (key, id) = cursor_of(listing, cursor)?;
+            values.push(id);
+            let null_key = key == Value::Null;
+            let by_tie = order.is_none_or(|(name, folded)| name == tie && !folded);
+            if !null_key && !by_tie {
+                values.push(key);
+            }
+            Some(null_key)
+        }
+        None => None,
+    };
+    values.push(Value::Integer(
+        i64::try_from(listing.limit.saturating_add(1)).unwrap_or(i64::MAX),
+    ));
+    let shape = PageShape {
+        columns,
+        search,
+        order,
+        desc: listing.dir == SortDir::Desc,
+        after,
+        counted: false,
+    };
+    let counted = PageShape {
+        after: None,
+        counted: true,
+        ..shape.clone()
+    };
+    Ok(PagePlan {
+        counted: shaped::<R>(Shape::Page(counted), |built| match built {
+            Shape::Page(counted) => page_sql::<R>(counted, tie),
+            Shape::Plain(..) => String::new(),
+        }),
+        counted_values,
+        select: shaped::<R>(Shape::Page(shape.clone()), |_| page_sql::<R>(&shape, tie)),
+        values,
+    })
 }
 
 impl<R: TableRow> Table<R> {
     pub fn page(listing: &Listing) -> Result<Page<R>> {
-        let mut clauses = Clauses {
-            sql: Vec::new(),
-            values: Vec::new(),
-        };
-        for (column, wanted) in &listing.columns {
-            let column = checked::<R>(column)?;
-            let clause = match wanted {
-                ColumnMatch::Equals(v) => format!("{column} = {}", clauses.bind(sql_of(v))),
-                ColumnMatch::Present(true) => format!("{column} IS NOT NULL"),
-                ColumnMatch::Present(false) => format!("{column} IS NULL"),
-            };
-            clauses.sql.push(clause);
-        }
-        if let Some((columns, needle)) = &listing.search {
-            let like = clauses.bind(Value::Text(escaped(needle)));
-            let any = columns
-                .iter()
-                .map(|c| Ok(format!("{} LIKE {like} ESCAPE '\\'", checked::<R>(c)?)))
-                .collect::<Result<Vec<_>>>()?;
-            clauses.sql.push(format!("({})", any.join(" OR ")));
-        }
-        let counted = format!("SELECT COUNT(*) FROM {}{}", R::TABLE, clauses.sql());
-        let counted_values = clauses.values.clone();
-        let order = match listing.order {
-            Some(SortColumn { name, folded }) => {
-                let name = checked::<R>(name)?;
-                if folded {
-                    format!("{name} COLLATE NOCASE")
-                } else {
-                    name.to_owned()
-                }
-            }
-            None => "id".to_owned(),
-        };
-        let desc = listing.dir == SortDir::Desc;
-        if let Some(cursor) = &listing.cursor {
-            let (key, id) = cursor_of(listing, cursor)?;
-            after(&mut clauses, &order, desc, key, id);
-        }
-        let way = if desc { "DESC" } else { "ASC" };
-        let tie = if order == "id" {
-            String::new()
-        } else {
-            format!(", id {way}")
-        };
-        let key_column = listing.order.map_or("id", |o| o.name);
-        let sql = format!(
-            "SELECT {}, {key_column} AS orca_page_key, id AS orca_page_id FROM {}{} ORDER BY {order} {way}{tie} LIMIT {}",
-            R::COLUMNS.join(", "),
-            R::TABLE,
-            clauses.sql(),
-            listing.limit.saturating_add(1)
-        );
-        let (rows, total) = Db::process().read(|conn| {
-            let total: i64 =
-                conn.query_row(&counted, params_from_iter(counted_values), |r| r.get(0))?;
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(params_from_iter(clauses.values), |r| {
+        let plan = page_plan::<R>(listing)?;
+        let (rows, total) = reading(|tx| {
+            let total = tx.counted(plan.counted, plan.counted_values)?;
+            let mut stmt = tx.0.prepare_cached(plan.select)?;
+            let rows = stmt.query_map(params_from_iter(plan.values), |r| {
                 Ok((
                     R::read(r)?,
                     r.get::<_, Value>("orca_page_key")?,
@@ -914,26 +1169,33 @@ impl<R: TableRow> Table<R> {
     }
 }
 
+pub fn assert_uses_index(sql: &str) -> Result<()> {
+    reading(|tx| {
+        let mut stmt = tx.0.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let steps = stmt
+            .query_map([], |r| r.get::<_, String>(3))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        anyhow::ensure!(
+            !steps.iter().any(|step| full_scan(step)),
+            "`{sql}` scans without an index: {}",
+            steps.join("; ")
+        );
+        Ok(())
+    })
+}
+
+fn full_scan(step: &str) -> bool {
+    let unindexed =
+        step.starts_with("SCAN ") && !step.contains(" USING ") && !step.contains("VIRTUAL TABLE");
+    unindexed || step.starts_with("USE TEMP B-TREE")
+}
+
 fn checked<R: TableRow>(column: &str) -> Result<&'static str> {
     R::COLUMNS
         .iter()
         .copied()
         .find(|c| *c == column)
         .ok_or_else(|| anyhow::anyhow!("`{column}` is not a column of {}", R::TABLE))
-}
-
-fn where_clause<R: TableRow>(columns: &[(&str, Value)], bound: &mut Vec<Value>) -> Result<String> {
-    let mut clause = Vec::with_capacity(columns.len());
-    for (col, wanted) in columns {
-        let col = checked::<R>(col)?;
-        bound.push(wanted.clone());
-        clause.push(format!("{col} IS ?{}", bound.len()));
-    }
-    Ok(if clause.is_empty() {
-        String::new()
-    } else {
-        format!(" WHERE {}", clause.join(" AND "))
-    })
 }
 
 pub(crate) fn select_sql(table: &str, columns: &[&str]) -> String {
@@ -966,12 +1228,7 @@ pub(crate) fn delete_sql(table: &str, key: &str) -> String {
 }
 
 fn insert_row_sql<R: TableRow>() -> String {
-    format!(
-        "INSERT INTO {} ({}) VALUES ({})",
-        R::TABLE,
-        R::WRITTEN.join(", "),
-        placeholders(R::WRITTEN.len())
-    )
+    insert_sql(R::TABLE, R::WRITTEN)
 }
 
 fn placeholders(n: usize) -> String {
@@ -1321,5 +1578,152 @@ mod tests {
                 .all(|r| r.rank == 7 && r.id.contains("07"))
         );
         assert!(page.next_cursor.is_none());
+    }
+
+    #[orca::object(table = "shelf_rows")]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ShelfRow {
+        #[orca(key)]
+        id: String,
+        #[orca(filter)]
+        room: String,
+        #[orca(sort)]
+        rank: i64,
+    }
+
+    #[orca::object(table = "book_rows")]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BookRow {
+        #[orca(key)]
+        id: String,
+        #[orca(references = ShelfRow, cascade)]
+        shelf: String,
+        title: String,
+    }
+
+    fn declared(schemas: &[crate::schema::TableSchema]) {
+        let declarations: Vec<_> = schemas
+            .iter()
+            .map(crate::schema::TableDeclaration::from)
+            .collect();
+        let plan = crate::schema::plan(&declarations, &crate::schema::Lock::default()).unwrap();
+        Db::process()
+            .write(|conn| Ok(conn.execute_batch(&plan.up)?))
+            .unwrap();
+    }
+
+    fn shelf(id: &str, room: &str, rank: i64) -> ShelfRow {
+        ShelfRow {
+            id: id.to_owned(),
+            room: room.to_owned(),
+            rank,
+        }
+    }
+
+    fn book(id: &str, shelf: &str) -> BookRow {
+        BookRow {
+            id: id.to_owned(),
+            shelf: shelf.to_owned(),
+            title: format!("title {id}"),
+        }
+    }
+
+    #[test]
+    fn declared_filters_sorts_and_references_are_indexed_and_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("orca.db"), indexed_in);
+    }
+
+    fn indexed_in() {
+        use crate::schema::DeclaredTable;
+
+        drop(crate::open_default().unwrap());
+        declared(&[ShelfRow::SCHEMA, BookRow::SCHEMA]);
+        for i in 0..50 {
+            Table::<ShelfRow>::insert(&shelf(
+                &format!("s{i:02}"),
+                if i % 2 == 0 { "den" } else { "hall" },
+                i % 7,
+            ))
+            .unwrap();
+        }
+        let den = Where::<ShelfRow>::new()
+            .is(ShelfRowColumn::Room, "den")
+            .unwrap();
+        assert_eq!(Table::<ShelfRow>::count(&den).unwrap(), 25);
+        let (names, _) = filtered::<ShelfRow>(&den).unwrap();
+        assert_uses_index(matching_sql::<ShelfRow>(names)).unwrap();
+        assert_uses_index(relations::children_sql::<ShelfRow, BookRow>()).unwrap();
+
+        let by_rank = |cursor| Listing {
+            order: Some(SortColumn {
+                name: "rank",
+                folded: false,
+            }),
+            dir: SortDir::Desc,
+            cursor,
+            limit: 10,
+            ..Listing::default()
+        };
+        let first = page_plan::<ShelfRow>(&by_rank(None)).unwrap();
+        assert_uses_index(first.select).unwrap();
+        let page = Table::<ShelfRow>::page(&by_rank(None)).unwrap();
+        let next = page_plan::<ShelfRow>(&by_rank(page.next_cursor)).unwrap();
+        assert_uses_index(next.select).unwrap();
+        assert!(std::ptr::eq(
+            first.select,
+            page_plan::<ShelfRow>(&by_rank(None)).unwrap().select
+        ));
+        assert!(assert_uses_index("SELECT id FROM shelf_rows WHERE rank + 0 = 3").is_err());
+    }
+
+    #[test]
+    fn relations_join_eager_load_and_cascade_in_sql() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("orca.db"), related_in);
+    }
+
+    fn related_in() {
+        use crate::schema::DeclaredTable;
+
+        drop(crate::open_default().unwrap());
+        declared(&[ShelfRow::SCHEMA, BookRow::SCHEMA]);
+        Table::<ShelfRow>::insert(&shelf("a", "den", 1)).unwrap();
+        Table::<ShelfRow>::insert(&shelf("b", "hall", 2)).unwrap();
+        Table::<ShelfRow>::insert(&shelf("c", "hall", 3)).unwrap();
+        for (id, on) in [("1", "a"), ("2", "a"), ("3", "b")] {
+            Table::<BookRow>::insert(&book(id, on)).unwrap();
+        }
+
+        assert_eq!(
+            Table::<ShelfRow>::children::<BookRow, _>(&"a").unwrap(),
+            vec![book("1", "a"), book("2", "a")]
+        );
+        let loaded = Table::<ShelfRow>::with::<BookRow>(Table::<ShelfRow>::all().unwrap()).unwrap();
+        let counts: Vec<(&str, usize)> = loaded
+            .iter()
+            .map(|(s, books)| (s.id.as_str(), books.len()))
+            .collect();
+        assert_eq!(counts, vec![("a", 2), ("b", 1), ("c", 0)]);
+
+        let on = (ShelfRowColumn::Id, BookRowColumn::Shelf);
+        let joined = Table::<ShelfRow>::join::<BookRow>(on).unwrap();
+        assert_eq!(joined.len(), 3);
+        assert!(joined.iter().all(|(s, b)| s.id == b.shelf));
+        let hall = Where::<ShelfRow>::new()
+            .is(ShelfRowColumn::Room, "hall")
+            .unwrap();
+        let halls = Table::<ShelfRow>::join_matching::<BookRow>(on, &hall).unwrap();
+        assert_eq!(halls, vec![(shelf("b", "hall", 2), book("3", "b"))]);
+        assert_uses_index(relations::join_sql::<ShelfRow, BookRow>(on, vec!["room"])).unwrap();
+
+        assert_eq!(
+            relations::delete_order(&["shelf_rows"]),
+            vec!["book_rows", "shelf_rows"]
+        );
+        let mut rx = crate::replicate::subscribe();
+        assert!(Table::<ShelfRow>::delete(&"a").unwrap());
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|entity| entity == "book_rows"));
+        assert_eq!(Table::<BookRow>::count(&[]).unwrap(), 1);
     }
 }
