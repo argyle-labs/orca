@@ -169,18 +169,18 @@ struct ConsistentAttr {
     mutable: Vec<String>,
     on_apply: Option<syn::Path>,
     verify: Option<syn::Path>,
-    delete: DeletePolicy,
+    delete: DeleteAttr,
     crate_path: syn::Path,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DeletePolicy {
+enum DeleteAttr {
     Verified,
     AppendOnly,
     SealedTombstone,
 }
 
-impl DeletePolicy {
+impl DeleteAttr {
     fn parse(value: &Expr) -> syn::Result<Self> {
         match replicate_string(value)?.as_str() {
             "verified" => Ok(Self::Verified),
@@ -225,7 +225,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
     let mut mutable = Vec::new();
     let mut on_apply = None;
     let mut verify = None;
-    let mut delete = DeletePolicy::Verified;
+    let mut delete = DeleteAttr::Verified;
     let mut crate_path = None;
     for nv in items {
         let key = nv
@@ -238,7 +238,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
             "crate" => crate_path = Some(parse_path(&nv.value)?),
             "on_apply" => on_apply = Some(parse_path(&nv.value)?),
             "verify" => verify = Some(parse_path(&nv.value)?),
-            "delete" => delete = DeletePolicy::parse(&nv.value)?,
+            "delete" => delete = DeleteAttr::parse(&nv.value)?,
             "table" => table = Some(replicate_string(&nv.value)?),
             "pk" => pk = Some(replicate_string(&nv.value)?),
             "mutable" => mutable = field_list(&replicate_string(&nv.value)?),
@@ -284,7 +284,7 @@ fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<T
     let (verify_fn, verify) = cfg.verify.as_ref().map_or_else(
         || (quote! {}, quote! { ::std::option::Option::None }),
         |check| {
-            let checked = if cfg.delete == DeletePolicy::Verified {
+            let checked = if cfg.delete == DeleteAttr::Verified {
                 quote! {
                     match row {
                         ::std::option::Option::Some(row) => ::db::consistent::row_of::<#ty>(conn, row)
