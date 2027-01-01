@@ -415,18 +415,23 @@ mod tests {
         node.shutdown().await
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn learner_cannot_vote_or_append() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+    async fn voter_and_learner(root: &std::path::Path) -> anyhow::Result<(RaftNode, RaftNode)> {
         let router = InProcessRouter::default();
-        let voter = start(&router, root.path(), 1).await?;
-        let learner = start(&router, root.path(), 2).await?;
+        let voter = start(&router, root, 1).await?;
+        let learner = start(&router, root, 2).await?;
         voter
             .client()
             .initialize(BTreeMap::from([(1, member(1))]))
             .await?;
         voter.wait_for_applied(1, Duration::from_secs(10)).await?;
         voter.client().add_learner(2, member(2)).await?;
+        Ok((voter, learner))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn learner_cannot_vote_or_append() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (voter, learner) = voter_and_learner(root.path()).await?;
         let term = voter.status().term + 1;
         for claimed in [2, 1] {
             let vote = VoteRequest {
@@ -521,15 +526,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_peer_whose_cert_names_another_system_is_refused() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let router = InProcessRouter::default();
-        let voter = start(&router, root.path(), 1).await?;
-        let learner = start(&router, root.path(), 2).await?;
-        voter
-            .client()
-            .initialize(BTreeMap::from([(1, member(1))]))
-            .await?;
-        voter.wait_for_applied(1, Duration::from_secs(10)).await?;
-        voter.client().add_learner(2, member(2)).await?;
+        let (voter, learner) = voter_and_learner(root.path()).await?;
         let key = RowKey::of::<crate::probe::ProbeEntry, _>(&"k")?;
         assert!(
             refusal(&voter, "node-3", RaftRequest::Read(key.clone()))
