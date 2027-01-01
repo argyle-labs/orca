@@ -260,28 +260,9 @@ fn every_spec_field_is_recorded_in_the_since_baseline() {
         .keys()
         .filter(|path| !recorded.contains_key(*path))
         .collect();
-    let mut by_type: std::collections::BTreeMap<&str, tool_registry::resource::SinceBaseline> =
-        std::collections::BTreeMap::new();
-    for (path, since) in recorded.iter().chain(&fields) {
-        let owner = path.split('.').next().unwrap_or(path);
-        by_type
-            .entry(owner)
-            .or_default()
-            .entry(path.clone())
-            .or_insert_with(|| since.clone());
-    }
-    let out = std::env::temp_dir().join("since");
-    std::fs::create_dir_all(&out).expect("create the regenerated baseline dir");
-    for (owner, entries) in &by_type {
-        std::fs::write(
-            out.join(format!("{owner}.json")),
-            serde_json::to_string_pretty(entries).unwrap_or_default() + "\n",
-        )
-        .expect("write the regenerated baseline");
-    }
     assert!(
         missing.is_empty(),
-        "fields missing from projects/tool-registry/spec/since/: {missing:?}; copy the regenerated files from since/ in the temp dir"
+        "fields missing from projects/tool-registry/spec/since/: {missing:?}; run `make specs`"
     );
 }
 
