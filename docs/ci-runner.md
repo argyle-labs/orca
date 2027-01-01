@@ -19,6 +19,12 @@ A CI cache root may lie outside the home directory. System directories are refus
 
 `CiRunnerWorkload::findings` reports each violation with its remediation: `root-user`, `privileged`, `host-socket-mount`, `invalid-cache-root`, `no-cache-budget`. `migration_plan` is the per-host approval plan that writes the quadlet and runner config, sets the budget, and retires the rootful runner.
 
+## API
+
+- `ci-runners` (`list`, `get`, `upsert`, `delete`) declares runners; each is also a `WorkloadProfile` (`workload_profile`) so the container hardening audit judges it like any other workload.
+- `POST /v1/ci-runners/{id}/migrate` (`ci-runners.migrate.create`) answers the runner's migration plan; nothing changes until the plan is approved.
+- `PUT /v1/disk-guard` (`disk-guard.upsert`) sets `ciCacheRoots`, `ciCacheBudgetGb`, `ciCacheAutoPrune` and the other disk guard settings for a `scope`; `GET /v1/disk-guard` reads the settings in effect. REST, MCP and CLI are the same verb.
+
 ## Fixed: `disk.guard.config.upsert` with `/var/lib/docker/ci-target-cache`
 
 The CI root check refused every path under `/var`, so the root was rejected at upsert (surfacing as an internal error because the refusal was an untyped error) and silently dropped by the prune, which let the cache grow to 56 GB. Service data paths under `/var/lib` and `/var/cache` are now accepted and a refusal is a typed `ciCacheRoots` field error.

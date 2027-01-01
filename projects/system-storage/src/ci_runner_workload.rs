@@ -1,11 +1,19 @@
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use containers::hardening::{NetworkMode, WorkloadProfile, WorkloadSourceKind};
+use container_runtime::{ContainerMount, RuntimeKind};
+use contract::api::{Mutation, Singleton};
 use contract::plan::{ExecutionPlan, PlannedChange};
+use contract::resource::{Listed, Resource, ResourceStore, SubResource, SubResourceDecl};
+use contract::{OrcaError, ToolCtx};
+use utils::BoxFuture;
 
 use crate::disk_guard::{self, DiskGuardConfig};
 
-pub const MIGRATE_ACTION: &str = "ci-runner.migrate";
+pub const CONFIG_NOUN: &str = "ci.runner";
+
+pub const MIGRATE_ACTION: &str = <CiRunnerMigrate as SubResourceDecl>::TOOL.name;
 
 pub const DEFAULT_IMAGE: &str = "quay.io/podman/stable";
 
@@ -22,26 +30,177 @@ const FORBIDDEN_SOCKETS: &[&str] = &[
 
 #[orca::object(
     eq,
-    description = "An act_runner declared as a rootless Podman workload. Jobs run in a nested rootless Podman inside the container; the host socket is never mounted and the cache lives on one declared path under a budget that the disk guard prunes."
+    args,
+    no_default,
+    description = "An act_runner declared as a rootless Podman workload. Jobs run in a nested rootless Podman inside the container; the host socket is never mounted and the cache lives on one declared path under a budget that the disk guard prunes.",
+    filter(name = CiRunnerFilter, description = "Which CI runners a list returns."),
+    sort(name = CiRunnerSortKey, description = "What a CI runner list is ordered by."),
+    resource = "ci-runners",
+    verbs(list, get, upsert, delete),
+    sub(migrate = CiRunnerMigrate),
 )]
 pub struct CiRunnerWorkload {
+    #[arg(long)]
+    #[orca(sort(default, ci), search)]
     pub name: String,
+    #[arg(long)]
+    #[orca(filter, search)]
     pub host: String,
+    #[arg(long)]
     #[orca(default)]
     pub image: Option<String>,
+    #[arg(long)]
     #[orca(description = "Unprivileged host account that owns the rootless Podman store.")]
     pub run_as: String,
+    #[arg(long)]
     #[orca(description = "Absolute cache path, bind-mounted as the runner's cache and work root.")]
     pub cache_root: String,
+    #[arg(long)]
     pub cache_budget_gb: u64,
+    #[arg(long = "label")]
     #[orca(default)]
     pub labels: Vec<String>,
+    #[arg(long = "extra-mount")]
     #[orca(default)]
     pub extra_mounts: Vec<String>,
+    #[arg(long)]
     #[orca(default)]
     pub privileged: bool,
+    #[arg(long)]
     #[orca(default, description = "Required when `runAs` is root; names why root is unavoidable.")]
     pub root_justification: Option<String>,
+}
+
+#[orca::object(args, no_default, description = "Address a CI runner by name.")]
+pub struct CiRunnerKey {
+    #[arg(long)]
+    pub id: String,
+}
+
+fn local_owner() -> String {
+    system::host_identity::machine_id().to_owned()
+}
+
+fn stored() -> anyhow::Result<Vec<CiRunnerWorkload>> {
+    let rows = db::pool::Db::process()
+        .read(|conn| db::config_store::list(conn, Some(CONFIG_NOUN), None))?;
+    let mut runners = rows
+        .iter()
+        .map(|row| wire::stored::decode::<CiRunnerWorkload>(CONFIG_NOUN, &row.json))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    runners.sort_by(|a, b| a.name.cmp(&b.name));
+    runners.dedup_by(|a, b| a.name == b.name);
+    Ok(runners)
+}
+
+fn find(name: &str) -> anyhow::Result<CiRunnerWorkload> {
+    stored()?
+        .into_iter()
+        .find(|r| r.name == name)
+        .ok_or_else(|| OrcaError::not_found(format!("no CI runner named `{name}`")).into())
+}
+
+fn writer(ctx: &ToolCtx) -> String {
+    ctx.verified_caller()
+        .map_or_else(|| "local".to_owned(), |c| c.user_id.clone())
+}
+
+fn planned(tool: &str, runner: &CiRunnerWorkload, action: &str, summary: String) -> anyhow::Result<Mutation<CiRunnerWorkload>> {
+    let inputs: contract::JsonAny = serde_json::to_value(runner)?.into();
+    let plan = ExecutionPlan::generic(tool, inputs).detailed(
+        summary,
+        vec![PlannedChange::new(format!("ci-runners/{}", runner.name), action)],
+    );
+    Ok(Mutation::Plan { plan: Box::new(plan) })
+}
+
+impl ResourceStore<Self> for CiRunnerWorkload {
+    fn all(_ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Listed<Self>>> {
+        Box::pin(async { Ok((tokio::task::spawn_blocking(stored).await??, Vec::new())) })
+    }
+}
+
+impl Resource for CiRunnerWorkload {
+    type Item = Self;
+    type Filter = CiRunnerFilter;
+    type SortKey = CiRunnerSortKey;
+    type Store = Self;
+    type Key = CiRunnerKey;
+    type Draft = Self;
+    type Changes = Singleton;
+
+    fn get(key: CiRunnerKey, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Self>> {
+        Box::pin(async move { tokio::task::spawn_blocking(move || find(&key.id)).await? })
+    }
+
+    fn upsert(draft: Self, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            draft.validate()?;
+            if ctx.dry_run() {
+                return planned(
+                    Self::TOOLS.upsert.name,
+                    &draft,
+                    "upsert",
+                    format!("CI runner `{}` on {} would be declared", draft.name, draft.host),
+                );
+            }
+            let json = serde_json::to_string(&draft)?;
+            let (local, by) = (local_owner(), writer(ctx));
+            let name = draft.name.clone();
+            db::pool::Db::process().write(|conn| {
+                db::config_store::set(
+                    conn,
+                    &local,
+                    db::config_store::RowKey { host_owner: &local, noun: CONFIG_NOUN, name: &name },
+                    &json,
+                    &by,
+                )
+            })?;
+            Ok(Mutation::Applied { value: draft })
+        })
+    }
+
+    fn delete(key: CiRunnerKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let id = key.id.clone();
+            let runner = tokio::task::spawn_blocking(move || find(&id)).await??;
+            if ctx.dry_run() {
+                return planned(
+                    Self::TOOLS.delete.name,
+                    &runner,
+                    "delete",
+                    format!("CI runner `{}` would be forgotten", runner.name),
+                );
+            }
+            let (local, by) = (local_owner(), writer(ctx));
+            db::pool::Db::process().write(|conn| {
+                db::config_store::delete(
+                    conn,
+                    &local,
+                    db::config_store::RowKey { host_owner: &local, noun: CONFIG_NOUN, name: &runner.name },
+                    &by,
+                )
+            })?;
+            Ok(Mutation::Applied { value: runner })
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CiRunnerMigrate;
+
+impl SubResource for CiRunnerMigrate {
+    type Of = CiRunnerWorkload;
+    type Body = Singleton;
+    type Output = CiRunnerWorkload;
+
+    fn post(key: CiRunnerKey, _body: Singleton, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<CiRunnerWorkload>>> {
+        Box::pin(async move {
+            let runner = tokio::task::spawn_blocking(move || find(&key.id)).await??;
+            runner.validate()?;
+            Ok(Mutation::Plan { plan: Box::new(runner.migration_plan()) })
+        })
+    }
 }
 
 #[orca::object(copy, eq, hash, rename_all = "kebab-case")]
@@ -106,6 +265,58 @@ impl CiRunnerWorkload {
         found
     }
 
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self.name.trim().is_empty() {
+            return Err(OrcaError::invalid_field("name", "give the runner a name").into());
+        }
+        if self.host.trim().is_empty() {
+            return Err(OrcaError::invalid_field("host", "name the host the runner runs on").into());
+        }
+        if self.run_as.trim().is_empty() {
+            return Err(OrcaError::invalid_field("runAs", "name the host account that owns the Podman store").into());
+        }
+        if !Path::new(&self.cache_root).is_absolute() {
+            return Err(OrcaError::invalid_field("cacheRoot", "must be an absolute path").into());
+        }
+        disk_guard::validate_ci_roots(&self.disk_guard(), None)
+    }
+
+    #[must_use]
+    pub fn workload_profile(&self) -> WorkloadProfile {
+        let mut mounts = vec![ContainerMount {
+            source: PathBuf::from(&self.cache_root),
+            target: PathBuf::from("/cache"),
+            read_only: false,
+        }];
+        mounts.extend(self.extra_mounts.iter().map(|m| {
+            let mut parts = m.split(':');
+            let source = parts.next().unwrap_or_default();
+            let target = parts.next().unwrap_or(source);
+            ContainerMount {
+                source: PathBuf::from(source),
+                target: PathBuf::from(target),
+                read_only: parts.next().is_some_and(|o| o.split(',').any(|f| f == "ro")),
+            }
+        }));
+        WorkloadProfile {
+            system: self.host.clone(),
+            workload: self.name.clone(),
+            runtime: RuntimeKind::Podman,
+            rootless: !self.runs_as_root(),
+            privileged: self.privileged,
+            user: Some(format!("{INNER_UID}:{INNER_UID}")),
+            network: NetworkMode::Bridge,
+            host_pid: false,
+            cap_add: Vec::new(),
+            mounts,
+            source: WorkloadSourceKind::Quadlet,
+            source_path: Some(PathBuf::from(format!(
+                "~{}/.config/containers/systemd/{}.container",
+                self.run_as, self.name
+            ))),
+        }
+    }
+
     #[must_use]
     pub fn findings(&self) -> Vec<CiRunnerFinding> {
         self.violations()
@@ -155,7 +366,7 @@ impl CiRunnerWorkload {
 
     #[must_use]
     pub fn migration_plan(&self) -> ExecutionPlan {
-        let inputs: contract::JsonAny = serde_json::json!({ "name": self.name, "host": self.host }).into();
+        let inputs: contract::JsonAny = serde_json::json!({ "id": self.name }).into();
         let unit = format!("~{}/.config/containers/systemd/{}.container", self.run_as, self.name);
         let changes = vec![
             PlannedChange::new(unit, "write").with_detail("rootless Podman quadlet, no host socket, unprivileged"),
@@ -246,6 +457,48 @@ mod tests {
         let cfg = w.act_runner_config();
         assert!(cfg.contains(INNER_SOCKET));
         assert!(cfg.contains("privileged: false"));
+    }
+
+    #[test]
+    fn the_hardening_audit_sees_a_declared_runner_as_a_clean_rootless_workload() {
+        let inventory = containers::hardening::WorkloadInventory {
+            workloads: vec![baldur().workload_profile()],
+            daemons: Vec::new(),
+        };
+        let mut policy = containers::hardening::HardeningPolicy::default();
+        policy.writable_host_paths.push(PathBuf::from("/var/lib/ci-runner"));
+        assert!(containers::hardening::audit(&inventory, |_| policy.clone()).is_empty());
+    }
+
+    #[test]
+    fn the_hardening_audit_flags_a_socket_mounted_privileged_runner() {
+        let bad = CiRunnerWorkload {
+            privileged: true,
+            extra_mounts: vec!["/var/run/docker.sock:/var/run/docker.sock".into()],
+            ..baldur()
+        };
+        let inventory = containers::hardening::WorkloadInventory {
+            workloads: vec![bad.workload_profile()],
+            daemons: Vec::new(),
+        };
+        let findings = containers::hardening::audit(&inventory, |_| containers::hardening::HardeningPolicy::default());
+        assert!(findings.len() >= 2, "{findings:?}");
+    }
+
+    #[test]
+    fn migrate_is_the_v1_sub_verb_and_its_plan_names_the_host() {
+        assert_eq!(MIGRATE_ACTION, "ci-runners.migrate.create");
+        let plan = baldur().migration_plan();
+        let text = serde_json::to_string(&plan).unwrap();
+        assert!(text.contains("baldur"), "{text}");
+        assert!(text.contains(MIGRATE_ACTION), "{text}");
+    }
+
+    #[test]
+    fn validate_refuses_a_relative_cache_root_and_a_blank_name() {
+        assert!(baldur().validate().is_ok());
+        assert!(CiRunnerWorkload { cache_root: "cache".into(), ..baldur() }.validate().is_err());
+        assert!(CiRunnerWorkload { name: " ".into(), ..baldur() }.validate().is_err());
     }
 
     #[test]

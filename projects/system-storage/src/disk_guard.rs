@@ -415,6 +415,83 @@ pub fn upsert(
     })
 }
 
+#[orca::object(
+    description = "The disk guard settings in effect on this system: free-space thresholds, cleanup, log rotation and the CI cache roots, budget and prune.",
+    resource = "disk-guard",
+    singleton,
+    verbs(get, upsert)
+)]
+pub struct DiskGuard {
+    #[orca(optional, description = "The scope an upsert wrote; absent on a read, which answers the most specific scope in effect.")]
+    pub scope: Option<String>,
+    pub config: DiskGuardConfig,
+    #[orca(optional)]
+    pub warning: Option<String>,
+}
+
+impl From<DiskGuardConfigUpsertOutput> for DiskGuard {
+    fn from(out: DiskGuardConfigUpsertOutput) -> Self {
+        Self {
+            scope: Some(out.scope),
+            config: out.config,
+            warning: out.warning,
+        }
+    }
+}
+
+impl contract::resource::Resource for DiskGuard {
+    type Item = Self;
+    type Filter = contract::api::NoFilter;
+    type SortKey = contract::api::NoSortKey;
+    type Store = contract::resource::NoStore;
+    type Key = contract::api::Singleton;
+    type Draft = DiskGuardConfigUpsertArgs;
+    type Changes = contract::api::Singleton;
+
+    fn get(
+        _key: contract::api::Singleton,
+        _ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, anyhow::Result<Self>> {
+        Box::pin(async move {
+            Ok(Self {
+                scope: None,
+                config: tokio::task::spawn_blocking(load).await?,
+                warning: None,
+            })
+        })
+    }
+
+    fn upsert(
+        draft: DiskGuardConfigUpsertArgs,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, anyhow::Result<contract::api::Mutation<Self>>> {
+        Box::pin(async move {
+            if ctx.dry_run() {
+                validate_ci_roots(
+                    &draft.config,
+                    storage_quota::canonical_home(ctx.config.env.home.as_deref()).as_deref(),
+                )?;
+                let scope = system::policy_scope::ScopeWrite::resolve(draft.scope.as_deref())?
+                    .scope
+                    .token();
+                let inputs: contract::JsonAny = serde_json::to_value(&draft)?.into();
+                let plan = ExecutionPlan::generic(
+                    <Self as contract::resource::ResourceDecl>::TOOLS.upsert.name,
+                    inputs,
+                )
+                .detailed(
+                    format!("disk guard settings for `{scope}` would be replaced"),
+                    vec![PlannedChange::new(format!("{CONFIG_NOUN}/{scope}"), "upsert")],
+                );
+                return Ok(contract::api::Mutation::Plan { plan: Box::new(plan) });
+            }
+            Ok(contract::api::Mutation::Applied {
+                value: upsert(draft, ctx)?.into(),
+            })
+        })
+    }
+}
+
 #[orca::object(copy, eq, hash, ord, args, rename_all = "kebab-case")]
 pub enum CleanupClass {
     RustTargets,
@@ -1853,5 +1930,32 @@ mod tests {
         assert_eq!(wts.len(), 4);
         assert_eq!(wts[2].branch, None);
         assert!(wts[3].pinned);
+    }
+
+    #[test]
+    fn disk_guard_is_a_v1_singleton_with_get_and_upsert() {
+        use contract::resource::{Method, ResourceDecl};
+        assert_eq!(<DiskGuard as ResourceDecl>::TOOLS.upsert.name, "disk-guard.upsert");
+        assert!(<DiskGuard as ResourceDecl>::SINGLETON);
+        assert!(<DiskGuard as ResourceDecl>::declares(Method::Get));
+        assert!(<DiskGuard as ResourceDecl>::declares(Method::Upsert));
+        assert!(!<DiskGuard as ResourceDecl>::declares(Method::Delete));
+    }
+
+    #[test]
+    fn an_upsert_answer_carries_the_ci_cache_settings_and_scope() {
+        let guard = DiskGuard::from(DiskGuardConfigUpsertOutput {
+            scope: "member:baldur".into(),
+            config: DiskGuardConfig {
+                ci_cache_roots: vec!["/var/lib/ci-runner/cache".into()],
+                ci_cache_budget_gb: Some(20),
+                ci_cache_auto_prune: Some(true),
+                ..DiskGuardConfig::default()
+            },
+            warning: None,
+        });
+        assert_eq!(guard.scope.as_deref(), Some("member:baldur"));
+        assert_eq!(guard.config.ci_cache_budget_gb, Some(20));
+        assert!(guard.config.ci_cache_auto_prune());
     }
 }
