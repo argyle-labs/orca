@@ -54,6 +54,35 @@ impl Method {
         }
     }
 
+    const fn same(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::List, Self::List)
+                | (Self::Get, Self::Get)
+                | (Self::Create, Self::Create)
+                | (Self::Patch, Self::Patch)
+                | (Self::BulkPatch, Self::BulkPatch)
+                | (Self::Delete, Self::Delete)
+        )
+    }
+
+    #[must_use]
+    pub const fn within(self, methods: &[Self]) -> bool {
+        let wanted = if matches!(self, Self::BulkPatch) {
+            Self::Patch
+        } else {
+            self
+        };
+        let mut rest = methods;
+        while let [first, tail @ ..] = rest {
+            if first.same(wanted) {
+                return true;
+            }
+            rest = tail;
+        }
+        false
+    }
+
     #[must_use]
     pub const fn writes(self) -> bool {
         matches!(
@@ -107,6 +136,8 @@ pub trait ResourceDecl: Sized + Send + Sync + 'static {
     const SINGLETON: bool;
     const METHODS: &'static [Method];
     const TOOLS: ResourceTools;
+    const STEP_UP: &'static [Method] = &[];
+    const SECOND_FACTOR: &'static [Method] = &[];
 
     #[must_use]
     fn declares(method: Method) -> bool {
@@ -519,6 +550,8 @@ pub trait SubResource: SubResourceDecl {
     type Output: ResourceData;
     const REQUIRED_ROLE: &'static str = "admin";
     const SENSITIVE: bool = false;
+    const STEP_UP: bool = false;
+    const SECOND_FACTOR: bool = false;
 
     fn reason(_body: &Self::Body) -> Option<&str> {
         None

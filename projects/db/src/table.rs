@@ -142,31 +142,38 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn insert(row: &R) -> Result<()> {
-        in_transaction(|tx| tx.insert(row))
+        announced::<R, _>(in_transaction(|tx| tx.insert(row)))
     }
 
     pub fn replace_matching(columns: &[(&str, Value)], rows: &[R]) -> Result<()> {
-        in_transaction(|tx| tx.replace_matching(columns, rows))
+        announced::<R, _>(in_transaction(|tx| tx.replace_matching(columns, rows)))
     }
 
     pub fn overwrite(row: &R) -> Result<bool> {
-        in_transaction(|tx| tx.overwrite(row))
+        announced::<R, _>(in_transaction(|tx| tx.overwrite(row)))
     }
 
     pub fn upsert(row: &R) -> Result<()> {
-        in_transaction(|tx| tx.upsert(row))
+        announced::<R, _>(in_transaction(|tx| tx.upsert(row)))
     }
 
     pub fn update<K: ToSql>(key: &K, changes: &R::Changes) -> Result<bool>
     where
         R: Changeable,
     {
-        in_transaction(|tx| tx.update::<R, K>(key, changes))
+        announced::<R, _>(in_transaction(|tx| tx.update::<R, K>(key, changes)))
     }
 
     pub fn delete<K: ToSql>(key: &K) -> Result<bool> {
-        in_transaction(|tx| tx.delete::<R, K>(key))
+        announced::<R, _>(in_transaction(|tx| tx.delete::<R, K>(key)))
     }
+}
+
+fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
+    if written.is_ok() {
+        crate::replicate::announce(R::TABLE);
+    }
+    written
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -301,7 +308,10 @@ impl Tx<'_> {
             R::COLUMNS.join(", ")
         );
         let key = value(key)?;
-        Db::process().write(|conn| Ok(conn.query_row(&sql, [key], |r| R::read(r)).optional()?))
+        announced::<R, _>(
+            Db::process()
+                .write(|conn| Ok(conn.query_row(&sql, [key], |r| R::read(r)).optional()?)),
+        )
     }
 
     pub fn delete_below(column: &str, bound: Value) -> Result<usize> {
@@ -310,7 +320,7 @@ impl Tx<'_> {
             R::TABLE,
             checked::<R>(column)?
         );
-        Db::process().write(|conn| Ok(conn.execute(&sql, [bound])?))
+        announced::<R, _>(Db::process().write(|conn| Ok(conn.execute(&sql, [bound])?)))
     }
 
     pub fn count_above(column: &str, bound: Value) -> Result<usize> {
@@ -324,6 +334,13 @@ impl Tx<'_> {
             Ok(usize::try_from(count)?)
         })
     }
+}
+
+fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
+    if written.is_ok() {
+        crate::replicate::announce(R::TABLE);
+    }
+    written
 }
 
 #[derive(Debug, Clone, Default)]
@@ -657,6 +674,32 @@ mod tests {
             tx.commit()?;
             Ok(())
         })
+    }
+
+    #[test]
+    fn a_table_write_is_announced_under_its_table() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("orca.db"), announced_in);
+    }
+
+    fn announced_in() {
+        drop(crate::open_default().unwrap());
+        Db::process()
+            .write(|conn| {
+                conn.execute_batch(
+                    "CREATE TABLE paging_rows (id TEXT PRIMARY KEY, rank INTEGER NOT NULL);",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let mut rx = crate::replicate::subscribe();
+        Table::<Row>::insert(&Row {
+            id: "a".to_owned(),
+            rank: 1,
+        })
+        .unwrap();
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|entity| entity == "paging_rows"));
+        assert!(!crate::replicate::is_registered("paging_rows"));
     }
 
     #[test]

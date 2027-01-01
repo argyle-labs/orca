@@ -688,6 +688,7 @@ pub enum SystemState {
     filter(name = SystemFilter, description = "Which systems a list returns."),
     sort(name = SystemSortKey, description = "What a system list is ordered by."),
     resource = "systems",
+    federated,
     verbs(list, get, create, patch, delete, watch),
     sublist(roster = systems::RosterEntry, power = power::actions::PowerReport),
     sub(
@@ -2327,6 +2328,7 @@ pub(crate) mod clock_skew;
 pub mod dialer;
 pub mod discovery;
 pub mod dispatcher;
+pub mod federation;
 pub mod federation_transport;
 #[cfg(test)]
 mod fresh_home;

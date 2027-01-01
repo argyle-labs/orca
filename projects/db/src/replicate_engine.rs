@@ -158,7 +158,8 @@ async fn push_loop() {
             () = shutdown.cancelled() => return,
         };
         match recv {
-            Ok(_entity) => {
+            Ok(entity) if !crate::replicate::is_registered(entity) => {}
+            Ok(_) => {
                 if sleep_or_shutdown(PUSH_COALESCE_WINDOW).await == Wake::Shutdown {
                     return;
                 }

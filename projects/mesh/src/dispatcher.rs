@@ -15,7 +15,12 @@ pub fn install(ctx: Arc<ToolCtx>) {
     let mut guard = CTX.locked();
     if guard.is_none() {
         *guard = Some(ctx);
+        crate::federation::install();
     }
+}
+
+pub(crate) fn installed_ctx() -> Option<Arc<ToolCtx>> {
+    CTX.locked().clone()
 }
 
 pub(crate) fn installed_dev_mode() -> contract::config::DevMode {

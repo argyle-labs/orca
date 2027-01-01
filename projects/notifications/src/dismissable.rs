@@ -254,6 +254,8 @@ pub fn list(filter: &AlertFilter) -> Result<Vec<Notification>> {
 
 pub const AUDIT_SOURCE: &str = "diagnostics:";
 
+pub const AUDITS_TABLE: &str = <Notification as db::table::TableRow>::TABLE;
+
 #[derive(Debug, Default)]
 pub struct OpenAudits(Vec<Notification>);
 

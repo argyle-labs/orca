@@ -3,6 +3,7 @@ pub mod ownership;
 pub mod secret_args;
 
 pub mod cli;
+pub mod federation;
 pub mod resource;
 
 pub use ::contract;

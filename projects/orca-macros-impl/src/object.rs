@@ -44,6 +44,9 @@ struct ObjectAttr {
     resource: Option<LitStr>,
     kind: Option<Ident>,
     verbs: Vec<Ident>,
+    step_up: Vec<Ident>,
+    second_factor: Vec<Ident>,
+    federated: bool,
     subs: Vec<Sub>,
     guards: Guards,
     parent: Option<Parent>,
@@ -98,12 +101,8 @@ impl ObjectAttr {
                 Meta::List(l) if l.path.is_ident("table") => {
                     out.body = ObjectKind::Table(l.clone());
                 }
-                Meta::List(l) if l.path.is_ident("verbs") => {
-                    out.verbs = l
-                        .parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)?
-                        .into_iter()
-                        .collect();
-                }
+                Meta::List(l) if l.path.is_ident("verbs") => out.parse_verbs(l)?,
+                Meta::Path(p) if p.is_ident("federated") => out.federated = true,
                 Meta::List(l) if l.path.is_ident("sub") || l.path.is_ident("sublist") => {
                     out.subs.extend(parse_subs(l)?);
                 }
@@ -135,6 +134,52 @@ fn parse_names(list: &MetaList) -> syn::Result<Vec<Ident>> {
         .parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)?
         .into_iter()
         .collect())
+}
+
+impl ObjectAttr {
+    fn parse_verbs(&mut self, list: &MetaList) -> syn::Result<()> {
+        for verb in list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
+            let name = verb
+                .path()
+                .get_ident()
+                .cloned()
+                .ok_or_else(|| syn::Error::new_spanned(verb.path(), "expected a verb"))?;
+            if let Meta::List(options) = &verb {
+                for option in
+                    options.parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)?
+                {
+                    match option.to_string().as_str() {
+                        "step_up" => self.step_up.push(name.clone()),
+                        "second_factor" => self.second_factor.push(name.clone()),
+                        _ => {
+                            return Err(syn::Error::new_spanned(
+                                option,
+                                "expected `step_up` or `second_factor`",
+                            ));
+                        }
+                    }
+                }
+            }
+            self.verbs.push(name);
+        }
+        Ok(())
+    }
+
+    fn registered_verbs(&self) -> Vec<Ident> {
+        self.verbs
+            .iter()
+            .map(|verb| {
+                let homed = ["list", "create", "patch", "delete"]
+                    .iter()
+                    .any(|v| verb == v);
+                if self.federated && homed {
+                    format_ident!("federated_{verb}")
+                } else {
+                    verb.clone()
+                }
+            })
+            .collect()
+    }
 }
 
 fn parse_subs(list: &MetaList) -> syn::Result<Vec<Sub>> {
@@ -240,9 +285,13 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
         .kind
         .clone()
         .unwrap_or_else(|| format_ident!("collection"));
-    let (watch, verbs): (Vec<&Ident>, Vec<&Ident>) = attr.verbs.iter().partition(|v| *v == "watch");
-    let declared = (!verbs.is_empty())
-        .then(|| quote!(#registry::__orca_resource!(#kind #ty = #name, [#(#verbs),*]);));
+    let registered = attr.registered_verbs();
+    let (watch, verbs): (Vec<&Ident>, Vec<&Ident>) = registered.iter().partition(|v| *v == "watch");
+    let step_up = &attr.step_up;
+    let second_factor = &attr.second_factor;
+    let declared = (!verbs.is_empty()).then(|| {
+        quote!(#registry::__orca_resource!(#kind #ty = #name, [#(#verbs),*], step_up [#(#step_up),*], second_factor [#(#second_factor),*]);)
+    });
     let watched = (!watch.is_empty()).then(|| quote!(#registry::__orca_watch!(#ty = #name);));
     let subs = attr.subs.iter().map(
         |Sub {
@@ -260,9 +309,22 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
             }
         },
     );
+    let federated = attr.federated.then(|| {
+        let watch = if watch.is_empty() {
+            quote!(None)
+        } else {
+            quote!(Some(#registry::federation::watch::<#ty>))
+        };
+        quote! {
+            #registry::inventory::submit! {
+                #registry::federation::registration::<#ty>(#watch)
+            }
+        }
+    });
     quote! {
         #declared
         #watched
+        #federated
         #(#subs)*
     }
 }
