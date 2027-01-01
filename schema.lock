@@ -329,6 +329,63 @@ name = "created_at"
 type = "text"
 nullable = false
 
+[table.scheduler_runs]
+
+[[table.scheduler_runs.columns]]
+name = "id"
+type = "integer"
+nullable = false
+constraint = "auto"
+
+[[table.scheduler_runs.columns]]
+name = "job_name"
+type = "text"
+nullable = false
+
+[[table.scheduler_runs.columns]]
+name = "started_at"
+type = "text"
+nullable = false
+
+[[table.scheduler_runs.columns]]
+name = "finished_at"
+type = "text"
+nullable = false
+
+[[table.scheduler_runs.columns]]
+name = "ok"
+type = "integer"
+nullable = false
+
+[[table.scheduler_runs.columns]]
+name = "error"
+type = "text"
+nullable = true
+
+[[table.scheduler_runs.columns]]
+name = "duration_ms"
+type = "integer"
+nullable = false
+
+[[table.scheduler_runs.columns]]
+name = "uuidv7"
+type = "text"
+nullable = true
+
+[[table.scheduler_runs.indexes]]
+name = "idx_scheduler_runs_job_started"
+columns = ["job_name", "started_at DESC"]
+unique = false
+
+[[table.scheduler_runs.indexes]]
+name = "idx_scheduler_runs_uuidv7"
+columns = ["uuidv7"]
+unique = true
+
+[[table.scheduler_runs.triggers]]
+name = "scheduler_runs_uuidv7_autofill"
+sql = "CREATE TRIGGER scheduler_runs_uuidv7_autofill AFTER INSERT ON scheduler_runs WHEN NEW.uuidv7 IS NULL BEGIN UPDATE scheduler_runs SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+
 [table.user_recovery_codes]
 triggers = []
 

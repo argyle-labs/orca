@@ -308,12 +308,21 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn delete_below(column: &str, bound: Value) -> Result<usize> {
-        let sql = format!(
-            "DELETE FROM {} WHERE {} <= ?1",
-            R::TABLE,
-            checked::<R>(column)?
-        );
-        announced::<R, _>(Db::process().write(|conn| Ok(conn.execute(&sql, [bound])?)))
+        Self::delete_below_matching(&[], column, bound)
+    }
+
+    pub fn delete_below_matching(
+        columns: &[(&str, Value)],
+        column: &str,
+        bound: Value,
+    ) -> Result<usize> {
+        announced::<R, _>(in_transaction(|tx| {
+            tx.delete_below_matching::<R>(columns, column, bound)
+        }))
+    }
+
+    pub fn latest(columns: &[(&str, Value)], by: &str, limit: usize) -> Result<Vec<R>> {
+        reading(|tx| tx.latest(columns, by, limit))
     }
 
     pub fn count_above(column: &str, bound: Value) -> Result<usize> {
@@ -360,6 +369,42 @@ impl Tx<'_> {
         let mut stmt = self.0.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn latest<R: TableRow>(
+        &self,
+        columns: &[(&str, Value)],
+        by: &str,
+        limit: usize,
+    ) -> Result<Vec<R>> {
+        let sql = format!(
+            "{}{} ORDER BY {} DESC LIMIT {limit}",
+            select::<R>(),
+            where_clause::<R>(columns)?,
+            checked::<R>(by)?
+        );
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values_of(columns)), |r| R::read(r))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn delete_below_matching<R: TableRow>(
+        &self,
+        columns: &[(&str, Value)],
+        column: &str,
+        bound: Value,
+    ) -> Result<usize> {
+        let filter = where_clause::<R>(columns)?;
+        let joiner = if filter.is_empty() { " WHERE" } else { " AND" };
+        let sql = format!(
+            "DELETE FROM {}{filter}{joiner} {} <= ?{}",
+            R::TABLE,
+            checked::<R>(column)?,
+            columns.len() + 1
+        );
+        let mut values = values_of(columns);
+        values.push(bound);
+        Ok(self.0.execute(&sql, params_from_iter(values))?)
     }
 
     pub fn get<R: TableRow, K: TableKey + ?Sized>(&self, key: &K) -> Result<Option<R>> {

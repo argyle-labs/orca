@@ -169,19 +169,16 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
             info!("[scheduler] {job_name}: ok");
         }
 
-        if let Ok(conn) = db::open_default() {
-            drop(db::scheduler_runs::record(
-                &conn,
-                db::scheduler_runs::RunRecord {
-                    job_name: &job_name,
-                    started_at: &started_at.to_rfc3339(),
-                    finished_at: &finished_at.to_rfc3339(),
-                    ok,
-                    error: error.as_deref(),
-                    duration_ms: i64::try_from(t0.elapsed().as_millis()).unwrap_or(i64::MAX),
-                },
-            ));
-        }
+        drop(system::scheduler_runs::record(
+            system::scheduler_runs::RunRecord {
+                job_name: &job_name,
+                started_at: &started_at.to_rfc3339(),
+                finished_at: &finished_at.to_rfc3339(),
+                ok,
+                error: error.as_deref(),
+                duration_ms: i64::try_from(t0.elapsed().as_millis()).unwrap_or(i64::MAX),
+            },
+        ));
     }
     Ok(())
 }
@@ -192,9 +189,7 @@ fn is_due(
     daemon_start: Timestamp,
     now: Timestamp,
 ) -> Result<bool> {
-    let conn = db::open_default()?;
-    let last = db::scheduler_runs::last(&conn, job_name)?;
-    drop(conn);
+    let last = system::scheduler_runs::last(job_name)?;
 
     let baseline = match last {
         Some(r) => Timestamp::parse_rfc3339(&r.finished_at)

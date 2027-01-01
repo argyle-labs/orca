@@ -57,7 +57,7 @@ fn next_run(cron: &str) -> Option<String> {
 fn schedules_here() -> Result<Vec<SystemSchedule>> {
     let conn = db::open_default()?;
     let rows = db::config_store::list(&conn, Some("schedule"), None)?;
-    let runs = db::scheduler_runs::last_per_job(&conn)?;
+    let runs = system::scheduler_runs::last_per_job()?;
     drop(conn);
     Ok(rows
         .into_iter()

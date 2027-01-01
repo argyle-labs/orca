@@ -31,7 +31,6 @@ pub mod sync_guard;
 mod cron_dow;
 pub mod ports;
 pub mod schedule_owners;
-pub mod scheduler_runs;
 pub mod schema;
 pub mod settings;
 pub mod snapshot;

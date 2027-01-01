@@ -15,8 +15,8 @@ pub struct LockedColumn {
 
 impl LockedColumn {
     #[must_use]
-    pub fn is_key(&self) -> bool {
-        self.constraint == Some(Constraint::Key)
+    pub const fn is_key(&self) -> bool {
+        matches!(self.constraint, Some(Constraint::Key | Constraint::Auto))
     }
 }
 
