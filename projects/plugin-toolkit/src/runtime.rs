@@ -23,9 +23,7 @@ pub(crate) fn db_op_as(op: &DbOp, principal: &str) -> Result<DbReply> {
     }
     #[cfg(feature = "db-incore")]
     {
-        db::pool::with_pooled_or_open(|conn| {
-            db::plugin_db_policy::exec_db_op_policed(conn, op, principal)
-        })
+        db::pool::Db::process().write(|conn| db::plugin_db_policy::exec_db_op_policed(conn, op, principal))
     }
     #[cfg(not(feature = "db-incore"))]
     {

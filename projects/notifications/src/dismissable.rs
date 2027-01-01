@@ -357,7 +357,7 @@ mod tests {
     fn in_db(f: fn()) {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("orca.db"), || {
-            drop(db::open_default().unwrap());
+            db::pool::Db::process().write(|_| Ok(())).unwrap();
             f();
         });
     }

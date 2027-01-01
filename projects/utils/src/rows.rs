@@ -20,16 +20,13 @@ mod tests {
 
     #[test]
     fn unreadable_rows_are_skipped_and_other_errors_abort() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE t (at TEXT); INSERT INTO t VALUES ('2026-07-09T18:20:05Z'), ('garbage'), ('2026-07-09 18:20:05');",
-        )
-        .unwrap();
-        let mut stmt = conn.prepare("SELECT at FROM t").unwrap();
-        let rows = stmt
-            .query_map([], |r| r.get::<_, crate::time::Timestamp>(0))
-            .unwrap();
-        assert_eq!(collect_readable(rows).unwrap().len(), 2);
+        let unreadable = rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            "garbage".into(),
+        );
+        let rows: Vec<rusqlite::Result<u8>> = vec![Ok(1), Err(unreadable), Ok(2)];
+        assert_eq!(collect_readable(rows).unwrap(), vec![1, 2]);
         let failed: Vec<rusqlite::Result<u8>> = vec![Err(rusqlite::Error::QueryReturnedNoRows)];
         assert!(collect_readable(failed).is_err());
     }
