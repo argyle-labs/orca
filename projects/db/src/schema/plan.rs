@@ -9,7 +9,7 @@ use super::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Declaration {
+pub struct TableDeclaration {
     pub name: String,
     pub table: LockedTable,
     pub renamed: Vec<(String, String)>,
@@ -17,13 +17,13 @@ pub struct Declaration {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Plan {
+pub struct MigrationPlan {
     pub up: String,
     pub down: String,
     pub lock: Lock,
 }
 
-impl Plan {
+impl MigrationPlan {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.up.is_empty()
@@ -67,7 +67,7 @@ fn locked_trigger(trigger: &TriggerSchema) -> LockedTrigger {
     }
 }
 
-impl From<&TableSchema> for Declaration {
+impl From<&TableSchema> for TableDeclaration {
     fn from(schema: &TableSchema) -> Self {
         Self {
             name: schema.name.to_owned(),
@@ -88,15 +88,15 @@ impl From<&TableSchema> for Declaration {
 
 const IRREVERSIBLE: &str = "-- irreversible";
 
-pub fn plan(declared: &[Declaration], lock: &Lock) -> Result<Plan> {
+pub fn plan(declared: &[TableDeclaration], lock: &Lock) -> Result<MigrationPlan> {
     let mut up = Vec::new();
     let mut down = Vec::new();
     let mut irreversible = Vec::new();
     let mut next = BTreeMap::new();
     for declaration in declared {
         let step = match lock.table.get(&declaration.name) {
-            None => Step::created(&declaration.name, &declaration.table),
-            Some(old) => Step::changed(declaration, old)?,
+            None => MigrationStep::created(&declaration.name, &declaration.table),
+            Some(old) => MigrationStep::changed(declaration, old)?,
         };
         if step.rebuilt {
             irreversible.push(declaration.name.clone());
@@ -120,7 +120,7 @@ pub fn plan(declared: &[Declaration], lock: &Lock) -> Result<Plan> {
             irreversible.join(", ")
         )
     };
-    Ok(Plan {
+    Ok(MigrationPlan {
         up: up.concat(),
         down: if up.iter().all(String::is_empty) {
             String::new()
@@ -131,7 +131,7 @@ pub fn plan(declared: &[Declaration], lock: &Lock) -> Result<Plan> {
     })
 }
 
-struct Step {
+struct MigrationStep {
     up: String,
     down: String,
     rebuilt: bool,
@@ -170,7 +170,7 @@ impl Pair<'_> {
     }
 }
 
-impl Step {
+impl MigrationStep {
     fn created(name: &str, table: &LockedTable) -> Self {
         Self {
             up: create_table(name, table),
@@ -179,7 +179,7 @@ impl Step {
         }
     }
 
-    fn changed(declaration: &Declaration, old: &LockedTable) -> Result<Self> {
+    fn changed(declaration: &TableDeclaration, old: &LockedTable) -> Result<Self> {
         let name = &declaration.name;
         let pairs = pair(declaration, old)?;
         let dropped: Vec<&LockedColumn> = old
@@ -247,7 +247,7 @@ impl Step {
     }
 }
 
-fn pair<'a>(declaration: &'a Declaration, old: &'a LockedTable) -> Result<Vec<Pair<'a>>> {
+fn pair<'a>(declaration: &'a TableDeclaration, old: &'a LockedTable) -> Result<Vec<Pair<'a>>> {
     let name = &declaration.name;
     let find = |column: &str| old.columns.iter().find(|o| o.name == column);
     let pairs: Vec<Pair<'a>> = declaration

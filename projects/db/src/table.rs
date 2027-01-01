@@ -51,9 +51,10 @@ pub fn value<T: ToSql + ?Sized>(field: &T) -> rusqlite::Result<Value> {
     })
 }
 
+#[doc(hidden)]
 #[macro_export]
-macro_rules! text_column {
-    ($ty:ty) => {
+macro_rules! stored_text_column {
+    ($ty:ty, |$this:ident| $to_sql:expr, |$value:ident| $from_sql:expr) => {
         impl $crate::schema::Column for $ty {
             const KIND: $crate::schema::ColumnKind = $crate::schema::ColumnKind::Text;
         }
@@ -62,7 +63,28 @@ macro_rules! text_column {
             fn to_sql(
                 &self,
             ) -> $crate::table::sqlite::Result<$crate::table::sqlite::types::ToSqlOutput<'_>> {
-                let text = $crate::table::json::to_value(self)
+                let $this = self;
+                $to_sql
+            }
+        }
+
+        impl $crate::table::sqlite::types::FromSql for $ty {
+            fn column_result(
+                $value: $crate::table::sqlite::types::ValueRef<'_>,
+            ) -> $crate::table::sqlite::types::FromSqlResult<Self> {
+                $from_sql
+            }
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! text_column {
+    ($ty:ty) => {
+        $crate::stored_text_column!(
+            $ty,
+            |this| {
+                let text = $crate::table::json::to_value(this)
                     .ok()
                     .and_then(|v| v.as_str().map(str::to_owned))
                     .ok_or_else(|| {
@@ -71,46 +93,31 @@ macro_rules! text_column {
                         )
                     })?;
                 Ok($crate::table::sqlite::types::ToSqlOutput::from(text))
-            }
-        }
-
-        impl $crate::table::sqlite::types::FromSql for $ty {
-            fn column_result(
-                value: $crate::table::sqlite::types::ValueRef<'_>,
-            ) -> $crate::table::sqlite::types::FromSqlResult<Self> {
+            },
+            |value| {
                 let text = value.as_str()?;
                 $crate::table::json::from_value($crate::table::json::Value::String(text.to_owned()))
                     .map_err(|e| $crate::table::sqlite::types::FromSqlError::Other(Box::new(e)))
             }
-        }
+        );
     };
 }
 
 #[macro_export]
 macro_rules! json_column {
     ($ty:ty) => {
-        impl $crate::schema::Column for $ty {
-            const KIND: $crate::schema::ColumnKind = $crate::schema::ColumnKind::Text;
-        }
-
-        impl $crate::table::sqlite::ToSql for $ty {
-            fn to_sql(
-                &self,
-            ) -> $crate::table::sqlite::Result<$crate::table::sqlite::types::ToSqlOutput<'_>> {
-                $crate::table::json::to_string(self)
+        $crate::stored_text_column!(
+            $ty,
+            |this| {
+                $crate::table::json::to_string(this)
                     .map($crate::table::sqlite::types::ToSqlOutput::from)
                     .map_err(|e| $crate::table::sqlite::Error::ToSqlConversionFailure(Box::new(e)))
-            }
-        }
-
-        impl $crate::table::sqlite::types::FromSql for $ty {
-            fn column_result(
-                value: $crate::table::sqlite::types::ValueRef<'_>,
-            ) -> $crate::table::sqlite::types::FromSqlResult<Self> {
+            },
+            |value| {
                 $crate::table::json::from_str(value.as_str()?)
                     .map_err(|e| $crate::table::sqlite::types::FromSqlError::Other(Box::new(e)))
             }
-        }
+        );
     };
 }
 

@@ -24,7 +24,6 @@ LxcExecResult: orca-plugin-toolkit orca-system-lifecycle
 LxcPushResult: orca-plugin-toolkit orca-system-lifecycle
 MappingRow: orca-db orca-plugin-toolkit
 Message: orca-model orca-wire
-Model: orca-contract orca-db
 MountKind: orca-deploy-target orca-storage
 Notification: orca-notifications orca-wire
 OpenApiSpecRow: orca-db orca-plugin-toolkit

@@ -1,4 +1,4 @@
-use super::{Declaration, Declared, Lock, plan};
+use super::{DeclaredTable, Lock, TableDeclaration, plan};
 
 #[orca::object(table = "widgets")]
 struct WidgetV1 {
@@ -40,8 +40,8 @@ struct WidgetForgotten {
     title: String,
 }
 
-fn declared<T: Declared>() -> Vec<Declaration> {
-    vec![Declaration::from(&T::SCHEMA)]
+fn declared<T: DeclaredTable>() -> Vec<TableDeclaration> {
+    vec![TableDeclaration::from(&T::SCHEMA)]
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub use inventory;
 pub use lock::{Lock, LockedColumn, LockedIndex, LockedTable, LockedTrigger};
-pub use plan::{Declaration, Plan, plan};
+pub use plan::{MigrationPlan, TableDeclaration, plan};
 
 pub const NOW: &str = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))";
 
@@ -95,20 +95,20 @@ pub struct TableSchema {
     pub triggers: &'static [TriggerSchema],
 }
 
-pub trait Declared {
+pub trait DeclaredTable {
     const SCHEMA: TableSchema;
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Registered(pub &'static TableSchema);
+pub struct RegisteredTable(pub &'static TableSchema);
 
-inventory::collect!(Registered);
+inventory::collect!(RegisteredTable);
 
 #[must_use]
-pub fn declarations() -> Vec<Declaration> {
-    let mut all: BTreeMap<&str, Declaration> = BTreeMap::new();
-    for Registered(schema) in inventory::iter::<Registered> {
-        all.insert(schema.name, Declaration::from(*schema));
+pub fn declarations() -> Vec<TableDeclaration> {
+    let mut all: BTreeMap<&str, TableDeclaration> = BTreeMap::new();
+    for RegisteredTable(schema) in inventory::iter::<RegisteredTable> {
+        all.insert(schema.name, TableDeclaration::from(*schema));
     }
     all.into_values().collect()
 }
@@ -125,7 +125,7 @@ fn read_lock(root: &Path) -> anyhow::Result<Lock> {
     }
 }
 
-pub fn pending(root: &Path) -> anyhow::Result<Plan> {
+pub fn pending(root: &Path) -> anyhow::Result<MigrationPlan> {
     plan(&declarations(), &read_lock(root)?)
 }
 

@@ -7,7 +7,7 @@ use crate::plugin_struct::{named_fields_mut, split_orca_metas};
 use crate::sql_row::{TableRowParts, table_row};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Constraint {
+enum ColumnRole {
     Key,
     Unique,
     Index,
@@ -15,7 +15,7 @@ enum Constraint {
 
 #[derive(Default)]
 struct ColumnKeys {
-    constraint: Option<Constraint>,
+    constraint: Option<ColumnRole>,
     optional: bool,
     drop: bool,
     references: Option<syn::Path>,
@@ -31,7 +31,7 @@ enum ColumnDefault {
 const KEYS: &str = "one of key, unique or index, optional, drop, references = Type, default = <literal or now>, was = \"old\"";
 
 impl ColumnKeys {
-    fn constrain(&mut self, meta: &Meta, constraint: Constraint) -> syn::Result<()> {
+    fn constrain(&mut self, meta: &Meta, constraint: ColumnRole) -> syn::Result<()> {
         if self.constraint.replace(constraint).is_some() {
             return Err(syn::Error::new_spanned(
                 meta,
@@ -43,9 +43,9 @@ impl ColumnKeys {
 
     fn claim(&mut self, meta: &Meta) -> syn::Result<Option<Meta>> {
         match meta {
-            Meta::Path(p) if p.is_ident("key") => self.constrain(meta, Constraint::Key)?,
-            Meta::Path(p) if p.is_ident("unique") => self.constrain(meta, Constraint::Unique)?,
-            Meta::Path(p) if p.is_ident("index") => self.constrain(meta, Constraint::Index)?,
+            Meta::Path(p) if p.is_ident("key") => self.constrain(meta, ColumnRole::Key)?,
+            Meta::Path(p) if p.is_ident("unique") => self.constrain(meta, ColumnRole::Unique)?,
+            Meta::Path(p) if p.is_ident("index") => self.constrain(meta, ColumnRole::Index)?,
             Meta::Path(p) if p.is_ident("optional") => self.optional = true,
             Meta::Path(p) if p.is_ident("drop") => self.drop = true,
             Meta::NameValue(nv) if nv.path.is_ident("references") => {
@@ -206,7 +206,7 @@ impl TableParts {
             self.dropped.push(name);
             return Ok(());
         }
-        let key = keys.constraint == Some(Constraint::Key);
+        let key = keys.constraint == Some(ColumnRole::Key);
         if key && self.key_field.replace(ident.clone()).is_some() {
             return Err(syn::Error::new_spanned(
                 &ident,
@@ -216,16 +216,16 @@ impl TableParts {
         let ty = &field.ty;
         let constraint = optional_tokens(keys.constraint.map(|constraint| {
             let variant = match constraint {
-                Constraint::Key => quote!(Key),
-                Constraint::Unique => quote!(Unique),
-                Constraint::Index => quote!(Index),
+                ColumnRole::Key => quote!(Key),
+                ColumnRole::Unique => quote!(Unique),
+                ColumnRole::Index => quote!(Index),
             };
             quote!(#db::schema::Constraint::#variant)
         }));
         let optional = keys.optional;
         let references = optional_tokens(
             keys.references
-                .map(|target| quote!(&<#target as #db::schema::Declared>::SCHEMA)),
+                .map(|target| quote!(&<#target as #db::schema::DeclaredTable>::SCHEMA)),
         );
         let now = matches!(keys.default, Some(ColumnDefault::Now));
         let default = optional_tokens(keys.default.map(|default| match default {
@@ -358,7 +358,7 @@ pub(crate) fn expand(
     Ok(quote! {
         #input
 
-        impl #db::schema::Declared for #ident {
+        impl #db::schema::DeclaredTable for #ident {
             const SCHEMA: #db::schema::TableSchema = #db::schema::TableSchema {
                 name: #table,
                 columns: &[#(#schema),*],
@@ -371,7 +371,7 @@ pub(crate) fn expand(
         #changeable
 
         #db::schema::inventory::submit! {
-            #db::schema::Registered(&<#ident as #db::schema::Declared>::SCHEMA)
+            #db::schema::RegisteredTable(&<#ident as #db::schema::DeclaredTable>::SCHEMA)
         }
 
         #row
