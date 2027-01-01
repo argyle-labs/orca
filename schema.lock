@@ -1,3 +1,75 @@
+[table.doc_ignore_patterns]
+
+[[table.doc_ignore_patterns.columns]]
+name = "pattern"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.doc_ignore_patterns.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.doc_ignore_patterns.columns]]
+name = "uuidv7"
+type = "text"
+nullable = true
+
+[[table.doc_ignore_patterns.indexes]]
+name = "idx_doc_ignore_patterns_uuidv7"
+columns = ["uuidv7"]
+unique = true
+
+[[table.doc_ignore_patterns.triggers]]
+name = "doc_ignore_patterns_uuidv7_autofill"
+sql = "CREATE TRIGGER doc_ignore_patterns_uuidv7_autofill AFTER INSERT ON doc_ignore_patterns WHEN NEW.uuidv7 IS NULL BEGIN UPDATE doc_ignore_patterns SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+
+[table.doc_roots]
+
+[[table.doc_roots.columns]]
+name = "name"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.doc_roots.columns]]
+name = "path"
+type = "text"
+nullable = false
+
+[[table.doc_roots.columns]]
+name = "description"
+type = "text"
+nullable = true
+
+[[table.doc_roots.columns]]
+name = "enabled"
+type = "integer"
+nullable = false
+default = "1"
+
+[[table.doc_roots.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.doc_roots.columns]]
+name = "uuidv7"
+type = "text"
+nullable = true
+
+[[table.doc_roots.indexes]]
+name = "idx_doc_roots_uuidv7"
+columns = ["uuidv7"]
+unique = true
+
+[[table.doc_roots.triggers]]
+name = "doc_roots_uuidv7_autofill"
+sql = "CREATE TRIGGER doc_roots_uuidv7_autofill AFTER INSERT ON doc_roots WHEN NEW.uuidv7 IS NULL BEGIN UPDATE doc_roots SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+
 [table.instances]
 triggers = []
 

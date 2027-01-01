@@ -3751,7 +3751,6 @@ dependencies = [
  "orca-workspace-hack",
  "regex",
  "roxmltree 0.20.0",
- "rusqlite",
  "rust-embed",
  "rustix",
  "serde",

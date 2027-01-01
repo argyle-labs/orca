@@ -23,7 +23,6 @@ serde_json = { workspace = true }
 
 anyhow = { workspace = true }
 tracing = { workspace = true }
-rusqlite = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 

@@ -66,14 +66,11 @@ pub fn file_roots(config: &Config, scope: RootScope) -> Vec<FileRoot> {
 }
 
 fn registered_roots() -> Vec<FileRoot> {
-    let Ok(conn) = db::open_default() else {
-        return vec![];
-    };
-    let patterns: HashSet<String> = crate::docs::list_ignore_patterns(&conn)
+    let patterns: HashSet<String> = crate::docs::ignore_patterns()
         .unwrap_or_default()
         .into_iter()
         .collect();
-    let rows = crate::docs::list_roots(&conn).unwrap_or_default();
+    let rows = crate::docs::enabled_roots().unwrap_or_default();
     rows.into_iter()
         .map(|r| FileRoot {
             name: r.name,
