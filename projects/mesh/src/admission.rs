@@ -54,8 +54,9 @@ impl AdmittedPeers {
     }
 }
 
+#[must_use]
 pub fn admitted_peers() -> AdmittedPeers {
-    let roster = db::pool::with_read_pooled_or_open(db::mesh::roster_addresses)
+    let roster = crate::store::roster_addresses()
         .inspect_err(|e| tracing::warn!("[mesh] roster addresses unreadable: {e:#}"))
         .unwrap_or_default();
     let federated: Vec<IpAddr> = crate::federation::admitted_peers()

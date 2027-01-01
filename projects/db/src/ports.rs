@@ -3,6 +3,8 @@ use contract::config::{OrcaEnv, Ports};
 use rusqlite::Connection;
 use std::sync::OnceLock;
 
+pub const EPHEMERAL_PORT_FLOOR: u16 = 32768;
+
 const PORTS_NOUN: &str = "ports";
 const PORTS_NAME: &str = "rest";
 
@@ -18,8 +20,7 @@ impl std::fmt::Display for EphemeralMeshPort {
         write!(
             f,
             "mesh port {} is in the ephemeral range; pick a port below {}",
-            self.port,
-            crate::mesh::EPHEMERAL_PORT_FLOOR
+            self.port, EPHEMERAL_PORT_FLOOR
         )
     }
 }
@@ -28,7 +29,7 @@ impl std::error::Error for EphemeralMeshPort {}
 
 const fn check_mesh_port(port: Option<u16>) -> Result<(), EphemeralMeshPort> {
     match port {
-        Some(port) if port >= crate::mesh::EPHEMERAL_PORT_FLOOR => Err(EphemeralMeshPort { port }),
+        Some(port) if port >= EPHEMERAL_PORT_FLOOR => Err(EphemeralMeshPort { port }),
         _ => Ok(()),
     }
 }
@@ -218,7 +219,7 @@ mod tests {
             &conn,
             "testhost",
             PortsRow {
-                mesh: Some(crate::mesh::EPHEMERAL_PORT_FLOOR),
+                mesh: Some(EPHEMERAL_PORT_FLOOR),
                 ..Default::default()
             },
         )
@@ -226,7 +227,7 @@ mod tests {
         assert_eq!(
             err.downcast_ref::<EphemeralMeshPort>(),
             Some(&EphemeralMeshPort {
-                port: crate::mesh::EPHEMERAL_PORT_FLOOR
+                port: EPHEMERAL_PORT_FLOOR
             })
         );
         assert!(read_row(&conn).unwrap().is_none());

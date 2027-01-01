@@ -1128,22 +1128,15 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     let endpoints = spawn_discovery_refresher(pki_dir, env);
     match mesh::mdns::build_advertisement(pki_dir, db::ports::mesh_port(), endpoints) {
         Ok(ad) => {
-            match db::open_default() {
-                Ok(conn) => {
-                    if let Err(e) =
-                        db::mesh::evict_stale_self(&conn, &ad.facts.hostname, &ad.facts.pubkey_fp)
-                    {
-                        tracing::warn!("[mesh] stale-self eviction failed: {e:#}");
-                    }
-                    match db::mesh::dedup_same_identity_rows(&conn) {
-                        Ok(n) if n > 0 => {
-                            info!("[mesh] boot reconcile retired {n} duplicate peer row(s)");
-                        }
-                        Ok(_) => {}
-                        Err(e) => tracing::warn!("[mesh] boot peer dedup failed: {e:#}"),
-                    }
+            if let Err(e) = mesh::store::evict_stale_self(&ad.facts.hostname, &ad.facts.pubkey_fp) {
+                tracing::warn!("[mesh] stale-self eviction failed: {e:#}");
+            }
+            match mesh::store::dedup_same_identity_rows() {
+                Ok(n) if n > 0 => {
+                    info!("[mesh] boot reconcile retired {n} duplicate peer row(s)");
                 }
-                Err(e) => tracing::warn!("[mesh] stale-self eviction: db open failed: {e:#}"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("[mesh] boot peer dedup failed: {e:#}"),
             }
             let mdns_on = mesh::mdns::enabled()
                 .inspect_err(|e| tracing::warn!("[mesh] mDNS setting unreadable: {e:#}"))

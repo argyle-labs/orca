@@ -1,10 +1,10 @@
+use crate::store as pdb;
 use anyhow::{Context, Result};
-use db::mesh as pdb;
 use rusqlite::Connection;
 use std::path::Path;
 
-use db::mesh::{ca_fp, known_cas, ranks, verified_rank};
-pub(crate) use db::mesh::{is_registered_secure, is_revoked};
+use crate::store::{ca_fp, known_cas, ranks, verified_rank};
+pub(crate) use crate::store::{is_registered_secure, is_revoked};
 
 struct Signer {
     key: String,
@@ -26,7 +26,7 @@ fn sign(signer: &Signer, fields: &[String]) -> Result<String> {
     pki::sign_ca_record(&signer.key, &fields)
 }
 
-fn record(conn: &Connection, signer: &Signer, member_id: &str, state: &str) -> Result<()> {
+fn record(signer: &Signer, member_id: &str, state: &str) -> Result<()> {
     let mut entry = pdb::SecureRegistryEntry {
         id: utils::id::new(),
         member_id: member_id.to_owned(),
@@ -36,12 +36,12 @@ fn record(conn: &Connection, signer: &Signer, member_id: &str, state: &str) -> R
         signature: String::new(),
     };
     entry.signature = sign(signer, &entry.signed_fields())?;
-    pdb::insert_registry_entry(conn, &entry)
+    pdb::insert_registry_entry(&entry)
 }
 
-pub(crate) fn ensure_grantable(conn: &Connection, pki: &Path, member_id: &str) -> Result<()> {
+pub(crate) fn ensure_grantable(pki: &Path, member_id: &str) -> Result<()> {
     anyhow::ensure!(
-        !ranks(conn, pki, member_id, pdb::SECURE_REVOKED)
+        !ranks(pki, member_id, pdb::SECURE_REVOKED)
             .into_iter()
             .any(|r| r == 1),
         "{member_id} was revoked under the current mesh CA; rotate the CA \
@@ -50,50 +50,45 @@ pub(crate) fn ensure_grantable(conn: &Connection, pki: &Path, member_id: &str) -
     Ok(())
 }
 
-pub(crate) fn grant(conn: &Connection, pki: &Path, member_id: &str) -> Result<()> {
+pub(crate) fn grant(pki: &Path, member_id: &str) -> Result<()> {
     let signer = signer(pki)?;
-    ensure_grantable(conn, pki, member_id)?;
-    record(conn, &signer, member_id, pdb::SECURE_GRANTED)
+    ensure_grantable(pki, member_id)?;
+    record(&signer, member_id, pdb::SECURE_GRANTED)
 }
 
-pub(crate) fn revoke(conn: &Connection, pki: &Path, member_id: &str) -> Result<()> {
-    record(conn, &signer(pki)?, member_id, pdb::SECURE_REVOKED)
+pub(crate) fn revoke(pki: &Path, member_id: &str) -> Result<()> {
+    record(&signer(pki)?, member_id, pdb::SECURE_REVOKED)
 }
 
-pub(crate) fn ensure_self_registered(conn: &Connection, pki: &Path, own_id: &str) -> Result<()> {
-    if pdb::get_secure(conn)?
+pub(crate) fn ensure_self_registered(pki: &Path, own_id: &str) -> Result<()> {
+    if pdb::get_secure()?
         && pki::has_mesh_ca_key(pki)
-        && !is_registered_secure(conn, pki, own_id)
-        && !is_revoked(conn, pki, own_id)
+        && !is_registered_secure(pki, own_id)
+        && !is_revoked(pki, own_id)
     {
-        grant(conn, pki, own_id)?;
+        grant(pki, own_id)?;
     }
     Ok(())
 }
 
-pub(crate) fn apply_own_revocation(conn: &Connection, pki: &Path, own_id: &str) -> Result<bool> {
-    if is_revoked(conn, pki, own_id) && pdb::get_secure(conn)? {
-        pdb::set_secure(conn, false)?;
+pub(crate) fn apply_own_revocation(pki: &Path, own_id: &str) -> Result<bool> {
+    if is_revoked(pki, own_id) && pdb::get_secure()? {
+        pdb::set_secure(false)?;
         return Ok(true);
     }
     Ok(false)
 }
 
-pub(crate) fn may_receive_ca_material(
-    conn: &Connection,
-    pki: &Path,
-    member_id: &str,
-    proved: bool,
-) -> bool {
-    proved && is_registered_secure(conn, pki, member_id)
+pub(crate) fn may_receive_ca_material(pki: &Path, member_id: &str, proved: bool) -> bool {
+    proved && is_registered_secure(pki, member_id)
 }
 
-fn react_to_own_revocation(conn: &Connection) -> Result<()> {
+fn react_to_own_revocation(_: &Connection) -> Result<()> {
     let Some(own_id) = system::host_identity::try_machine_id() else {
         return Ok(());
     };
     let pki = crate::pki_dir();
-    if apply_own_revocation(conn, &pki, own_id)? || is_revoked(conn, &pki, own_id) {
+    if apply_own_revocation(&pki, own_id)? || is_revoked(&pki, own_id) {
         pki::remove_mesh_ca_keys(&pki)?;
     }
     Ok(())
@@ -106,42 +101,39 @@ inventory::submit! {
     }
 }
 
-pub(crate) fn resign_all(conn: &Connection, pki: &Path) -> Result<()> {
+pub(crate) fn resign_all(pki: &Path) -> Result<()> {
     let signer = signer(pki)?;
-    let mut members: Vec<String> = pdb::registry_entries(conn)?
+    let mut members: Vec<String> = pdb::registry_entries()?
         .into_iter()
         .map(|e| e.member_id)
         .collect();
     members.sort();
     members.dedup();
     for m in members {
-        if is_registered_secure(conn, pki, &m) {
-            record(conn, &signer, &m, pdb::SECURE_GRANTED)?;
+        if is_registered_secure(pki, &m) {
+            record(&signer, &m, pdb::SECURE_GRANTED)?;
         }
     }
-    if require_bound(conn, pki) {
-        record_require_bound(conn, &signer)?;
+    if require_bound(pki) {
+        record_require_bound(&signer)?;
     }
     Ok(())
 }
 
-pub(crate) fn require_bound(conn: &Connection, pki: &Path) -> bool {
+pub(crate) fn require_bound(pki: &Path) -> bool {
     let cas = known_cas(pki);
-    pdb::policy_entries(conn)
-        .unwrap_or_default()
-        .iter()
-        .any(|e| {
-            e.key == pdb::POLICY_REQUIRE_BOUND
-                && e.value == "true"
-                && verified_rank(&cas, &e.ca_fp, &e.signed_fields(), &e.signature).is_some()
-        })
+    pdb::policy_entries().unwrap_or_default().iter().any(|e| {
+        e.key == pdb::POLICY_REQUIRE_BOUND
+            && e.value == "true"
+            && verified_rank(&cas, &e.ca_fp, &e.signed_fields(), &e.signature).is_some()
+    })
 }
 
-fn record_require_bound(conn: &Connection, signer: &Signer) -> Result<()> {
-    record_policy(conn, signer, pdb::POLICY_REQUIRE_BOUND, "true")
+fn record_require_bound(signer: &Signer) -> Result<()> {
+    record_policy(signer, pdb::POLICY_REQUIRE_BOUND, "true")
 }
 
-fn record_policy(conn: &Connection, signer: &Signer, key: &str, value: &str) -> Result<()> {
+fn record_policy(signer: &Signer, key: &str, value: &str) -> Result<()> {
     let mut entry = pdb::MeshPolicyEntry {
         id: utils::id::new(),
         key: key.to_owned(),
@@ -151,26 +143,26 @@ fn record_policy(conn: &Connection, signer: &Signer, key: &str, value: &str) -> 
         signature: String::new(),
     };
     entry.signature = sign(signer, &entry.signed_fields())?;
-    pdb::insert_policy_entry(conn, &entry)
+    pdb::insert_policy_entry(&entry)
 }
 
-pub(crate) fn enable_require_bound(conn: &Connection, pki: &Path) -> Result<()> {
-    let laggards = pdb::members_without_bound_envelopes(conn)?;
+pub(crate) fn enable_require_bound(pki: &Path) -> Result<()> {
+    let laggards = pdb::members_without_bound_envelopes()?;
     anyhow::ensure!(
         laggards.is_empty(),
         "require-bound refused: these members have not advertised bound-envelope support: {}",
         laggards.join(", ")
     );
-    record_require_bound(conn, &signer(pki)?)
+    record_require_bound(&signer(pki)?)
 }
 
-pub(crate) fn set_policy(conn: &Connection, pki: &Path, key: &str, value: &str) -> Result<()> {
-    record_policy(conn, &signer(pki)?, key, value)
+pub(crate) fn set_policy(pki: &Path, key: &str, value: &str) -> Result<()> {
+    record_policy(&signer(pki)?, key, value)
 }
 
-pub(crate) fn policy_value(conn: &Connection, pki: &Path, key: &str) -> Option<String> {
+pub(crate) fn policy_value(pki: &Path, key: &str) -> Option<String> {
     let cas = known_cas(pki);
-    pdb::policy_entries(conn)
+    pdb::policy_entries()
         .unwrap_or_default()
         .into_iter()
         .filter(|e| {
@@ -181,28 +173,27 @@ pub(crate) fn policy_value(conn: &Connection, pki: &Path, key: &str) -> Option<S
         .map(|e| e.value)
 }
 
-pub(crate) fn leaf_lifetime(conn: &Connection, pki: &Path) -> pki::leaf::LeafLifetime {
-    policy_value(conn, pki, pdb::POLICY_LEAF_LIFETIME_HOURS)
+pub(crate) fn leaf_lifetime(pki: &Path) -> pki::leaf::LeafLifetime {
+    policy_value(pki, pdb::POLICY_LEAF_LIFETIME_HOURS)
         .and_then(|v| v.parse().ok())
         .and_then(|hours| pki::leaf::LeafLifetime::from_hours(hours).ok())
         .unwrap_or_default()
 }
 
-pub(crate) fn max_offline(conn: &Connection, pki: &Path) -> pki::leaf::MaxOffline {
-    policy_value(conn, pki, pdb::POLICY_MAX_OFFLINE_DAYS)
+pub(crate) fn max_offline(pki: &Path) -> pki::leaf::MaxOffline {
+    policy_value(pki, pdb::POLICY_MAX_OFFLINE_DAYS)
         .and_then(|v| v.parse().ok())
         .and_then(|days| pki::leaf::MaxOffline::from_days(days).ok())
         .unwrap_or_default()
 }
 
 pub(crate) fn record_revocation(
-    conn: &Connection,
     pki: &Path,
     own_id: &str,
     revocation: &pki::revocation::Revocation,
 ) -> Result<()> {
     let signer = signer(pki)?;
-    ensure_self_registered(conn, pki, own_id)?;
+    ensure_self_registered(pki, own_id)?;
     let mut entry = pdb::RevocationEntry {
         id: utils::id::new(),
         serial: revocation.serial.clone(),
@@ -216,88 +207,97 @@ pub(crate) fn record_revocation(
         signature: String::new(),
     };
     entry.signature = sign(&signer, &entry.signed_fields())?;
-    pdb::insert_revocation(conn, &entry)
+    pdb::insert_revocation(&entry)
 }
 
-pub(crate) fn unbound_allowed(conn: &Connection, pki: &Path, peer_id: &str) -> bool {
-    !require_bound(conn, pki) && !pdb::advertises_bound_envelopes(conn, peer_id).unwrap_or(true)
+pub(crate) fn unbound_allowed(pki: &Path, peer_id: &str) -> bool {
+    !require_bound(pki) && !pdb::advertises_bound_envelopes(peer_id).unwrap_or(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn fixture() -> (tempfile::TempDir, Connection, std::path::PathBuf) {
+    fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path().join("pki");
         std::fs::create_dir_all(&pki).unwrap();
         pki::init_mesh_ca(&pki, "holder").unwrap();
-        let conn = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
-        (dir, conn, pki)
+        use_db(&dir);
+        (dir, pki)
+    }
+
+    fn use_db(dir: &tempfile::TempDir) {
+        let path = dir.path().join("orca.db");
+        db::set_thread_db_path(path.to_str());
+        drop(db::open_default().unwrap());
     }
 
     #[test]
     fn a_demoted_holder_that_kept_its_key_is_excluded() {
-        let (_d, c, pki) = fixture();
-        grant(&c, &pki, "m1").unwrap();
-        assert!(may_receive_ca_material(&c, &pki, "m1", true));
-        revoke(&c, &pki, "m1").unwrap();
-        assert!(!may_receive_ca_material(&c, &pki, "m1", true));
-        assert!(is_revoked(&c, &pki, "m1"));
+        let (_d, pki) = fixture();
+        grant(&pki, "m1").unwrap();
+        assert!(may_receive_ca_material(&pki, "m1", true));
+        revoke(&pki, "m1").unwrap();
+        assert!(!may_receive_ca_material(&pki, "m1", true));
+        assert!(is_revoked(&pki, "m1"));
     }
 
     #[test]
     fn a_revoked_holder_cannot_re_grant_itself_with_the_key_it_kept() {
-        let (_d, c, pki) = fixture();
-        grant(&c, &pki, "m1").unwrap();
-        revoke(&c, &pki, "m1").unwrap();
-        record(&c, &signer(&pki).unwrap(), "m1", pdb::SECURE_GRANTED).unwrap();
-        assert!(!is_registered_secure(&c, &pki, "m1"));
-        let err = grant(&c, &pki, "m1").unwrap_err();
+        let (_d, pki) = fixture();
+        grant(&pki, "m1").unwrap();
+        revoke(&pki, "m1").unwrap();
+        record(&signer(&pki).unwrap(), "m1", pdb::SECURE_GRANTED).unwrap();
+        assert!(!is_registered_secure(&pki, "m1"));
+        let err = grant(&pki, "m1").unwrap_err();
         assert!(err.to_string().contains("rotate"), "{err}");
     }
 
     #[test]
     fn rotation_lifts_a_revocation_only_for_a_new_grant() {
-        let (_d, c, pki) = fixture();
-        grant(&c, &pki, "m1").unwrap();
-        grant(&c, &pki, "m2").unwrap();
-        revoke(&c, &pki, "m1").unwrap();
+        let (_d, pki) = fixture();
+        grant(&pki, "m1").unwrap();
+        grant(&pki, "m2").unwrap();
+        revoke(&pki, "m1").unwrap();
         pki::rotate_mesh_ca(&pki).unwrap();
-        resign_all(&c, &pki).unwrap();
+        resign_all(&pki).unwrap();
         pki::drop_mesh_ca_previous(&pki).unwrap();
-        assert!(is_registered_secure(&c, &pki, "m2"));
-        assert!(!is_registered_secure(&c, &pki, "m1"));
-        grant(&c, &pki, "m1").unwrap();
-        assert!(is_registered_secure(&c, &pki, "m1"));
+        assert!(is_registered_secure(&pki, "m2"));
+        assert!(!is_registered_secure(&pki, "m1"));
+        grant(&pki, "m1").unwrap();
+        assert!(is_registered_secure(&pki, "m1"));
     }
 
     #[test]
     fn a_revoked_member_demotes_itself_and_a_holder_self_registers() {
-        let (_d, c, pki) = fixture();
-        pdb::set_secure(&c, true).unwrap();
-        ensure_self_registered(&c, &pki, "me").unwrap();
-        assert!(is_registered_secure(&c, &pki, "me"));
-        assert!(!apply_own_revocation(&c, &pki, "me").unwrap());
-        revoke(&c, &pki, "me").unwrap();
-        assert!(apply_own_revocation(&c, &pki, "me").unwrap());
-        assert!(!pdb::get_secure(&c).unwrap());
+        let (_d, pki) = fixture();
+        pdb::set_secure(true).unwrap();
+        ensure_self_registered(&pki, "me").unwrap();
+        assert!(is_registered_secure(&pki, "me"));
+        assert!(!apply_own_revocation(&pki, "me").unwrap());
+        revoke(&pki, "me").unwrap();
+        assert!(apply_own_revocation(&pki, "me").unwrap());
+        assert!(!pdb::get_secure().unwrap());
     }
 
     fn merged(
-        conn: &Connection,
+        into: &tempfile::TempDir,
         rows: Vec<pdb::SecureRegistryEntry>,
     ) -> Vec<pdb::SecureRegistryEntry> {
-        db::replicate::merge_bundle(
-            conn,
-            [(
-                "mesh_secure_registry".to_owned(),
-                serde_json::to_value(rows).unwrap(),
-            )]
-            .into(),
-        )
+        use_db(into);
+        db::pool::with_pooled_or_open(|conn| {
+            db::replicate::merge_bundle(
+                conn,
+                [(
+                    "mesh_secure_registry".to_owned(),
+                    serde_json::to_value(rows).unwrap(),
+                )]
+                .into(),
+            )
+        })
         .unwrap();
-        pdb::registry_entries(conn).unwrap()
+        pdb::registry_entries().unwrap()
     }
 
     fn signed_by_mesh(pki: &Path, e: &pdb::SecureRegistryEntry) -> bool {
@@ -316,14 +316,14 @@ mod tests {
     #[serial_test::serial(env)]
     fn a_replicated_registry_row_must_verify_against_the_mesh_ca() {
         let (_g, _home, pki) = pinned_mesh();
-        let (_d, source, _) = fixture();
-        let (_d2, c, _) = fixture();
-        grant(&source, &pki, "m1").unwrap();
-        grant(&source, &pki, "m2").unwrap();
+        let (c, _pki) = fixture();
+        let (_source, _) = fixture();
+        grant(&pki, "m1").unwrap();
+        grant(&pki, "m2").unwrap();
         let rogue = tempfile::tempdir().unwrap();
         pki::init_mesh_ca(rogue.path(), "rogue").unwrap();
-        grant(&source, rogue.path(), "m3").unwrap();
-        let mut rows = pdb::registry_entries(&source).unwrap();
+        grant(rogue.path(), "m3").unwrap();
+        let mut rows = pdb::registry_entries().unwrap();
         let good = rows.iter().find(|e| e.member_id == "m1").unwrap().clone();
         rows.iter_mut()
             .find(|e| e.member_id == "m2")
@@ -336,10 +336,10 @@ mod tests {
     #[serial_test::serial(env)]
     fn a_replicated_registry_row_is_never_rewritten() {
         let (_g, _home, pki) = pinned_mesh();
-        let (_d, source, _) = fixture();
-        let (_d2, c, _) = fixture();
-        revoke(&source, &pki, "m1").unwrap();
-        let original = pdb::registry_entries(&source).unwrap();
+        let (c, _pki) = fixture();
+        let (_source, _) = fixture();
+        revoke(&pki, "m1").unwrap();
+        let original = pdb::registry_entries().unwrap();
         assert_eq!(merged(&c, original.clone()), original);
         let mut rewrite = original[0].clone();
         rewrite.state = pdb::SECURE_GRANTED.into();
@@ -354,27 +354,26 @@ mod tests {
 
     #[test]
     fn an_unregistered_or_unproven_member_is_excluded() {
-        let (_d, c, pki) = fixture();
-        assert!(!may_receive_ca_material(&c, &pki, "m1", true));
-        grant(&c, &pki, "m1").unwrap();
-        assert!(!may_receive_ca_material(&c, &pki, "m1", false));
+        let (_d, pki) = fixture();
+        assert!(!may_receive_ca_material(&pki, "m1", true));
+        grant(&pki, "m1").unwrap();
+        assert!(!may_receive_ca_material(&pki, "m1", false));
     }
 
     #[test]
     fn a_registry_record_not_signed_by_the_mesh_ca_is_ignored() {
-        let (_d, c, pki) = fixture();
+        let (_d, pki) = fixture();
         let other = tempfile::tempdir().unwrap();
         pki::init_mesh_ca(other.path(), "rogue").unwrap();
-        grant(&c, other.path(), "m1").unwrap();
-        assert!(!is_registered_secure(&c, &pki, "m1"));
+        grant(other.path(), "m1").unwrap();
+        assert!(!is_registered_secure(&pki, "m1"));
     }
 
     #[test]
     fn require_bound_needs_every_member_and_a_ca_signature() {
-        let (_d, c, pki) = fixture();
+        let (_d, pki) = fixture();
         let id = "019f0000-0000-7000-8000-000000000001";
         pdb::upsert_peer(
-            &c,
             pdb::PeerEndpoint {
                 peer_id: id,
                 hostname: "a",
@@ -385,19 +384,19 @@ mod tests {
             "",
         )
         .unwrap();
-        assert!(unbound_allowed(&c, &pki, id));
-        let err = enable_require_bound(&c, &pki).unwrap_err();
+        assert!(unbound_allowed(&pki, id));
+        let err = enable_require_bound(&pki).unwrap_err();
         assert!(err.to_string().contains(id), "{err}");
-        pdb::mark_bound_envelopes(&c, id).unwrap();
-        assert!(!unbound_allowed(&c, &pki, id));
-        enable_require_bound(&c, &pki).unwrap();
-        assert!(require_bound(&c, &pki));
+        pdb::mark_bound_envelopes(id).unwrap();
+        assert!(!unbound_allowed(&pki, id));
+        enable_require_bound(&pki).unwrap();
+        assert!(require_bound(&pki));
         let other = tempfile::tempdir().unwrap();
         pki::init_mesh_ca(other.path(), "rogue").unwrap();
-        assert!(!require_bound(&c, other.path()));
+        assert!(!require_bound(other.path()));
         pki::rotate_mesh_ca(&pki).unwrap();
-        resign_all(&c, &pki).unwrap();
+        resign_all(&pki).unwrap();
         pki::drop_mesh_ca_previous(&pki).unwrap();
-        assert!(require_bound(&c, &pki));
+        assert!(require_bound(&pki));
     }
 }

@@ -2,7 +2,7 @@ use anyhow::Result;
 use rand::Rng;
 use std::time::Duration;
 
-use db::mesh as pdb;
+use crate::store as pdb;
 use system::periodic;
 
 const TICK_INTERVAL: Duration = Duration::from_secs(15);
@@ -23,12 +23,8 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
 }
 
 async fn tick() -> Result<()> {
-    let active_ids: std::collections::HashSet<String> = db::pool::with_pooled_or_open(|conn| {
-        Ok(pdb::list_peers(conn)?
-            .into_iter()
-            .map(|p| p.peer_id)
-            .collect())
-    })?;
+    let active_ids: std::collections::HashSet<String> =
+        pdb::list_peers()?.into_iter().map(|p| p.peer_id).collect();
     if let Err(e) = crate::refresh_roster() {
         tracing::warn!("mesh.scheduler roster refresh failed: {e:#}");
     }
@@ -221,25 +217,18 @@ mod tests {
     fn tick_is_noop_without_ca_key() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            db::pool::with_pooled_or_open(|conn| {
-                pdb::upsert_discovery(
-                    conn,
-                    pdb::DiscoveredPeer {
-                        pubkey_fp: "fp-noca",
-                        peer_id: None,
-                        hostname: "joiner-a",
-                        addr: "127.0.0.1",
-                        port: 1,
-                        state: "unclaimed",
-                        can_invite: false,
-                    },
-                )
+            pdb::upsert_discovery(pdb::DiscoveredPeer {
+                pubkey_fp: "fp-noca",
+                peer_id: None,
+                hostname: "joiner-a",
+                addr: "127.0.0.1",
+                port: 1,
+                state: "unclaimed",
+                can_invite: false,
             })
             .unwrap();
             tick().await.unwrap();
-            let has =
-                db::pool::with_pooled_or_open(|conn| pdb::has_open_outbound_offer(conn, "fp-noca"))
-                    .unwrap();
+            let has = pdb::has_open_outbound_offer("fp-noca").unwrap();
             assert!(!has, "no offer should be extended without a CA key");
         });
     }
@@ -251,26 +240,18 @@ mod tests {
         with_home_db(dir.path(), async {
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
-            db::pool::with_pooled_or_open(|conn| {
-                pdb::upsert_discovery(
-                    conn,
-                    pdb::DiscoveredPeer {
-                        pubkey_fp: "fp-insecure",
-                        peer_id: None,
-                        hostname: "joiner-b",
-                        addr: "127.0.0.1",
-                        port: 1,
-                        state: "unclaimed",
-                        can_invite: false,
-                    },
-                )
+            pdb::upsert_discovery(pdb::DiscoveredPeer {
+                pubkey_fp: "fp-insecure",
+                peer_id: None,
+                hostname: "joiner-b",
+                addr: "127.0.0.1",
+                port: 1,
+                state: "unclaimed",
+                can_invite: false,
             })
             .unwrap();
             tick().await.unwrap();
-            let has = db::pool::with_pooled_or_open(|conn| {
-                pdb::has_open_outbound_offer(conn, "fp-insecure")
-            })
-            .unwrap();
+            let has = pdb::has_open_outbound_offer("fp-insecure").unwrap();
             assert!(!has, "insecure member must not extend offers");
         });
     }
@@ -282,32 +263,24 @@ mod tests {
         with_home_db(dir.path(), async {
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
-            db::pool::with_pooled_or_open(|conn| {
-                pdb::set_secure(conn, true)?;
-                pdb::upsert_discovery(
-                    conn,
-                    pdb::DiscoveredPeer {
-                        pubkey_fp: "fp-claim-me",
-                        peer_id: None,
-                        hostname: "joiner-c",
-                        addr: "127.0.0.1",
-                        port: 1,
-                        state: "unclaimed",
-                        can_invite: false,
-                    },
-                )
+            pdb::set_secure(true).unwrap();
+            pdb::upsert_discovery(pdb::DiscoveredPeer {
+                pubkey_fp: "fp-claim-me",
+                peer_id: None,
+                hostname: "joiner-c",
+                addr: "127.0.0.1",
+                port: 1,
+                state: "unclaimed",
+                can_invite: false,
             })
             .unwrap();
 
             tick().await.unwrap();
 
-            let (has, peers) = db::pool::with_pooled_or_open(|conn| {
-                Ok((
-                    pdb::has_open_outbound_offer(conn, "fp-claim-me")?,
-                    pdb::list_peers(conn)?.len(),
-                ))
-            })
-            .unwrap();
+            let (has, peers) = (
+                pdb::has_open_outbound_offer("fp-claim-me").unwrap(),
+                pdb::list_peers().unwrap().len(),
+            );
             assert!(!has);
             assert_eq!(peers, 0);
         });

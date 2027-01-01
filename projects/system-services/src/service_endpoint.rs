@@ -855,9 +855,8 @@ mod tests {
 
     fn seed_llm_endpoints(conn: &Connection) -> (String, Endpoint, Endpoint, Endpoint) {
         let node_12 = utils::id::new();
-        db::mesh::peerdb::upsert_peer(
-            conn,
-            db::mesh::peerdb::PeerEndpoint {
+        mesh::store::upsert_peer(
+            mesh::store::PeerEndpoint {
                 peer_id: &node_12,
                 hostname: "node-12",
                 addr: "node-12.example",

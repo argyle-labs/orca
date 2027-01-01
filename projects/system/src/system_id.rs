@@ -107,27 +107,18 @@ fn known_systems_in(conn: Option<&rusqlite::Connection>) -> Vec<KnownSystem> {
             last_seen_at: None,
         });
     }
-    let peers = conn.map(|c| -> anyhow::Result<Vec<KnownSystem>> {
-        let mut out = Vec::new();
-        for p in db::mesh::list_peers(c)? {
-            if p.departed_at.is_some() {
-                continue;
-            }
-            let mut labels = vec![(HOSTNAME, p.peer_hostname)];
-            for addr in db::host_addressing::list_peer_addresses(c, &p.peer_id)? {
-                labels.push((ADDRESS, addr.value));
-            }
-            labels.push((ADDRESS, p.peer_addr));
-            out.push(KnownSystem {
-                id: p.peer_id,
+    if conn.is_some()
+        && let Some(Ok(roster)) = crate::mesh_status::roster()
+    {
+        known.extend(roster.members.into_iter().filter(|m| m.active).map(|m| {
+            let mut labels = vec![(HOSTNAME, m.hostname)];
+            labels.extend(m.addresses.into_iter().map(|a| (ADDRESS, a)));
+            KnownSystem {
+                id: m.id,
                 labels,
-                last_seen_at: Some(p.last_seen_at),
-            });
-        }
-        Ok(out)
-    });
-    if let Some(Ok(peers)) = peers {
-        known.extend(peers);
+                last_seen_at: Some(m.last_seen_at),
+            }
+        }));
     }
     known.retain(|s| s.id.parse::<Id>().is_ok());
     known

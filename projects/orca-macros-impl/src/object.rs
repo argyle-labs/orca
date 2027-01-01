@@ -270,7 +270,17 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
             if let Some(list) = &attr.replicate {
                 row.attrs.extend(crate::replicated::serde_attrs(list)?);
             }
-            crate::table_schema::expand(table, &attr.table_extras, attr.table_key.as_ref(), row)?
+            let shape = &attr.shape;
+            let shape = (!shape.is_empty())
+                .then(|| syn::parse2::<crate::plugin_struct::PluginStructAttr>(quote!(#(#shape),*)))
+                .transpose()?;
+            crate::table_schema::expand(
+                table,
+                &attr.table_extras,
+                attr.table_key.as_ref(),
+                shape.as_ref(),
+                row,
+            )?
         }
         ObjectKind::Plain => input.to_token_stream(),
         ObjectKind::Shape => {

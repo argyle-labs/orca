@@ -67,7 +67,7 @@ pub fn wake() {
 }
 
 fn join_closes_at() -> Option<i64> {
-    db::pool::with_read_pooled_or_open(db::mesh::join_window_closes_at)
+    crate::store::join_window_closes_at()
         .inspect_err(|e| warn!("[mesh-join] join window unreadable: {e:#}"))
         .unwrap_or_default()
 }
@@ -301,15 +301,15 @@ mod tests {
     async fn the_window_follows_the_token_ledger() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         db::with_db_path(tmp.path().to_path_buf(), async {
-            let conn = db::open_default().unwrap();
-            assert_eq!(db::mesh::join_window_closes_at(&conn).unwrap(), None);
-            let expires = db::mesh::insert_join_token(&conn, "tok", 300).unwrap();
+            drop(db::open_default().unwrap());
+            assert_eq!(crate::store::join_window_closes_at().unwrap(), None);
+            let expires = crate::store::insert_join_token("tok", 300).unwrap();
             assert_eq!(
-                db::mesh::join_window_closes_at(&conn).unwrap(),
+                crate::store::join_window_closes_at().unwrap(),
                 Some(expires)
             );
-            assert!(db::mesh::consume_join_token(&conn, "tok").unwrap());
-            assert_eq!(db::mesh::join_window_closes_at(&conn).unwrap(), None);
+            assert!(crate::store::consume_join_token("tok").unwrap());
+            assert_eq!(crate::store::join_window_closes_at().unwrap(), None);
         })
         .await;
     }

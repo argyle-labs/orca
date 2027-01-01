@@ -376,23 +376,17 @@ pub fn spawn_id_scan_task() -> tokio::task::JoinHandle<()> {
             record: system::periodic::Record::Every,
         },
         system::periodic::boxed(|| async move {
-            tokio::task::spawn_blocking(|| {
-                db::pool::with_read_pooled_or_open(|conn| {
-                    db::mesh::rescan_legacy_ids(conn);
-                    Ok(())
-                })
-            })
-            .await??;
+            tokio::task::spawn_blocking(mesh::store::rescan_legacy_ids).await?;
             Ok(())
         }),
     )
 }
 
 fn scanned_id_remedies() -> Vec<contract::Remedy> {
-    match db::mesh::cached_legacy_id_scan() {
-        db::mesh::LegacyIdScan::Pending => Vec::new(),
-        db::mesh::LegacyIdScan::Ready(rows) => id_remedies(&rows),
-        db::mesh::LegacyIdScan::Unreadable => vec![
+    match mesh::store::cached_legacy_id_scan() {
+        mesh::store::LegacyIdScan::Pending => Vec::new(),
+        mesh::store::LegacyIdScan::Ready(rows) => id_remedies(&rows),
+        mesh::store::LegacyIdScan::Unreadable => vec![
             contract::Remedy::new(
                 "mesh.id_scan",
                 "the mesh rows could not be checked for ids that are not UUIDv7",
@@ -406,8 +400,8 @@ fn scanned_id_remedies() -> Vec<contract::Remedy> {
     }
 }
 
-fn id_remedies(rows: &[db::mesh::LegacyIdRow]) -> Vec<contract::Remedy> {
-    let mut by_id: std::collections::BTreeMap<&str, Vec<&db::mesh::LegacyIdRow>> =
+fn id_remedies(rows: &[mesh::store::LegacyIdRow]) -> Vec<contract::Remedy> {
+    let mut by_id: std::collections::BTreeMap<&str, Vec<&mesh::store::LegacyIdRow>> =
         std::collections::BTreeMap::new();
     for row in rows {
         by_id.entry(row.id.as_str()).or_default().push(row);
@@ -422,7 +416,7 @@ fn id_remedies(rows: &[db::mesh::LegacyIdRow]) -> Vec<contract::Remedy> {
         .collect()
 }
 
-fn row_states(rows: &[&db::mesh::LegacyIdRow]) -> String {
+fn row_states(rows: &[&mesh::store::LegacyIdRow]) -> String {
     rows.iter()
         .map(|r| {
             let state = r
@@ -437,7 +431,7 @@ fn row_states(rows: &[&db::mesh::LegacyIdRow]) -> String {
         .join("; ")
 }
 
-fn legacy_id_remedy(id: &str, rows: &[&db::mesh::LegacyIdRow]) -> contract::Remedy {
+fn legacy_id_remedy(id: &str, rows: &[&mesh::store::LegacyIdRow]) -> contract::Remedy {
     contract::Remedy::new("mesh.legacy_id", format!("mesh id {id} is not a UUIDv7"))
         .cause(format!(
             "this id predates UUIDv7 ids and no system can be addressed by it ({})",
@@ -456,7 +450,7 @@ fn forget_stored(id: &str) -> contract::Remediation {
     }
 }
 
-fn placeholder_id_remedy(id: &str, rows: &[&db::mesh::LegacyIdRow]) -> contract::Remedy {
+fn placeholder_id_remedy(id: &str, rows: &[&mesh::store::LegacyIdRow]) -> contract::Remedy {
     contract::Remedy::new(
         "mesh.placeholder_id",
         format!("mesh id `{id}` is the all-zero or all-one placeholder UUID"),
@@ -468,7 +462,7 @@ fn placeholder_id_remedy(id: &str, rows: &[&db::mesh::LegacyIdRow]) -> contract:
     .action(forget_stored(id))
 }
 
-fn malformed_id_remedy(id: &str, rows: &[&db::mesh::LegacyIdRow]) -> contract::Remedy {
+fn malformed_id_remedy(id: &str, rows: &[&mesh::store::LegacyIdRow]) -> contract::Remedy {
     contract::Remedy::new(
         "mesh.malformed_id",
         format!("mesh id `{id}` is not spelled as a canonical lowercase UUID"),
@@ -705,8 +699,8 @@ mod tests {
         }))
     }
 
-    fn id_row(table: &'static str, id: &str, departed_at: Option<i64>) -> db::mesh::LegacyIdRow {
-        db::mesh::LegacyIdRow {
+    fn id_row(table: &'static str, id: &str, departed_at: Option<i64>) -> mesh::store::LegacyIdRow {
+        mesh::store::LegacyIdRow {
             table,
             id: id.to_owned(),
             hostname: "old".to_owned(),

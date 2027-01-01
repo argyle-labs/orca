@@ -11,7 +11,7 @@ use utils::sync::LockExt as _;
 use wire::jsonrpc::Request;
 
 use super::pki_dir;
-use db::mesh as pdb;
+use crate::store as pdb;
 use system::periodic;
 
 const TICK_INTERVAL: Duration = Duration::from_mins(1);
@@ -73,23 +73,17 @@ async fn tick(backoff: &RenewalBackoff, policy: DialPolicy) -> Result<()> {
     let pki_d = pki_dir();
 
     if pki::has_mesh_ca_previous(&pki_d)
-        && let Err(e) = db::pool::with_pooled_or_open(|conn| {
-            if let Ok(Some(expires_at)) = pdb::get_ca_previous_expires_at(conn)
-                && now_secs() > expires_at
-            {
-                if let Err(e) = pki::drop_mesh_ca_previous(&pki_d) {
-                    warn!("[cert-rotation] could not drop previous CA: {e:#}");
-                } else {
-                    if let Err(e) = pdb::set_ca_previous_expires_at(conn, None) {
-                        warn!("[cert-rotation] could not clear previous-CA expiry: {e:#}");
-                    }
-                    info!("[cert-rotation] dropped previous CA (overlap expired)");
-                }
-            }
-            Ok(())
-        })
+        && let Ok(Some(expires_at)) = pdb::get_ca_previous_expires_at()
+        && now_secs() > expires_at
     {
-        warn!("[cert-rotation] previous-CA cleanup skipped (db unavailable): {e:#}");
+        if let Err(e) = pki::drop_mesh_ca_previous(&pki_d) {
+            warn!("[cert-rotation] could not drop previous CA: {e:#}");
+        } else {
+            if let Err(e) = pdb::set_ca_previous_expires_at(None) {
+                warn!("[cert-rotation] could not clear previous-CA expiry: {e:#}");
+            }
+            info!("[cert-rotation] dropped previous CA (overlap expired)");
+        }
     }
 
     if let Err(e) = sync_revocations(&pki_d) {
@@ -148,21 +142,17 @@ async fn tick(backoff: &RenewalBackoff, policy: DialPolicy) -> Result<()> {
 }
 
 fn sync_revocations(pki_d: &std::path::Path) -> Result<()> {
-    db::pool::with_pooled_or_open(|conn| {
-        pki::leaf::set_current(crate::trust_registry::leaf_lifetime(conn, pki_d));
-        pdb::apply_revocations(conn, pki_d, now_secs())
-    })
+    pki::leaf::set_current(crate::trust_registry::leaf_lifetime(pki_d));
+    pdb::apply_revocations(pki_d, now_secs())
 }
 
 pub(crate) fn revoke_here(peer_id: &str) -> Result<()> {
     let pki_d = pki_dir();
     let own = system::host_identity::machine_id().to_owned();
-    db::pool::with_pooled_or_open(|conn| {
-        let identity = pdb::peer_pubkey_fp_raw(conn, peer_id)?.flatten();
-        let revocation =
-            pki::revocation::Revocation::of_subject(peer_id, identity.as_deref(), now_secs());
-        crate::trust_registry::record_revocation(conn, &pki_d, &own, &revocation)
-    })?;
+    let identity = pdb::peer_pubkey_fp_raw(peer_id)?.flatten();
+    let revocation =
+        pki::revocation::Revocation::of_subject(peer_id, identity.as_deref(), now_secs());
+    crate::trust_registry::record_revocation(&pki_d, &own, &revocation)?;
     sync_revocations(&pki_d)
 }
 
@@ -201,13 +191,11 @@ pub(crate) async fn revoke_system(peer_id: &str, ctx: &contract::ToolCtx) -> Res
 
 fn other_ca_holders(pki_d: &std::path::Path) -> Result<Vec<pdb::PeerRow>> {
     let own = system::host_identity::machine_id();
-    db::pool::with_pooled_or_open(|conn| {
-        Ok(pdb::list_peers(conn)?
-            .into_iter()
-            .filter(|p| p.departed_at.is_none() && p.peer_id != own)
-            .filter(|p| crate::trust_registry::is_registered_secure(conn, pki_d, &p.peer_id))
-            .collect())
-    })
+    Ok(pdb::list_peers()?
+        .into_iter()
+        .filter(|p| p.departed_at.is_none() && p.peer_id != own)
+        .filter(|p| crate::trust_registry::is_registered_secure(pki_d, &p.peer_id))
+        .collect())
 }
 
 pub(crate) async fn renew_own_leaves(pki_d: &std::path::Path) -> Result<()> {
@@ -270,9 +258,7 @@ pub(crate) fn set_max_offline(days: u16) -> Result<()> {
 
 fn set_policy(key: &str, value: &str) -> Result<()> {
     let pki_d = pki_dir();
-    db::pool::with_pooled_or_open(|conn| {
-        crate::trust_registry::set_policy(conn, &pki_d, key, value)
-    })
+    crate::trust_registry::set_policy(&pki_d, key, value)
 }
 
 async fn auto_rotate_ca(pki_d: &std::path::Path) {
@@ -576,7 +562,7 @@ async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
 
 fn refresh_candidates(host: &str, canonical_port: u16) -> Result<Vec<RotationCandidate>> {
     let mut plans: Vec<(pdb::PeerRow, Vec<String>)> = db::pool::with_pooled_or_open(|conn| {
-        let peers = pdb::list_peers(conn)?;
+        let peers = pdb::list_peers()?;
         Ok(peers
             .into_iter()
             .filter(|p| p.departed_at.is_none() && p.peer_id != host)
@@ -796,7 +782,6 @@ mod tests {
         with_home_db(dir.path(), async {
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &utils::id::new(),
                     hostname: "peer-host",
@@ -826,7 +811,6 @@ mod tests {
             let departed = utils::id::new();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &own,
                     hostname: "me",
@@ -838,7 +822,6 @@ mod tests {
             )
             .unwrap();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &departed,
                     hostname: "gone",
@@ -849,7 +832,7 @@ mod tests {
                 "",
             )
             .unwrap();
-            pdb::mark_peer_departed(&conn, &departed).unwrap();
+            pdb::mark_peer_departed(&departed).unwrap();
             drop(conn);
             let err = refresh_via_peer_mtls(test_policy()).await.unwrap_err();
             assert!(
@@ -861,10 +844,9 @@ mod tests {
     }
 
     fn seed_unreachable_peer(fp: &str) {
-        let conn = db::open_default().unwrap();
+        drop(db::open_default().unwrap());
         let peer_id = utils::id::new();
         pdb::upsert_peer(
-            &conn,
             pdb::PeerEndpoint {
                 peer_id: &peer_id,
                 hostname: "peer-host",
@@ -902,14 +884,14 @@ mod tests {
             pki::rotate_mesh_ca(&pki).unwrap();
             assert!(pki::has_mesh_ca_previous(&pki));
             let conn = db::open_default().unwrap();
-            pdb::set_ca_previous_expires_at(&conn, Some(1)).unwrap();
+            pdb::set_ca_previous_expires_at(Some(1)).unwrap();
             drop(conn);
 
             rt_now_tick().await.unwrap();
 
             assert!(!pki::has_mesh_ca_previous(&pki));
-            let conn = db::open_default().unwrap();
-            assert_eq!(pdb::get_ca_previous_expires_at(&conn).unwrap(), None);
+            drop(db::open_default().unwrap());
+            assert_eq!(pdb::get_ca_previous_expires_at().unwrap(), None);
         });
     }
 
@@ -924,17 +906,14 @@ mod tests {
             assert!(pki::has_mesh_ca_previous(&pki));
             let future = now_secs() + 86_400;
             let conn = db::open_default().unwrap();
-            pdb::set_ca_previous_expires_at(&conn, Some(future)).unwrap();
+            pdb::set_ca_previous_expires_at(Some(future)).unwrap();
             drop(conn);
 
             rt_now_tick().await.unwrap();
 
             assert!(pki::has_mesh_ca_previous(&pki));
-            let conn = db::open_default().unwrap();
-            assert_eq!(
-                pdb::get_ca_previous_expires_at(&conn).unwrap(),
-                Some(future)
-            );
+            drop(db::open_default().unwrap());
+            assert_eq!(pdb::get_ca_previous_expires_at().unwrap(), Some(future));
         });
     }
 
@@ -1156,7 +1135,6 @@ mod tests {
             let port = stall.local_addr().unwrap().port();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &utils::id::new(),
                     hostname: "stall",
@@ -1186,9 +1164,8 @@ mod tests {
 
     fn seed_secure_peer(pki: &std::path::Path) -> String {
         let peer_id = utils::id::new();
-        let conn = db::open_default().unwrap();
+        drop(db::open_default().unwrap());
         pdb::upsert_peer(
-            &conn,
             pdb::PeerEndpoint {
                 peer_id: &peer_id,
                 hostname: "holder",
@@ -1199,7 +1176,7 @@ mod tests {
             "",
         )
         .unwrap();
-        crate::trust_registry::grant(&conn, pki, &peer_id).unwrap();
+        crate::trust_registry::grant(pki, &peer_id).unwrap();
         peer_id
     }
 
@@ -1313,9 +1290,8 @@ mod tests {
             let der = pki::parse_cert_chain(&pem).unwrap()[0].as_ref().to_vec();
             let window = pki::leaf::LeafWindow::of_der(&der).unwrap();
             let conn = db::open_default().unwrap();
-            crate::trust_registry::grant(&conn, &pki, &own).unwrap();
+            crate::trust_registry::grant(&pki, &own).unwrap();
             crate::trust_registry::record_revocation(
-                &conn,
                 &pki,
                 &own,
                 &pki::revocation::Revocation::of_serial(&window),
@@ -1377,7 +1353,6 @@ mod tests {
             let conn = db::open_default().unwrap();
             for (id, name) in [(&signer, "signer"), (&own, "me")] {
                 pdb::upsert_peer(
-                    &conn,
                     pdb::PeerEndpoint {
                         peer_id: id,
                         hostname: name,
@@ -1389,7 +1364,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            crate::trust_registry::grant(&conn, &pki, &signer).unwrap();
+            crate::trust_registry::grant(&pki, &signer).unwrap();
             conn.execute(
                 "UPDATE mesh_peers SET last_seen_at = ?1 WHERE peer_id = ?2",
                 rusqlite::params![now_secs() - offline_secs, own],

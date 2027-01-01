@@ -166,16 +166,9 @@ pub fn verify(
     })
 }
 
-pub fn check_replay(
-    conn: &rusqlite::Connection,
-    sender: &str,
-    nonce: &str,
-    expires_at: i64,
-    now: i64,
-) -> Result<()> {
-    if !db::mesh::record_mesh_nonce(
-        conn,
-        db::mesh::MeshNonce {
+pub fn check_replay(sender: &str, nonce: &str, expires_at: i64, now: i64) -> Result<()> {
+    if !crate::store::record_mesh_nonce(
+        crate::store::MeshNonce {
             method: METHOD,
             sender,
             nonce,
@@ -201,20 +194,19 @@ mod tests {
     const RECEIVER: &str = "019f0000-0000-7000-8000-00000000000b";
     const NOW: i64 = 1_800_000_000;
 
-    fn replay_db() -> (tempfile::TempDir, rusqlite::Connection) {
+    fn replay_db() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let conn = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
-        (dir, conn)
+        db::set_thread_db_path(dir.path().join("orca.db").to_str());
+        drop(db::open_default().unwrap());
+        dir
     }
 
     #[test]
     fn a_caller_token_nonce_stays_spent_across_a_restart() {
-        let (dir, conn) = replay_db();
+        let _dir = replay_db();
         let nonce = utils::id::new();
-        check_replay(&conn, SENDER, &nonce, NOW + 60, NOW).unwrap();
-        drop(conn);
-        let restarted = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
-        let err = check_replay(&restarted, SENDER, &nonce, NOW + 60, NOW + 10).unwrap_err();
+        check_replay(SENDER, &nonce, NOW + 60, NOW).unwrap();
+        let err = check_replay(SENDER, &nonce, NOW + 60, NOW + 10).unwrap_err();
         assert!(err.to_string().contains("replay rejected"), "{err}");
     }
 

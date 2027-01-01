@@ -6,15 +6,13 @@ use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 use super::pki_dir;
-use db::mesh as pdb;
+use crate::store as pdb;
 use system::periodic;
 
 const TICK_INTERVAL: Duration = Duration::from_mins(1);
 
 pub fn repair_undialable_peer_ports() {
-    match db::pool::with_pooled_or_open(|conn| {
-        pdb::repair_undialable_peer_ports(conn, db::ports::mesh_port())
-    }) {
+    match pdb::repair_undialable_peer_ports(db::ports::mesh_port()) {
         Ok(0) => {}
         Ok(n) => info!("[roster-sync] repaired {n} peer row(s) holding an undialable port"),
         Err(e) => warn!("[roster-sync] peer port repair failed: {e:#}"),
@@ -42,7 +40,7 @@ pub async fn resync() -> Result<()> {
     let own_peer_id = system::host_identity::machine_id().to_owned();
 
     let plans: Vec<(pdb::PeerRow, Vec<String>)> = db::pool::with_pooled_or_open(|conn| {
-        Ok(pdb::list_peers(conn)?
+        Ok(pdb::list_peers()?
             .into_iter()
             .filter(|p| is_usable_source(p, &own_peer_id))
             .map(|p| {
@@ -241,73 +239,70 @@ fn ingest_roster(own_peer_id: &str, source_label: &str, list: Vec<MeshPeerDto>) 
     let pki_d = pki_dir();
     let ca_cert_pem = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))?;
 
-    db::pool::with_pooled_or_open(|conn| {
-        let mut added = 0;
-        for entry in list {
-            if !utils::id::is_uuidv7(&entry.peer_id) {
-                warn!(
-                    "[roster-sync] {} → dropping non-uuidv7 peer_id {:?} for {:?}: full-uuid identity required",
-                    source_label, entry.peer_id, entry.hostname
-                );
-                continue;
-            }
-            if !is_ingestable(&entry, own_peer_id) {
-                continue;
-            }
-            if pdb::is_peer_forgotten(conn, &entry.peer_id).unwrap_or(false) {
-                continue;
-            }
-            let addr = entry_primary_addr(&entry);
-            let prior_fp = pdb::peer_pubkey_fp_raw(conn, &entry.peer_id)?;
-            if prior_fp.is_some() && entry.pubkey_fp.is_none() {
-                continue;
-            }
-            pdb::upsert_peer(
-                conn,
-                pdb::PeerEndpoint {
-                    peer_id: &entry.peer_id,
-                    hostname: &entry.hostname,
-                    addr: &addr,
-                    port: pdb::dialable_port(entry.port, db::ports::mesh_port()),
-                },
-                entry.pubkey_fp.as_deref(),
-                &ca_cert_pem,
-            )?;
-            match pdb::converge_peer_identity(conn, &entry.peer_id, &addr) {
-                Ok(0) => {}
-                Ok(n) => info!(
-                    "[roster-sync] {} → converged {} duplicate row(s) for {} onto one canonical identity",
-                    source_label, n, entry.hostname
-                ),
-                Err(e) => warn!(
-                    "[roster-sync] {} → identity convergence for {} failed: {e}",
-                    source_label, entry.hostname
-                ),
-            }
-            match &prior_fp {
-                None => {
-                    added += 1;
-                    info!(
-                        "[roster-sync] {} → learned {} ({}, {}:{}, pinned={})",
-                        source_label,
-                        entry.hostname,
-                        entry.peer_id,
-                        addr,
-                        entry.port,
-                        entry.pubkey_fp.is_some()
-                    );
-                }
-                Some(None) if entry.pubkey_fp.is_some() => {
-                    info!(
-                        "[roster-sync] {} → backfilled pubkey_fp for {} ({})",
-                        source_label, entry.hostname, entry.peer_id
-                    );
-                }
-                _ => {}
-            }
+    let mut added = 0;
+    for entry in list {
+        if !utils::id::is_uuidv7(&entry.peer_id) {
+            warn!(
+                "[roster-sync] {} → dropping non-uuidv7 peer_id {:?} for {:?}: full-uuid identity required",
+                source_label, entry.peer_id, entry.hostname
+            );
+            continue;
         }
-        Ok(added)
-    })
+        if !is_ingestable(&entry, own_peer_id) {
+            continue;
+        }
+        if pdb::is_peer_forgotten(&entry.peer_id).unwrap_or(false) {
+            continue;
+        }
+        let addr = entry_primary_addr(&entry);
+        let prior_fp = pdb::peer_pubkey_fp_raw(&entry.peer_id)?;
+        if prior_fp.is_some() && entry.pubkey_fp.is_none() {
+            continue;
+        }
+        pdb::upsert_peer(
+            pdb::PeerEndpoint {
+                peer_id: &entry.peer_id,
+                hostname: &entry.hostname,
+                addr: &addr,
+                port: pdb::dialable_port(entry.port, db::ports::mesh_port()),
+            },
+            entry.pubkey_fp.as_deref(),
+            &ca_cert_pem,
+        )?;
+        match pdb::converge_peer_identity(&entry.peer_id, &addr) {
+            Ok(0) => {}
+            Ok(n) => info!(
+                "[roster-sync] {} → converged {} duplicate row(s) for {} onto one canonical identity",
+                source_label, n, entry.hostname
+            ),
+            Err(e) => warn!(
+                "[roster-sync] {} → identity convergence for {} failed: {e}",
+                source_label, entry.hostname
+            ),
+        }
+        match &prior_fp {
+            None => {
+                added += 1;
+                info!(
+                    "[roster-sync] {} → learned {} ({}, {}:{}, pinned={})",
+                    source_label,
+                    entry.hostname,
+                    entry.peer_id,
+                    addr,
+                    entry.port,
+                    entry.pubkey_fp.is_some()
+                );
+            }
+            Some(None) if entry.pubkey_fp.is_some() => {
+                info!(
+                    "[roster-sync] {} → backfilled pubkey_fp for {} ({})",
+                    source_label, entry.hostname, entry.peer_id
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(added)
 }
 
 #[cfg(test)]
@@ -520,8 +515,8 @@ mod tests {
                 let added = ingest_roster("me", "src-host", list).unwrap();
                 assert_eq!(added, 2, "both fresh peers are newly learned");
 
-                let conn = db::open_default().unwrap();
-                let peers = pdb::list_peers(&conn).unwrap();
+                drop(db::open_default().unwrap());
+                let peers = pdb::list_peers().unwrap();
                 assert!(peers.iter().any(|p| p.peer_id == UUID_A));
                 assert!(peers.iter().any(|p| p.peer_id == UUID_B));
             }));
@@ -562,8 +557,8 @@ mod tests {
                 let added = ingest_roster("me", "src", list).unwrap();
                 assert_eq!(added, 0, "no admissible peers in the batch");
 
-                let conn = db::open_default().unwrap();
-                let peers = pdb::list_peers(&conn).unwrap();
+                drop(db::open_default().unwrap());
+                let peers = pdb::list_peers().unwrap();
                 assert!(
                     !peers.iter().any(|p| p.peer_id == UUID_B),
                     "inactive entry was not persisted"
@@ -580,15 +575,15 @@ mod tests {
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
                 {
-                    let conn = db::open_default().unwrap();
-                    pdb::forget_peer(&conn, UUID_A).unwrap();
+                    drop(db::open_default().unwrap());
+                    pdb::forget_peer(UUID_A).unwrap();
                 }
                 let added = ingest_roster("me", "src", vec![uuid_entry(UUID_A, "alpha")]).unwrap();
                 assert_eq!(added, 0, "forgotten peer is not re-learned");
 
-                let conn = db::open_default().unwrap();
+                drop(db::open_default().unwrap());
                 assert!(
-                    !pdb::list_peers(&conn)
+                    !pdb::list_peers()
                         .unwrap()
                         .iter()
                         .any(|p| p.peer_id == UUID_A),
@@ -598,9 +593,8 @@ mod tests {
         });
     }
 
-    fn upsert_alpha(conn: &rusqlite::Connection, fp: Option<&str>) {
+    fn upsert_alpha(fp: Option<&str>) {
         pdb::upsert_peer(
-            conn,
             pdb::PeerEndpoint {
                 peer_id: UUID_A,
                 hostname: "alpha",
@@ -624,8 +618,8 @@ mod tests {
                 e.port = 55156;
                 ingest_roster("me", "src", vec![e]).unwrap();
 
-                let conn = db::open_default().unwrap();
-                let peer = pdb::list_peers(&conn)
+                drop(db::open_default().unwrap());
+                let peer = pdb::list_peers()
                     .unwrap()
                     .into_iter()
                     .find(|p| p.peer_id == UUID_A)
@@ -643,17 +637,17 @@ mod tests {
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
                 {
-                    let conn = db::open_default().unwrap();
-                    upsert_alpha(&conn, Some("aa:bb"));
+                    drop(db::open_default().unwrap());
+                    upsert_alpha(Some("aa:bb"));
                 }
                 let mut e = uuid_entry(UUID_A, "alpha");
                 e.pubkey_fp = None;
                 let added = ingest_roster("me", "src", vec![e]).unwrap();
                 assert_eq!(added, 0, "already-pinned peer is not re-counted");
 
-                let conn = db::open_default().unwrap();
+                drop(db::open_default().unwrap());
                 assert_eq!(
-                    pdb::peer_pubkey_fp_raw(&conn, UUID_A).unwrap(),
+                    pdb::peer_pubkey_fp_raw(UUID_A).unwrap(),
                     Some(Some("aa:bb".to_owned())),
                     "existing pin is preserved, not clobbered"
                 );
@@ -669,10 +663,10 @@ mod tests {
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
                 {
-                    let conn = db::open_default().unwrap();
-                    upsert_alpha(&conn, None);
+                    drop(db::open_default().unwrap());
+                    upsert_alpha(None);
                     assert_eq!(
-                        pdb::peer_pubkey_fp_raw(&conn, UUID_A).unwrap(),
+                        pdb::peer_pubkey_fp_raw(UUID_A).unwrap(),
                         Some(None),
                         "precondition: known peer without a fp"
                     );
@@ -682,9 +676,9 @@ mod tests {
                 let added = ingest_roster("me", "src", vec![e]).unwrap();
                 assert_eq!(added, 0, "backfill is not a new learn");
 
-                let conn = db::open_default().unwrap();
+                drop(db::open_default().unwrap());
                 assert_eq!(
-                    pdb::peer_pubkey_fp_raw(&conn, UUID_A).unwrap(),
+                    pdb::peer_pubkey_fp_raw(UUID_A).unwrap(),
                     Some(Some("cc:dd".to_owned())),
                     "pubkey_fp was backfilled onto the existing row"
                 );

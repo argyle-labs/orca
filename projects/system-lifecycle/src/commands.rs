@@ -1523,10 +1523,7 @@ pub(crate) fn fetch_capability(env: &contract::config::OrcaEnv) -> (bool, Option
     if !system::update::source_is_github() || !resolve_github_token(env).is_empty() {
         return (false, None);
     }
-    let Ok(conn) = db::open_default() else {
-        return (false, None);
-    };
-    let Ok(peers) = db::mesh::peerdb::list_peers(&conn) else {
+    let Ok(peers) = mesh::store::list_peers() else {
         return (false, None);
     };
     if peers.iter().any(|p| p.departed_at.is_none()) {
@@ -1548,8 +1545,7 @@ async fn delegate_fetch_and_apply(
         .map(normalise_version);
     let target = build_target().to_owned();
 
-    let conn = db::open_default().context("open orca.db for peer enumeration")?;
-    let candidates: Vec<db::mesh::peerdb::PeerRow> = db::mesh::peerdb::list_peers(&conn)
+    let candidates: Vec<mesh::store::PeerRow> = mesh::store::list_peers()
         .context("list paired peers")?
         .into_iter()
         .filter(|p| p.departed_at.is_none())
@@ -3250,10 +3246,9 @@ mod tests {
         let peer_id = utils::id::new();
         let err = db::with_db_path(dbp, async {
             {
-                let conn = db::open_default().expect("open scoped db");
-                db::mesh::peerdb::upsert_peer(
-                    &conn,
-                    db::mesh::peerdb::PeerEndpoint {
+                drop(db::open_default().expect("open scoped db"));
+                mesh::store::upsert_peer(
+                    mesh::store::PeerEndpoint {
                         peer_id: &peer_id,
                         hostname: "delta-host",
                         addr: "10.0.0.9",

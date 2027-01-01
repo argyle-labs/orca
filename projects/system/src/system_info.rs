@@ -398,18 +398,11 @@ fn first_address(
 }
 
 fn fill_mesh(report: &mut SystemInfoReport) {
-    if let Ok((peers, secure)) = db::pool::Db::process().read(|conn| {
-        Ok((
-            db::mesh::list_peer_summaries(conn).ok(),
-            db::mesh::get_secure(conn).ok(),
-        ))
-    }) {
-        if let Some(peers) = peers {
-            report.mesh_peer_count = u32::try_from(peers.len()).ok();
-            report.mesh_paired_count =
-                u32::try_from(peers.iter().filter(|p| p.status == "active").count()).ok();
-        }
-        report.secure = secure;
+    if let Some(Ok(roster)) = crate::mesh_status::roster() {
+        report.mesh_peer_count = u32::try_from(roster.members.len()).ok();
+        report.mesh_paired_count =
+            u32::try_from(roster.members.iter().filter(|m| m.active).count()).ok();
+        report.secure = Some(roster.secure);
     }
     report.mesh_listening = Some(crate::mesh_status::is_listening());
     report.mesh_port = Some(db::ports::mesh_port());

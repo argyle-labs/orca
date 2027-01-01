@@ -312,14 +312,14 @@ pub struct MeshSnapshotOutput {
 const DISCOVERY_TTL_SECS: i64 = 900;
 
 fn find_discovered<'a>(
-    rows: &'a [::db::mesh::DiscoveryRow],
+    rows: &'a [store::DiscoveryRow],
     id: &str,
     pinned_fp: impl Fn(&str) -> Result<Option<String>>,
-) -> Result<&'a ::db::mesh::DiscoveryRow> {
+) -> Result<&'a store::DiscoveryRow> {
     if let Some(row) = rows.iter().find(|r| r.candidate_id == id) {
         return Ok(row);
     }
-    let claimants: Vec<&::db::mesh::DiscoveryRow> = rows
+    let claimants: Vec<&store::DiscoveryRow> = rows
         .iter()
         .filter(|r| r.peer_id.as_deref().filter(|p| !p.is_empty()) == Some(id))
         .collect();
@@ -355,7 +355,7 @@ struct TargetRequest<'a> {
 
 fn resolve_target(
     request: TargetRequest<'_>,
-    rows: &[::db::mesh::DiscoveryRow],
+    rows: &[store::DiscoveryRow],
     now_secs: i64,
     pinned_fp: impl Fn(&str) -> Result<Option<String>>,
 ) -> Result<CandidateTarget> {
@@ -415,20 +415,18 @@ fn candidate_target(
             |_| Ok(None),
         );
     };
-    ::db::pool::with_read_pooled_or_open(|conn| {
-        let rows = ::db::mesh::list_discovery(conn)?;
-        resolve_target(
-            TargetRequest {
-                action,
-                addr,
-                id: Some(id.as_str()),
-                port,
-            },
-            &rows,
-            utils::time::now_secs_since_epoch(),
-            |peer_id| ::db::mesh::peerdb::pinned_pubkey_fp(conn, peer_id),
-        )
-    })
+    let rows = store::list_discovery()?;
+    resolve_target(
+        TargetRequest {
+            action,
+            addr,
+            id: Some(id.as_str()),
+            port,
+        },
+        &rows,
+        utils::time::now_secs_since_epoch(),
+        store::pinned_pubkey_fp,
+    )
 }
 
 struct SnapshotParts {
@@ -1416,8 +1414,8 @@ pub struct MeshRequireBoundOutput {
 mod dto_conversions {
     use super::{MeshPeerDto, Route, Routes, labeled};
 
-    impl From<db::mesh::PeerSummary> for MeshPeerDto {
-        fn from(p: db::mesh::PeerSummary) -> Self {
+    impl From<crate::store::PeerSummary> for MeshPeerDto {
+        fn from(p: crate::store::PeerSummary) -> Self {
             let mut routes: Routes = p.routes.into_iter().map(labeled).collect();
             if !p.addr.is_empty() && !routes.iter().any(|a| a.value == p.addr) {
                 routes.push(labeled(Route::learned(
@@ -1523,7 +1521,7 @@ impl contract::RemoteExec for MeshRemoteExec {
                 .iter()
                 .map(Route::from)
                 .collect()),
-            Some(id) => db::host_addressing::list_peer_addresses(conn, id),
+            Some(id) => store::peer_addresses(id),
         })?;
         Ok(db::host_addressing::autodetected(&routes)
             .iter()
@@ -1631,7 +1629,7 @@ type RosterSnapshot = (u64, Vec<contract::PeerRef>);
 static ROSTER: std::sync::RwLock<Option<RosterSnapshot>> = std::sync::RwLock::new(None);
 
 fn roster_snapshot() -> Option<Vec<contract::PeerRef>> {
-    let written = db::mesh::roster_generation();
+    let written = store::roster_generation();
     ROSTER
         .read_now()
         .as_ref()
@@ -1643,7 +1641,7 @@ pub(crate) fn refresh_roster() -> Result<Vec<contract::PeerRef>> {
     let local_id = system::host_identity::try_machine_id().ok_or_else(|| {
         anyhow::anyhow!("this system has no id: host identity was not initialized")
     })?;
-    let read = db::mesh::roster_generation();
+    let read = store::roster_generation();
     let roster = peer_refs(fleet_targets::fleet_targets()?, local_id);
     *ROSTER.write_now() = Some((read, roster.clone()));
     Ok(roster)
@@ -1918,11 +1916,9 @@ fn cancel_offer_target(
         })?;
         return Ok((addr, None));
     };
-    let (found, fp) = ::db::pool::with_read_pooled_or_open(|conn| {
-        let rows = ::db::mesh::list_discovery(conn)?;
-        let row = find_discovered(&rows, id.as_str(), |_| Ok(None))?;
-        Ok((row.addr.clone(), row.pubkey_fp.clone()))
-    })?;
+    let rows = store::list_discovery()?;
+    let row = find_discovered(&rows, id.as_str(), |_| Ok(None))?;
+    let (found, fp) = (row.addr.clone(), row.pubkey_fp.clone());
     if let Some(a) = addr.as_deref()
         && a != found
     {
@@ -1974,9 +1970,7 @@ pub(crate) async fn mesh_update(
             ))
         }
         MeshUpdateAction::RequireBound => {
-            ::db::pool::with_pooled_or_open(|conn| {
-                trust_registry::enable_require_bound(conn, &pki_dir())
-            })?;
+            trust_registry::enable_require_bound(&pki_dir())?;
             Ok(MeshUpdateOutput::RequireBound(MeshRequireBoundOutput {
                 require_bound: true,
             }))
@@ -2151,7 +2145,7 @@ mod tests {
 
     #[test]
     fn mesh_peer_from_db_summary_defaults_optional_fields_to_none() {
-        let row = db::mesh::PeerSummary {
+        let row = store::PeerSummary {
             peer_id: "x".into(),
             hostname: "h".into(),
             addr: "1.2.3.4".into(),
@@ -2172,16 +2166,16 @@ mod tests {
     const OLD_SHORT_CN: &str = "24647a14a251";
     const NEW_FULL_CN: &str = "24647a14a251e863cdf8dcee692f2915";
 
-    fn test_db() -> rusqlite::Connection {
+    fn test_db() {
         let dir = Box::leak(Box::new(tempfile::tempdir().unwrap()));
-        ::db::open_unencrypted(&dir.path().join("orca.db")).unwrap()
+        ::db::set_thread_db_path(dir.path().join("orca.db").to_str());
+        drop(::db::open_default().unwrap());
     }
 
-    fn seed_membership(conn: &rusqlite::Connection) {
-        db::mesh::set_secure(conn, true).unwrap();
-        db::mesh::upsert_peer(
-            conn,
-            db::mesh::PeerEndpoint {
+    fn seed_membership() {
+        store::set_secure(true).unwrap();
+        store::upsert_peer(
+            store::PeerEndpoint {
                 peer_id: "019e7105-0000-7000-8000-0000000abc01",
                 hostname: "mossa",
                 addr: "peer.local",
@@ -2205,11 +2199,11 @@ mod tests {
         pki::init_mesh_ca(pki, OLD_SHORT_CN).unwrap();
         assert_eq!(leaf_cn(pki), OLD_SHORT_CN, "fixture: leaf starts on old CN");
 
-        let conn = test_db();
-        seed_membership(&conn);
-        assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
+        test_db();
+        seed_membership();
+        assert_eq!(store::list_peers().unwrap().len(), 1);
 
-        let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN, &conn).unwrap();
+        let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN).unwrap();
 
         assert_eq!(outcome, LeafReconcileOutcome::Migrated);
         assert_eq!(
@@ -2220,7 +2214,7 @@ mod tests {
         assert!(pki::has_mesh_ca_key(pki));
         assert!(pki::mesh_server_cert_path(pki).exists());
         assert_eq!(
-            db::mesh::list_peers(&conn).unwrap().len(),
+            store::list_peers().unwrap().len(),
             1,
             "mesh membership must survive a leaf format migration"
         );
@@ -2231,20 +2225,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
         pki::init_mesh_ca(pki, NEW_FULL_CN).unwrap();
-        let conn = test_db();
-        seed_membership(&conn);
+        test_db();
+        seed_membership();
 
-        let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN, &conn).unwrap();
+        let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN).unwrap();
         assert_eq!(outcome, LeafReconcileOutcome::AlreadyCurrent);
         assert_eq!(leaf_cn(pki), NEW_FULL_CN);
-        assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
+        assert_eq!(store::list_peers().unwrap().len(), 1);
     }
 
     #[test]
     fn unenrolled_host_is_noop() {
         let dir = tempfile::tempdir().unwrap();
-        let conn = test_db();
-        let outcome = reconcile_mesh_leaf_identity(dir.path(), NEW_FULL_CN, &conn).unwrap();
+        test_db();
+        let outcome = reconcile_mesh_leaf_identity(dir.path(), NEW_FULL_CN).unwrap();
         assert_eq!(outcome, LeafReconcileOutcome::NotEnrolled);
     }
 
@@ -2255,18 +2249,18 @@ mod tests {
         assert!(!pki::mesh_client_cert_path(pki).exists());
         assert!(!pki::has_mesh_ca_key(pki));
 
-        let conn = test_db();
-        seed_membership(&conn);
-        assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
+        test_db();
+        seed_membership();
+        assert_eq!(store::list_peers().unwrap().len(), 1);
 
-        let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN, &conn).unwrap();
+        let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN).unwrap();
         assert_eq!(
             outcome,
             LeafReconcileOutcome::ResetUnpaired,
             "enrolled-but-material-lost must reset, not silently no-op"
         );
         assert_eq!(
-            db::mesh::list_peers(&conn).unwrap().len(),
+            store::list_peers().unwrap().len(),
             0,
             "stale membership is cleared so the daemon comes up ready to re-pair"
         );
@@ -2280,13 +2274,13 @@ mod tests {
         std::fs::remove_file(pki::mesh_ca_key_path(pki)).unwrap();
         assert!(!pki::has_mesh_ca_key(pki));
 
-        let conn = test_db();
-        seed_membership(&conn);
+        test_db();
+        seed_membership();
 
-        let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN, &conn).unwrap();
+        let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN).unwrap();
         assert_eq!(outcome, LeafReconcileOutcome::ResetUnpaired);
         assert_eq!(
-            db::mesh::list_peers(&conn).unwrap().len(),
+            store::list_peers().unwrap().len(),
             0,
             "last-resort reset clears membership (re-pair follows)"
         );
@@ -2301,13 +2295,13 @@ mod tests {
         assert!(!pki::mesh_client_cert_path(pki).exists());
         assert!(pki::has_mesh_ca_key(pki));
 
-        let conn = test_db();
-        seed_membership(&conn);
+        test_db();
+        seed_membership();
 
-        let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN, &conn).unwrap();
+        let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN).unwrap();
         assert_eq!(outcome, LeafReconcileOutcome::Migrated);
         assert_eq!(leaf_cn(pki), NEW_FULL_CN);
-        assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
+        assert_eq!(store::list_peers().unwrap().len(), 1);
     }
 
     #[test]
@@ -2317,17 +2311,17 @@ mod tests {
         pki::init_mesh_ca(pki, NEW_FULL_CN).unwrap();
         std::fs::write(pki::mesh_client_cert_path(pki), b"not a certificate at all").unwrap();
 
-        let conn = test_db();
-        seed_membership(&conn);
+        test_db();
+        seed_membership();
 
-        let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN, &conn).unwrap();
+        let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN).unwrap();
         assert_eq!(outcome, LeafReconcileOutcome::Migrated);
         assert_eq!(
             leaf_cn(pki),
             NEW_FULL_CN,
             "corrupt leaf must be re-issued under the expected CN"
         );
-        assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
+        assert_eq!(store::list_peers().unwrap().len(), 1);
     }
 }
 
@@ -2357,6 +2351,7 @@ pub mod roster_facts;
 pub mod roster_sync;
 pub mod route_health;
 pub mod scheduler;
+pub mod store;
 pub mod subscribe;
 pub mod subscribe_demand;
 pub mod subscribe_wire;
@@ -2518,9 +2513,9 @@ fn migrate_leaf_in_place(
     Ok(LeafReconcileOutcome::Migrated)
 }
 
-fn reset_absent_identity(conn: &rusqlite::Connection) -> Result<LeafReconcileOutcome> {
-    let was_enrolled = db::mesh::get_secure(conn).unwrap_or(false)
-        || !db::mesh::list_peer_summaries(conn)?.is_empty();
+fn reset_absent_identity() -> Result<LeafReconcileOutcome> {
+    let was_enrolled =
+        store::get_secure().unwrap_or(false) || !store::list_peer_summaries()?.is_empty();
     if !was_enrolled {
         return Ok(LeafReconcileOutcome::NotEnrolled);
     }
@@ -2533,14 +2528,11 @@ fn reset_absent_identity(conn: &rusqlite::Connection) -> Result<LeafReconcileOut
          `orca mesh join <inviter> --token <t>` or an operator offer. This should never \
          happen while pki/mesh/ is intact."
     );
-    db::mesh::wipe_mesh_membership(conn)?;
+    store::wipe_mesh_membership()?;
     Ok(LeafReconcileOutcome::ResetUnpaired)
 }
 
-fn reset_drifted_identity(
-    pki_dir: &std::path::Path,
-    conn: &rusqlite::Connection,
-) -> Result<LeafReconcileOutcome> {
+fn reset_drifted_identity(pki_dir: &std::path::Path) -> Result<LeafReconcileOutcome> {
     tracing::error!(
         "[mesh] mesh leaf drifted from expected format but the mesh CA key is \
          ABSENT on this host — cannot migrate in place. Resetting mesh cert \
@@ -2556,14 +2548,13 @@ fn reset_drifted_identity(
             drop(std::fs::remove_dir_all(&d));
         }
     }
-    db::mesh::wipe_mesh_membership(conn)?;
+    store::wipe_mesh_membership()?;
     Ok(LeafReconcileOutcome::ResetUnpaired)
 }
 
 pub fn reconcile_mesh_leaf_identity(
     pki_dir: &std::path::Path,
     expected_cn: &str,
-    conn: &rusqlite::Connection,
 ) -> Result<LeafReconcileOutcome> {
     let leaf = classify_leaf(&pki::mesh_client_cert_path(pki_dir), expected_cn);
     match leaf {
@@ -2571,34 +2562,29 @@ pub fn reconcile_mesh_leaf_identity(
         LeafState::Absent | LeafState::Drifted if pki::has_mesh_ca_key(pki_dir) => {
             migrate_leaf_in_place(pki_dir, expected_cn, &leaf)
         }
-        LeafState::Absent => reset_absent_identity(conn),
-        LeafState::Drifted => reset_drifted_identity(pki_dir, conn),
+        LeafState::Absent => reset_absent_identity(),
+        LeafState::Drifted => reset_drifted_identity(pki_dir),
     }
 }
 
 pub fn reset_if_stale_mesh_identity(pki_dir: &std::path::Path) -> Result<bool> {
     let expected = system::host_identity::machine_id().to_owned();
-    let conn = ::db::open_default()?;
-    let outcome = reconcile_mesh_leaf_identity(pki_dir, &expected, &conn)?;
+    let outcome = reconcile_mesh_leaf_identity(pki_dir, &expected)?;
     Ok(!matches!(
         outcome,
         LeafReconcileOutcome::AlreadyCurrent | LeafReconcileOutcome::NotEnrolled
     ))
 }
 
-pub(crate) fn ca_keys_need_purge(
-    pki_dir: &std::path::Path,
-    conn: &rusqlite::Connection,
-) -> Result<bool> {
-    Ok(!db::mesh::get_secure(conn)? && pki::has_mesh_ca_key(pki_dir))
+pub(crate) fn ca_keys_need_purge(pki_dir: &std::path::Path) -> Result<bool> {
+    Ok(!store::get_secure()? && pki::has_mesh_ca_key(pki_dir))
 }
 
 pub(crate) fn purge_ca_keys_if_insecure(
     pki_dir: &std::path::Path,
-    conn: &rusqlite::Connection,
     holder_proved: bool,
 ) -> Result<bool> {
-    if !ca_keys_need_purge(pki_dir, conn)? {
+    if !ca_keys_need_purge(pki_dir)? {
         return Ok(false);
     }
     if !holder_proved {
@@ -2617,9 +2603,7 @@ pub async fn ping(host: &str) -> Result<MeshPingResult> {
         call_typed(host, MESH_PING_METHOD, None::<()>, Duration::from_secs(5)).await?;
     if pong.bound_envelopes
         && let Ok(peer) = DIAL_PEER.try_with(Clone::clone)
-        && let Err(e) = ::db::pool::Db::process()
-            .write_async(move |c| ::db::mesh::mark_bound_envelopes(c, &peer))
-            .await
+        && let Err(e) = store::off_thread(move || store::mark_bound_envelopes(&peer)).await
     {
         tracing::warn!("record bound-envelope support: {e:#}");
     }
@@ -2707,7 +2691,7 @@ pub async fn exec_peer(
     args: serde_json::Value,
 ) -> Result<MeshExecResult> {
     let conn = db::open_default()?;
-    let peer = db::mesh::list_peers(&conn)?
+    let peer = store::list_peers()?
         .into_iter()
         .find(|p| p.peer_id == peer_id)
         .ok_or_else(|| anyhow::anyhow!("no such peer: {peer_id}"))?;
@@ -2951,15 +2935,10 @@ pub(crate) async fn verify_dialled_peer(
         .context("peer presented no server cert")?
         .to_vec();
     let id = expected.clone();
-    let pinned = ::db::pool::Db::process()
-        .read_async(move |c| ::db::mesh::is_peer_identity_pinned(c, &id))
-        .await?;
+    let pinned = store::off_thread(move || store::is_peer_identity_pinned(&id)).await?;
     if check_peer_identity(host, &expected, &leaf, pinned)? && !pinned {
         let id = expected.clone();
-        if let Err(e) = ::db::pool::Db::process()
-            .write_async(move |c| ::db::mesh::pin_peer_identity(c, &id))
-            .await
-        {
+        if let Err(e) = store::off_thread(move || store::pin_peer_identity(&id)).await {
             tracing::warn!(host, expected, "pin peer identity: {e:#}");
         }
     }
@@ -3598,8 +3577,8 @@ mod mesh_snapshot_tests {
         assert!(stale.is_empty());
     }
 
-    fn disc_row(fp: &str, peer_id: Option<&str>, addr: &str) -> ::db::mesh::DiscoveryRow {
-        ::db::mesh::DiscoveryRow {
+    fn disc_row(fp: &str, peer_id: Option<&str>, addr: &str) -> store::DiscoveryRow {
+        store::DiscoveryRow {
             pubkey_fp: fp.into(),
             candidate_id: candidate_id(fp),
             peer_id: peer_id.map(Into::into),
@@ -3617,7 +3596,7 @@ mod mesh_snapshot_tests {
         addr: Option<&str>,
         id: &str,
         port: Option<u16>,
-        rows: &[::db::mesh::DiscoveryRow],
+        rows: &[store::DiscoveryRow],
     ) -> Result<CandidateTarget> {
         resolve_target(
             TargetRequest {
@@ -3635,20 +3614,17 @@ mod mesh_snapshot_tests {
     #[test]
     fn an_ingested_candidate_id_is_a_system_id_that_resolves_read_only() {
         let conn = ::db::testing::test_conn().unwrap();
-        ::db::mesh::upsert_discovery(
-            &conn,
-            ::db::mesh::DiscoveredPeer {
-                pubkey_fp: "fp-ingest",
-                peer_id: None,
-                hostname: "h-ingest",
-                addr: "10.0.0.7",
-                port: 7777,
-                state: "unclaimed",
-                can_invite: false,
-            },
-        )
+        store::upsert_discovery(store::DiscoveredPeer {
+            pubkey_fp: "fp-ingest",
+            peer_id: None,
+            hostname: "h-ingest",
+            addr: "10.0.0.7",
+            port: 7777,
+            state: "unclaimed",
+            can_invite: false,
+        })
         .unwrap();
-        let rows = ::db::mesh::list_discovery(&conn).unwrap();
+        let rows = store::list_discovery().unwrap();
         let id = rows[0].candidate_id.clone();
         assert!(id.parse::<system::system_id::SystemId>().is_ok());
         assert_eq!(
@@ -3662,10 +3638,7 @@ mod mesh_snapshot_tests {
                 .to_string(),
             format!("no discovered candidate with id {unknown}")
         );
-        assert_eq!(
-            ::db::mesh::list_discovery(&conn).unwrap()[0].candidate_id,
-            id
-        );
+        assert_eq!(store::list_discovery().unwrap()[0].candidate_id, id);
         let claims: i64 = conn
             .query_row("SELECT COUNT(*) FROM claim_identity", [], |r| r.get(0))
             .unwrap();
@@ -4288,8 +4261,8 @@ mod added_coverage {
         assert_eq!(wg.kind_label.as_deref(), Some("wireguard_v4"));
     }
 
-    fn summary(addr: &str, routes: Routes) -> db::mesh::PeerSummary {
-        db::mesh::PeerSummary {
+    fn summary(addr: &str, routes: Routes) -> store::PeerSummary {
+        store::PeerSummary {
             peer_id: "p".into(),
             hostname: "h".into(),
             addr: addr.into(),
@@ -5310,12 +5283,12 @@ mod handler_dispatch_tests {
     #[test]
     fn two_tier_promotion_grants_are_single_use_and_die_on_demotion() {
         let dir = tempfile::tempdir().unwrap();
-        let conn = ::db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
+        db::set_thread_db_path(dir.path().join("orca.db").to_str());
+        let conn = ::db::open_default().unwrap();
         let (n1, n2) = (utils::id::new(), utils::id::new());
         let consume = |nonce: &str, issued: i64, now: i64| {
-            db::mesh::consume_promotion_grant(
-                &conn,
-                db::mesh::NewPromotionGrant {
+            store::consume_promotion_grant(
+                store::NewPromotionGrant {
                     issuer: "relay",
                     nonce,
                     issued_at: issued,
@@ -5325,12 +5298,12 @@ mod handler_dispatch_tests {
             )
         };
         consume(&n1, 100, 200).unwrap();
-        assert!(db::mesh::get_secure(&conn).unwrap());
+        assert!(store::get_secure().unwrap());
         assert!(
             consume(&n1, 100, 300).is_err(),
             "a replayed grant is refused"
         );
-        db::mesh::set_secure(&conn, false).unwrap();
+        store::set_secure(false).unwrap();
         let demoted_at: i64 = conn
             .query_row(
                 "SELECT demoted_at FROM mesh_demotion WHERE id = 1",
@@ -5346,9 +5319,9 @@ mod handler_dispatch_tests {
             consume(&utils::id::new(), demoted_at + 1, demoted_at + 599).is_err(),
             "a grant consumed within one grant lifetime of the demotion is refused"
         );
-        assert!(!db::mesh::get_secure(&conn).unwrap());
+        assert!(!store::get_secure().unwrap());
         consume(&utils::id::new(), demoted_at + 600, demoted_at + 600).unwrap();
-        assert!(db::mesh::get_secure(&conn).unwrap());
+        assert!(store::get_secure().unwrap());
     }
 
     #[tokio::test]
@@ -5358,7 +5331,7 @@ mod handler_dispatch_tests {
             let pki = tempfile::tempdir().unwrap();
             pki::init_mesh_ca(pki.path(), "founder").unwrap();
             assert!(pki::has_mesh_ca_key(pki.path()));
-            db::pool::with_pooled_or_open(|c| db::mesh::set_secure(c, true)).unwrap();
+            store::set_secure(true).unwrap();
             assert!(
                 exec::set_secure_at(pki.path(), false, || async { false })
                     .await
@@ -5393,18 +5366,19 @@ mod handler_dispatch_tests {
     #[test]
     fn two_tier_startup_purges_an_insecure_members_ca_key() {
         let dir = tempfile::tempdir().unwrap();
-        let conn = ::db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
+        db::set_thread_db_path(dir.path().join("orca.db").to_str());
+        drop(::db::open_default().unwrap());
         let pki = tempfile::tempdir().unwrap();
         pki::init_mesh_ca(pki.path(), "founder").unwrap();
-        db::mesh::set_secure(&conn, true).unwrap();
-        assert!(!purge_ca_keys_if_insecure(pki.path(), &conn, true).unwrap());
-        db::mesh::set_secure(&conn, false).unwrap();
-        assert!(!purge_ca_keys_if_insecure(pki.path(), &conn, false).unwrap());
+        store::set_secure(true).unwrap();
+        assert!(!purge_ca_keys_if_insecure(pki.path(), true).unwrap());
+        store::set_secure(false).unwrap();
+        assert!(!purge_ca_keys_if_insecure(pki.path(), false).unwrap());
         assert!(
             pki::has_mesh_ca_key(pki.path()),
             "kept until a peer proves it holds the CA"
         );
-        assert!(purge_ca_keys_if_insecure(pki.path(), &conn, true).unwrap());
+        assert!(purge_ca_keys_if_insecure(pki.path(), true).unwrap());
         assert!(!pki::has_mesh_ca_key(pki.path()));
     }
 
@@ -5454,7 +5428,7 @@ mod handler_dispatch_tests {
                 panic!("expected Settings variant");
             };
             assert!(!s.secure);
-            db::mesh::set_secure(&db::open_default().unwrap(), true).unwrap();
+            store::set_secure(true).unwrap();
             let Err(err) = mesh_update(
                 MeshUpdateArgs {
                     action: MeshUpdateAction::Settings,
@@ -5471,7 +5445,7 @@ mod handler_dispatch_tests {
                 err.to_string().contains("tier update --action demote"),
                 "{err}"
             );
-            assert!(db::mesh::get_secure(&db::open_default().unwrap()).unwrap());
+            assert!(store::get_secure().unwrap());
             let out = mesh_tier_update(
                 MeshTierArgs {
                     action: MeshTierAction::Demote,
@@ -5483,7 +5457,7 @@ mod handler_dispatch_tests {
             .unwrap();
             let MeshTierOutput::Settings(s) = out;
             assert!(!s.secure);
-            assert!(!db::mesh::get_secure(&db::open_default().unwrap()).unwrap());
+            assert!(!store::get_secure().unwrap());
         })
         .await;
     }
@@ -5495,9 +5469,8 @@ mod handler_dispatch_tests {
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let pid = utils::id::new();
             let conn = db::open_default().unwrap();
-            db::mesh::upsert_peer(
-                &conn,
-                db::mesh::PeerEndpoint {
+            store::upsert_peer(
+                store::PeerEndpoint {
                     peer_id: &pid,
                     hostname: "host-r",
                     addr: "10.0.0.1",
@@ -5507,7 +5480,7 @@ mod handler_dispatch_tests {
                 "ca",
             )
             .unwrap();
-            db::mesh::mark_peer_departed(&conn, &pid).unwrap();
+            store::mark_peer_departed(&pid).unwrap();
             drop(conn);
             let out = mesh_update(
                 MeshUpdateArgs {
@@ -5535,9 +5508,8 @@ mod handler_dispatch_tests {
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let pid = utils::id::new();
             let conn = db::open_default().unwrap();
-            db::mesh::upsert_peer(
-                &conn,
-                db::mesh::PeerEndpoint {
+            store::upsert_peer(
+                store::PeerEndpoint {
                     peer_id: &pid,
                     hostname: "host-u",
                     addr: "10.0.0.1",
@@ -5547,7 +5519,7 @@ mod handler_dispatch_tests {
                 "ca",
             )
             .unwrap();
-            db::mesh::pin_peer_identity(&conn, &pid).unwrap();
+            store::pin_peer_identity(&pid).unwrap();
             drop(conn);
             let out = mesh_update(
                 MeshUpdateArgs {
@@ -5563,8 +5535,8 @@ mod handler_dispatch_tests {
                 panic!("expected Unpin variant");
             };
             assert!(u.cleared);
-            let conn = db::open_default().unwrap();
-            assert!(!db::mesh::is_peer_identity_pinned(&conn, &pid).unwrap());
+            drop(db::open_default().unwrap());
+            assert!(!store::is_peer_identity_pinned(&pid).unwrap());
         })
         .await;
     }
@@ -5575,24 +5547,21 @@ mod handler_dispatch_tests {
         let ctx = empty_ctx();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let conn = db::open_default().unwrap();
-            db::mesh::insert_pending_offer(
-                &conn,
-                db::mesh::NewPendingOffer {
-                    offer_id: "off-1",
-                    direction: "out",
-                    peer_pubkey_fp: "fp",
-                    peer_hostname: "host",
-                    peer_addr: "10.0.9.9",
-                    peer_port: 12002,
-                    code_hash: "h",
-                    mesh_ca_cert_pem: None,
-                    inviter_peer_id: None,
-                    mesh_id: None,
-                    ttl_secs: 3600,
-                    code_plain: None,
-                    candidate_addrs: &[],
-                },
-            )
+            store::insert_pending_offer(store::NewPendingOffer {
+                offer_id: "off-1",
+                direction: "out",
+                peer_pubkey_fp: "fp",
+                peer_hostname: "host",
+                peer_addr: "10.0.9.9",
+                peer_port: 12002,
+                code_hash: "h",
+                mesh_ca_cert_pem: None,
+                inviter_peer_id: None,
+                mesh_id: None,
+                ttl_secs: 3600,
+                code_plain: None,
+                candidate_addrs: &[],
+            })
             .unwrap();
             drop(conn);
             let out = mesh_update(

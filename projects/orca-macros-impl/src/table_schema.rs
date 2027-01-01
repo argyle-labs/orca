@@ -31,14 +31,16 @@ struct ColumnKeys {
     cascade: bool,
     default: Option<ColumnDefault>,
     was: Option<LitStr>,
+    assigned: bool,
 }
 
 enum ColumnDefault {
     Now,
     Sql(String),
+    Expression(String),
 }
 
-const KEYS: &str = "one of key, auto (a key the store assigns), unique or index, optional, clear, drop, references = Type, cascade, default = <literal or now>, was = \"old\"";
+const KEYS: &str = "one of key, unique or index, auto (the store assigns it; with key, an autoincrement key), optional, clear, drop, references = Type, cascade, default = <literal, now or sql(\"(...)\")>, was = \"old\"";
 
 impl ColumnKeys {
     fn constrain(&mut self, meta: &Meta, constraint: ColumnRole) -> syn::Result<()> {
@@ -54,7 +56,6 @@ impl ColumnKeys {
     fn claim(&mut self, meta: &Meta) -> syn::Result<Option<Meta>> {
         match meta {
             Meta::Path(p) if p.is_ident("key") => self.constrain(meta, ColumnRole::Key)?,
-            Meta::Path(p) if p.is_ident("auto") => self.constrain(meta, ColumnRole::Auto)?,
             Meta::Path(p) if p.is_ident("unique") => self.constrain(meta, ColumnRole::Unique)?,
             Meta::Path(p) if p.is_ident("index") => self.constrain(meta, ColumnRole::Index)?,
             Meta::Path(p) if p.is_ident("optional") => {
@@ -65,6 +66,7 @@ impl ColumnKeys {
             Meta::Path(p) if p.is_ident("clear") => self.nulls = Nulls::Clear,
             Meta::Path(p) if p.is_ident("drop") => self.drop = true,
             Meta::Path(p) if p.is_ident("cascade") => self.cascade = true,
+            Meta::Path(p) if p.is_ident("auto") => self.assigned = true,
             Meta::NameValue(nv) if nv.path.is_ident("references") => {
                 self.references = Some(crate::parse_path(&nv.value)?);
             }
@@ -90,6 +92,20 @@ fn column_default(value: &Expr) -> syn::Result<ColumnDefault> {
         && p.path.is_ident("now")
     {
         return Ok(ColumnDefault::Now);
+    }
+    if let Expr::Call(call) = value
+        && let Expr::Path(f) = &*call.func
+        && f.path.is_ident("sql")
+        && let [expression] = call.args.iter().collect::<Vec<_>>()[..]
+    {
+        let sql = crate::lit_str(expression)?.value();
+        if !(sql.starts_with('(') && sql.ends_with(')')) {
+            return Err(syn::Error::new_spanned(
+                expression,
+                "a `sql(...)` default is a parenthesised SQL expression",
+            ));
+        }
+        return Ok(ColumnDefault::Expression(sql));
     }
     let Expr::Lit(ExprLit { lit, .. }) = value else {
         return Err(syn::Error::new_spanned(
@@ -244,7 +260,7 @@ impl TableParts {
             }
             keys.constraint = Some(ColumnRole::Key);
         }
-        let key = matches!(keys.constraint, Some(ColumnRole::Key | ColumnRole::Auto));
+        let key = keys.constraint == Some(ColumnRole::Key);
         if key {
             if !self.table_key.is_empty() && !self.table_key.iter().any(|k| k == name) {
                 return Err(syn::Error::new_spanned(
@@ -272,7 +288,9 @@ impl TableParts {
             return Ok(());
         }
         let key = self.claim_key(&ident, &name, &mut keys)?;
-        let auto = keys.constraint == Some(ColumnRole::Auto);
+        if key && keys.assigned {
+            keys.constraint = Some(ColumnRole::Auto);
+        }
         let ty = &field.ty;
         let constraint = optional_tokens(keys.constraint.map(|constraint| {
             let variant = match constraint {
@@ -285,10 +303,14 @@ impl TableParts {
         }));
         let optional = keys.nulls == Nulls::Optional;
         let (references, cascade) = references(db, &ident, &keys)?;
-        let now = matches!(keys.default, Some(ColumnDefault::Now));
+        let assigned = keys.assigned
+            || matches!(
+                keys.default,
+                Some(ColumnDefault::Now | ColumnDefault::Expression(_))
+            );
         let default = optional_tokens(keys.default.map(|default| match default {
             ColumnDefault::Now => quote!(#db::schema::NOW),
-            ColumnDefault::Sql(sql) => quote!(#sql),
+            ColumnDefault::Sql(sql) | ColumnDefault::Expression(sql) => quote!(#sql),
         }));
         if let Some(was) = &keys.was {
             self.renamed_from.push(was.value());
@@ -320,7 +342,7 @@ impl TableParts {
             self.changes.push((ident.clone(), changed, name.clone()));
         }
         self.reads.push(quote!(#ident: row.get(#name)?));
-        if !now && !auto {
+        if !assigned {
             self.written.push(ident);
         }
         self.columns.push(name);
@@ -488,18 +510,11 @@ fn keys_declared(
     Ok(())
 }
 
-pub(crate) fn expand(
-    table: &LitStr,
-    extras: &[MetaList],
+fn columns_of(
+    db: &TokenStream2,
     table_key: Option<&Expr>,
-    mut input: DeriveInput,
-) -> syn::Result<TokenStream2> {
-    let db = crate::table_db_path();
-    let Extras {
-        indexes,
-        triggers,
-        conflict,
-    } = extras_schema(&db, extras)?;
+    input: &mut DeriveInput,
+) -> syn::Result<TableParts> {
     let mut parts = TableParts {
         table_key: table_key
             .map(string_list)
@@ -511,9 +526,9 @@ pub(crate) fn expand(
         ..TableParts::default()
     };
     let mut fields = 0;
-    for field in named_fields_mut(&mut input) {
+    for field in named_fields_mut(input) {
         fields += 1;
-        parts.add(&db, field)?;
+        parts.add(db, field)?;
     }
     if fields == 0 {
         return Err(syn::Error::new_spanned(
@@ -521,6 +536,23 @@ pub(crate) fn expand(
             "a table needs a struct with named fields",
         ));
     }
+    Ok(parts)
+}
+
+pub(crate) fn expand(
+    table: &LitStr,
+    extras: &[MetaList],
+    table_key: Option<&Expr>,
+    shape: Option<&crate::plugin_struct::PluginStructAttr>,
+    mut input: DeriveInput,
+) -> syn::Result<TokenStream2> {
+    let db = crate::table_db_path();
+    let Extras {
+        indexes,
+        triggers,
+        conflict,
+    } = extras_schema(&db, extras)?;
+    let parts = columns_of(&db, table_key, &mut input)?;
     kept_by_the_lock(table, &parts)?;
     if let Some(unknown) = conflict.iter().find(|c| !parts.columns.contains(c)) {
         return Err(syn::Error::new_spanned(
@@ -555,7 +587,10 @@ pub(crate) fn expand(
             written,
         },
     );
-    let input = input.to_token_stream();
+    let input = shape.map_or_else(
+        || input.to_token_stream(),
+        |shape| crate::plugin_struct::expand(shape, input.clone()),
+    );
     Ok(quote! {
         #input
 

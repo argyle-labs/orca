@@ -250,7 +250,11 @@ pub fn insert_in(tx: Tx<'_>, user: &NewUser<'_>) -> Result<User> {
         user_handle: None,
     };
     tx.insert(&row)?;
-    tx.note_write("users", "username_lower", &row.username_lower)?;
+    tx.untombstone::<UserRow>(
+        "username_lower",
+        &row.username_lower,
+        utils::time::now_millis_since_epoch(),
+    )?;
     db::replicate::notify_write("users");
     Ok(row.into())
 }
@@ -440,7 +444,11 @@ pub fn delete_by_id_in(tx: Tx<'_>, id: &str) -> Result<bool> {
     if !tx.delete::<UserRow, _>(&id)? {
         return Ok(false);
     }
-    tx.note_delete("users", "username_lower", &target.username_lower)?;
+    tx.tombstone::<UserRow>(
+        "username_lower",
+        &target.username_lower,
+        utils::time::now_millis_since_epoch(),
+    )?;
     db::replicate::notify_write("users");
     Ok(true)
 }

@@ -81,8 +81,8 @@ fn require_known_system(id: Option<&SystemId>) -> Result<()> {
         return Ok(());
     };
     let wanted = id.to_string();
+    let peers = mesh::store::list_peers()?;
     let known = db::pool::Db::process().read(|c| {
-        let peers = db::mesh::list_peers(c)?;
         Ok(db::local_system_id(c).eq_ignore_ascii_case(&wanted)
             || peers
                 .iter()

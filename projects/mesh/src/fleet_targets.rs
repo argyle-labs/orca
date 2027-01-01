@@ -14,7 +14,7 @@ pub fn fleet_targets() -> Result<Vec<Target>> {
     let local_id = system::host_identity::try_machine_id().ok_or_else(|| {
         anyhow::anyhow!("this system has no id: host identity was not initialized")
     })?;
-    let peers = db::pool::with_pooled_or_open(db::mesh::list_peers)?;
+    let peers = crate::store::list_peers()?;
     let remote: Vec<(String, String)> = peers
         .into_iter()
         .filter(|p| p.departed_at.is_none())

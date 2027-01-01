@@ -1194,15 +1194,7 @@ mod tests {
     }
 
     async fn secure_mode_blocks_writes(writable: &WriteBackend) {
-        db::pool::Db::process()
-            .write(|c| {
-                c.execute(
-                    "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, 0, 0)",
-                    [],
-                )?;
-                Ok(())
-            })
-            .unwrap();
+        secrets::pin_member_tier(Some(secrets::MemberTier::Insecure));
         assert!(put_secret("w", "blocked").await.is_err());
         assert!(restore_secret("w").await.is_err());
         assert!(put_secret("s", "blocked").await.is_err());

@@ -19,7 +19,7 @@ pub const RETAIN_SETTING: &str = "retention.scheduler_runs_per_job";
 )]
 #[derive(Debug, Clone)]
 pub struct SchedulerRunRow {
-    #[orca(auto)]
+    #[orca(key, auto)]
     pub id: i64,
     pub job_name: String,
     pub started_at: String,

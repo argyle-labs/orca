@@ -2049,7 +2049,10 @@ mod registry_tests {
             older_shape.is_err(),
             "a row without a candidate id is refused"
         );
-        assert_eq!(mesh::list_discovery(&conn).unwrap().len(), 3);
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM mesh_discovery", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 3);
     }
 
     #[test]
@@ -2521,7 +2524,11 @@ mod registry_tests {
         register_sql_functions(&conn).expect("fns");
         apply_schema(&conn).expect("apply_schema");
         run_pending_migrations(&conn).expect("migrate");
-        mesh::set_secure(&conn, true).unwrap();
+        conn.execute(
+            "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, 1, 0)",
+            [],
+        )
+        .unwrap();
         run_pending_migrations(&conn).expect("re-run");
         assert_eq!(tier(&conn), 1);
     }

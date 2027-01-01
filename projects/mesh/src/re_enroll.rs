@@ -1,12 +1,11 @@
 use anyhow::Result;
 use notifications::dismissable::{RaiseInput, Severity};
 use pki::{PeerRole, SignedEnvelope};
-use rusqlite::Connection;
 use tracing::{info, warn};
 
 use super::pki_dir;
 use super::refusal::{PeerRefusal, refuse, refuse_unless};
-use db::mesh as pdb;
+use crate::store as pdb;
 use utils::time::now_secs_since_epoch as now_secs;
 
 pub(crate) const METHOD: &str = "mesh/re-enroll";
@@ -57,8 +56,7 @@ pub(crate) fn handle(env: &SignedEnvelope, own_id: &str) -> Result<ReEnrollReply
     let (body, signer) = pki::verify_envelope::<ReEnrollBody>(env)?;
     let key_fp = pki::bootstrap_pubkey_fingerprint(&signer);
     let now = now_secs();
-    let conn = db::open_default()?;
-    admit(&conn, &pki_d, &body.system_id, &key_fp, now)?;
+    admit(&pki_d, &body.system_id, &key_fp, now)?;
     pki::leaf::ensure_not_self_renewal(own_id, &body.system_id)?;
     let Some(binding) = env.binding.as_ref() else {
         let challenge = ReEnrollChallenge {
@@ -66,7 +64,6 @@ pub(crate) fn handle(env: &SignedEnvelope, own_id: &str) -> Result<ReEnrollReply
             expires_at: now + CHALLENGE_TTL_SECS,
         };
         pdb::issue_reenroll_challenge(
-            &conn,
             &body.system_id,
             &challenge.nonce,
             challenge.expires_at,
@@ -87,7 +84,7 @@ pub(crate) fn handle(env: &SignedEnvelope, own_id: &str) -> Result<ReEnrollReply
         )
         .map_err(|e| PeerRefusal::from(format!("re-enrol refused: bad challenge answer: {e:#}")))?;
     refuse_unless!(
-        pdb::consume_reenroll_challenge(&conn, &binding.nonce, &body.system_id, now)?,
+        pdb::consume_reenroll_challenge(&binding.nonce, &body.system_id, now)?,
         "re-enrol refused: the challenge is unknown, expired or already used"
     );
     let (Some(client_csr), Some(server_csr)) = (&body.csr_client_pem, &body.csr_server_pem) else {
@@ -97,7 +94,7 @@ pub(crate) fn handle(env: &SignedEnvelope, own_id: &str) -> Result<ReEnrollReply
         pki::sign_peer_csr(&pki_d, client_csr, &body.system_id, PeerRole::Client)?;
     let (server_cert_pem, _) =
         pki::sign_peer_csr(&pki_d, server_csr, &body.system_id, PeerRole::Server)?;
-    audit(&conn, &body.system_id, &key_fp, now)?;
+    audit(&body.system_id, &key_fp, now)?;
     Ok(ReEnrollReply::Enrolled(ReEnrolled {
         client: client_cert_pem,
         server: server_cert_pem,
@@ -105,18 +102,12 @@ pub(crate) fn handle(env: &SignedEnvelope, own_id: &str) -> Result<ReEnrollReply
     }))
 }
 
-fn admit(
-    conn: &Connection,
-    pki_d: &std::path::Path,
-    system_id: &str,
-    key_fp: &str,
-    now: i64,
-) -> Result<()> {
+fn admit(pki_d: &std::path::Path, system_id: &str, key_fp: &str, now: i64) -> Result<()> {
     refuse_unless!(
-        !pdb::is_peer_forgotten(conn, system_id)?,
+        !pdb::is_peer_forgotten(system_id)?,
         "re-enrol refused: {system_id} was forgotten; rejoin with a join token"
     );
-    let Some(peer) = pdb::list_peers(conn)?
+    let Some(peer) = pdb::list_peers()?
         .into_iter()
         .find(|p| p.peer_id == system_id && p.departed_at.is_none())
     else {
@@ -128,14 +119,14 @@ fn admit(
     );
     refuse_unless!(
         !pki::revocation::bars_identity(
-            &pdb::verified_revocations(conn, pki_d)?,
+            &pdb::verified_revocations(pki_d)?,
             system_id,
             peer.first_seen_at,
             key_fp
         ),
         "re-enrol refused: {system_id} or its identity key is revoked; rejoin with a join token"
     );
-    let window = crate::trust_registry::max_offline(conn, pki_d);
+    let window = crate::trust_registry::max_offline(pki_d);
     refuse_unless!(
         now - peer.last_seen_at <= window.secs(),
         "re-enrol refused: {system_id} was offline longer than the {}-day window; rejoin with a join token",
@@ -144,9 +135,9 @@ fn admit(
     Ok(())
 }
 
-fn audit(conn: &Connection, system_id: &str, key_fp: &str, now: i64) -> Result<()> {
+fn audit(system_id: &str, key_fp: &str, now: i64) -> Result<()> {
     info!(target: "audit", system = %system_id, key_fp = %key_fp, "mesh re-enrolment");
-    let recent = pdb::record_reenrollment(conn, system_id, key_fp, now, now - SPIKE_WINDOW_SECS)?;
+    let recent = pdb::record_reenrollment(system_id, key_fp, now, now - SPIKE_WINDOW_SECS)?;
     if recent < SPIKE_THRESHOLD {
         return Ok(());
     }
@@ -179,16 +170,14 @@ pub(crate) async fn rotate_identity(ctx: &contract::ToolCtx) -> Result<u32> {
     let own = system::host_identity::machine_id().to_owned();
     let new_key = pki::new_bootstrap_key();
     let key_fp = pki::bootstrap_pubkey_fingerprint(&new_key.verifying_key());
-    let peers = db::pool::with_pooled_or_open(|conn| {
-        Ok(pdb::list_peers(conn)?
-            .into_iter()
-            .filter(|p| p.departed_at.is_none() && p.peer_id != own)
-            .map(|p| {
-                let holder = crate::trust_registry::is_registered_secure(conn, &pki_d, &p.peer_id);
-                (p.peer_id, holder)
-            })
-            .collect::<Vec<_>>())
-    })?;
+    let peers = pdb::list_peers()?
+        .into_iter()
+        .filter(|p| p.departed_at.is_none() && p.peer_id != own)
+        .map(|p| {
+            let holder = crate::trust_registry::is_registered_secure(&pki_d, &p.peer_id);
+            (p.peer_id, holder)
+        })
+        .collect::<Vec<_>>();
     let mut repinned = 0_u32;
     let mut holder_repinned = pki::has_mesh_ca_key(&pki_d);
     for (peer_id, holder) in peers {
@@ -219,7 +208,7 @@ pub(crate) async fn rotate_identity(ctx: &contract::ToolCtx) -> Result<u32> {
         holder_repinned,
         "identity rotation refused: no CA holder accepted the new identity; the old key stays"
     );
-    db::pool::with_pooled_or_open(|conn| pdb::repin_peer_identity(conn, &own, &key_fp))?;
+    pdb::repin_peer_identity(&own, &key_fp)?;
     pki::install_bootstrap_key(&pki_d, &new_key)?;
     info!(target: "audit", system = %own, key_fp = %key_fp, "mesh identity key rotated");
     Ok(repinned)
@@ -231,8 +220,7 @@ pub(crate) fn repin(ctx: &contract::ToolCtx, subject: &str, key_fp: &str) -> Res
         relaying.as_deref() == Some(subject),
         "repin refused: only {subject} itself may move its identity pin"
     );
-    let moved =
-        db::pool::with_pooled_or_open(|conn| pdb::repin_peer_identity(conn, subject, key_fp))?;
+    let moved = pdb::repin_peer_identity(subject, key_fp)?;
     refuse_unless!(moved, "repin refused: {subject} is not an active member");
     info!(target: "audit", system = %subject, key_fp = %key_fp, "mesh identity pin moved");
     Ok(())
@@ -261,7 +249,6 @@ mod tests {
         };
         let fp = pki::bootstrap_pubkey_fingerprint(&member.key.verifying_key());
         pdb::upsert_peer(
-            &conn,
             pdb::PeerEndpoint {
                 peer_id: &member.id,
                 hostname: "member",
@@ -358,7 +345,7 @@ mod tests {
             let member = holder_with_member(dir.path());
             let conn = db::open_default().unwrap();
             let own = system::host_identity::machine_id().to_owned();
-            crate::trust_registry::grant(&conn, &pki_dir(), &own).unwrap();
+            crate::trust_registry::grant(&pki_dir(), &own).unwrap();
             drop(conn);
             crate::cert_rotation::revoke_here(&member.id).unwrap();
             let err = refusal(&ask(&member.key, &member.id));
@@ -374,7 +361,7 @@ mod tests {
             let old = holder_with_member(dir.path());
             let conn = db::open_default().unwrap();
             let own = system::host_identity::machine_id().to_owned();
-            crate::trust_registry::grant(&conn, &pki_dir(), &own).unwrap();
+            crate::trust_registry::grant(&pki_dir(), &own).unwrap();
             drop(conn);
             crate::cert_rotation::revoke_here(&old.id).unwrap();
             let rejoined = Member {
@@ -386,7 +373,6 @@ mod tests {
             conn.execute("DELETE FROM mesh_peers WHERE peer_id = ?1", [&old.id])
                 .unwrap();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &rejoined.id,
                     hostname: "member",
@@ -424,7 +410,7 @@ mod tests {
         with_home_db(dir.path(), async {
             let member = holder_with_member(dir.path());
             let conn = db::open_default().unwrap();
-            pdb::write_forget_tombstone(&conn, &member.id).unwrap();
+            pdb::write_forget_tombstone(&member.id).unwrap();
             drop(conn);
             let err = refusal(&ask(&member.key, &member.id));
             assert!(err.contains("was forgotten"), "got: {err}");

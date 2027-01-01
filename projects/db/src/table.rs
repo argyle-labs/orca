@@ -364,6 +364,17 @@ pub fn in_transaction<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().tx(|tx| f(Tx(tx)))
 }
 
+pub fn writing_tables<T>(
+    tables: &[&'static str],
+    f: impl FnOnce(Tx<'_>) -> Result<T>,
+) -> Result<T> {
+    let written = in_transaction(f)?;
+    for table in tables {
+        crate::replicate::announce(table);
+    }
+    Ok(written)
+}
+
 pub fn reading<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().read(|conn| f(Tx(conn)))
 }
@@ -620,23 +631,32 @@ impl Tx<'_> {
             > 0)
     }
 
-    pub fn note_write(&self, entity: &str, key_col: &str, key_val: &str) -> Result<()> {
-        crate::replication_ops::note_write(
-            self.0,
-            entity,
-            key_col,
-            key_val,
-            utils::time::now_millis_since_epoch(),
-        )
+    pub fn below<R: TableRow>(&self, column: &str, bound: Value) -> Result<Vec<R>> {
+        let sql = format!("{} WHERE {} <= ?1", select::<R>(), checked::<R>(column)?);
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map([bound], |r| R::read(r))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub fn note_delete(&self, entity: &str, key_col: &str, key_val: &str) -> Result<()> {
-        crate::replication_ops::note_delete(
+    pub fn delete_below<R: TableRow>(&self, column: &str, bound: Value) -> Result<usize> {
+        self.delete_below_matching::<R>(&[], column, bound)
+    }
+
+    pub fn tombstone<R: TableRow>(&self, column: &str, key: &str, stamp_ms: i64) -> Result<()> {
+        crate::replication_ops::note_delete(self.0, R::TABLE, checked::<R>(column)?, key, stamp_ms)
+    }
+
+    pub fn untombstone<R: TableRow>(&self, column: &str, key: &str, stamp_ms: i64) -> Result<()> {
+        crate::replication_ops::note_write(self.0, R::TABLE, checked::<R>(column)?, key, stamp_ms)
+    }
+
+    pub fn is_tombstoned<R: TableRow>(&self, key: &str, now_ms: i64) -> Result<bool> {
+        crate::replication_ops::is_deleted(
             self.0,
-            entity,
-            key_col,
-            key_val,
-            utils::time::now_millis_since_epoch(),
+            R::TABLE,
+            key,
+            now_ms,
+            crate::replication_ops::DEFAULT_TTL_MS,
         )
     }
 
@@ -897,12 +917,8 @@ fn where_clause<R: TableRow>(columns: &[(&str, Value)], bound: &mut Vec<Value>) 
     let mut clause = Vec::with_capacity(columns.len());
     for (col, wanted) in columns {
         let col = checked::<R>(col)?;
-        if *wanted == Value::Null {
-            clause.push(format!("{col} IS NULL"));
-        } else {
-            bound.push(wanted.clone());
-            clause.push(format!("{col} = ?{}", bound.len()));
-        }
+        bound.push(wanted.clone());
+        clause.push(format!("{col} IS ?{}", bound.len()));
     }
     Ok(if clause.is_empty() {
         String::new()

@@ -32,6 +32,9 @@ fn canonical_entity(entity: &str) -> &str {
         .map_or(entity, |(_, new)| new)
 }
 
+const PEER_TOMBSTONE_ENTITY: &str = "mesh_peers";
+const PEER_TOMBSTONE_KEY_COL: &str = "peer_id";
+
 pub const DEFAULT_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 fn is_ident(ident: &str) -> bool {
@@ -47,8 +50,8 @@ fn op_target(
     entity: &str,
     key_col: &str,
 ) -> Result<Option<&'static ::replicate::ReplicatedRegistration>, &'static str> {
-    if entity == crate::mesh::peerdb::PEER_TOMBSTONE_ENTITY {
-        return if key_col == crate::mesh::peerdb::PEER_TOMBSTONE_KEY_COL {
+    if entity == PEER_TOMBSTONE_ENTITY {
+        return if key_col == PEER_TOMBSTONE_KEY_COL {
             Ok(None)
         } else {
             Err("key column is not a declared key")
@@ -90,7 +93,7 @@ fn peer_op_allowed(
     key_val: &str,
     op: &str,
 ) -> Result<(), &'static str> {
-    if entity == crate::mesh::peerdb::PEER_TOMBSTONE_ENTITY {
+    if entity == PEER_TOMBSTONE_ENTITY {
         op_target(entity, key_col)?;
         if op != "delete" {
             return Err("peers may not clear peer tombstones");
