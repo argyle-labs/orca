@@ -162,3 +162,18 @@ Grouped by the seam they extend. Each is generic: it names no vendor.
 - `host_facts` disk usage per system, so plugins stop calling `system.health`.
 - `health` findings with remediation: absorbs every `*_status`/`*_sync`, `*_check`/`*_repair` and audit tool.
 - App settings and the plugin-private store: every `configure` tool.
+
+## TODO: drop `execute` from plugin tool arguments
+
+Core tools take `dryRun` only. The tool wrapper still maps `dryRun` onto an `execute` field a tool declares, for these out-of-tree plugins; delete that mapping once each has cut over:
+
+- docker
+- dockge
+- homeassistant
+- hydra
+- komga
+- mylar3
+- pbs
+- qbittorrent
+- sabnzbd
+- unraid
