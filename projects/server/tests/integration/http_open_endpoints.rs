@@ -40,12 +40,13 @@ async fn mcp_catalog_has_version_and_tools() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn signup_is_open_to_the_first_user_who_becomes_super_admin() -> anyhow::Result<()> {
+async fn signup_refuses_the_first_user_until_bootstrap_claims_it() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let router = env.router()?;
+    let token = auth::bootstrap::issue_at_startup()?.expect("no user exists yet");
     let (status, body) = oneshot_json(router.clone(), "GET", "/v1/signup", None, None).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["reason"], "first_user", "{body}");
+    assert_eq!(body["reason"], "bootstrap", "{body}");
     let (status, body) = oneshot_json(
         router.clone(),
         "POST",
@@ -58,7 +59,23 @@ async fn signup_is_open_to_the_first_user_who_becomes_super_admin() -> anyhow::R
         })),
     )
     .await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let root = auth::users::bootstrap(
+        &token,
+        &auth::users::UserDraft {
+            role: contract::roles::RoleName::SuperAdmin,
+            state: Some(auth::users::UserState::Active),
+            username: Some("root".into()),
+            password: Some("correct horse battery".into()),
+            email: None,
+            note: None,
+            expires_in: None,
+            max_uses: None,
+            device_access: None,
+            invite: None,
+        },
+    )?;
+    assert_eq!(root.role, contract::roles::RoleName::SuperAdmin);
     let (status, body) = oneshot_json(router.clone(), "GET", "/v1/signup", None, None).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["reason"], "closed", "{body}");
