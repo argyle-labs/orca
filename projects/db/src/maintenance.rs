@@ -40,25 +40,6 @@ fn row_count(conn: &Connection, table: &str) -> Result<i64> {
         .with_context(|| format!("row count for {table}"))
 }
 
-pub const SESSION_EVENTS_RETENTION_DAYS: u32 = 14;
-
-pub const SESSION_EVENTS_RETENTION_SETTING: &str = "retention.session_events_days";
-
-pub fn session_events_retention_days(conn: &Connection) -> u32 {
-    crate::settings::get(conn, SESSION_EVENTS_RETENTION_SETTING)
-        .ok()
-        .flatten()
-        .and_then(|v| v.trim().parse::<u32>().ok())
-        .unwrap_or(SESSION_EVENTS_RETENTION_DAYS)
-}
-
-pub fn sweep_session_events(conn: &Connection, days: u32) -> Result<u64> {
-    let cutoff_expr = format!("strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-{days} days')");
-    let sql = format!("DELETE FROM session_events WHERE timestamp < {cutoff_expr}");
-    let n = conn.execute(&sql, []).context("sweep session_events")?;
-    Ok(u64::try_from(n)?)
-}
-
 pub fn sweep_expired_mesh_offers(conn: &Connection) -> Result<u64> {
     let n = conn
         .execute(
@@ -162,35 +143,6 @@ mod tests {
         let stats = table_stats(&conn).expect("table_stats ok");
         assert!(!stats.is_empty(), "expected at least one table in dbstat");
         assert!(stats.iter().all(|s| !s.name.starts_with("sqlite_")));
-    }
-
-    #[test]
-    fn sweep_session_events_with_no_rows_returns_zero() {
-        let conn = test_conn().unwrap();
-        let n = sweep_session_events(&conn, 14).expect("sweep ok");
-        assert_eq!(n, 0);
-    }
-
-    #[test]
-    fn sweep_session_events_removes_only_old_rows() {
-        let conn = test_conn().unwrap();
-        conn.execute(
-            "INSERT INTO session_events (id, session, timestamp, content)
-             VALUES ('old', 's', '2020-01-01T00:00:00Z', 'ancient'),
-                    ('new', 's', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 'fresh')",
-            [],
-        )
-        .unwrap();
-        let n = sweep_session_events(&conn, 14).expect("sweep ok");
-        assert_eq!(n, 1);
-        let remaining: i64 = conn
-            .query_row("SELECT COUNT(*) FROM session_events", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(remaining, 1);
-        let fts: i64 = conn
-            .query_row("SELECT COUNT(*) FROM session_events_fts", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(fts, 1);
     }
 
     #[test]
