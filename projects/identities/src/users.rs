@@ -40,6 +40,8 @@ pub struct ReplicaUser {
     pub email: Option<String>,
     #[orca(default)]
     pub disabled: bool,
+    #[orca(default)]
+    pub user_handle: Option<Vec<u8>>,
 }
 
 pub const NO_LOCAL_PASSWORD: &str = "!";
@@ -485,6 +487,26 @@ mod tests {
             .unwrap();
         }
         (src, dst)
+    }
+
+    #[test]
+    fn each_user_has_a_random_handle_a_peer_cannot_rewrite() {
+        let (src, dst) = two_hosts();
+        let handle = |c: &Connection| {
+            c.query_row("SELECT user_handle FROM users WHERE id = 'u1'", [], |r| {
+                r.get::<_, Vec<u8>>(0)
+            })
+            .unwrap()
+        };
+        let before = handle(&dst);
+        assert_eq!(before.len(), 32);
+        assert_ne!(before, handle(&src));
+        let bundle = peer_bundle(&src, |r| {
+            r.insert("user_handle".into(), orca::serde_json::json!([1, 2, 3]));
+            r.insert("updated_at".into(), "2026-02-01T00:00:00Z".into());
+        });
+        db::replicate::merge_bundle(&dst, bundle).unwrap();
+        assert_eq!(handle(&dst), before);
     }
 
     #[test]

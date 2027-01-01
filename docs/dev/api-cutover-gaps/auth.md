@@ -274,20 +274,19 @@ A member seals a row with its mesh identity key by signing the table, the primar
 
 | Table | Replicated | Result |
 | --- | --- | --- |
-| `user_passkeys` | yes | Sealed. `user_id`, `rp_id`, `public_key`, `aaguid` and `created_at` can't change. `sign_count` merges as max. A row is accepted only when its user exists on this member. |
-| `webauthn_ceremonies` | no | Local to each member. The ceremony id names the member that opened it. A `finish` on any other member is refused with that member's id. |
+| `user_passkeys` | yes | Sealed. `user_id`, `user_handle`, `rp_id`, `public_key`, `aaguid` and `created_at` can't change. `suspect` is in the seal, so only the member that registered the passkey can change it, by sealing the row again. `sign_count` merges as max. A row is accepted only when its user exists on this member. Inserts, updates and deletes in the op log must be sealed too. |
+| `webauthn_ceremonies` | no | Local to each member. The ceremony id names the member that opened it. A `finish` for `sessions.create` or `users.passkeys.create` is forwarded to that member over mesh exec through a `MemberRoute`. |
 | TOTP secrets and state (`settings` keys `secrets.auth.totp.*`, `secrets.auth.totp_pending.*`, `auth.totp_last_step.*`) | no | Local. Not peer-writable. |
 | `user_two_factor` | no | Local. Not peer-writable. |
 | Recovery codes | n/a | This tree has no recovery-code table. |
 | `sessions` | no | Local. Not peer-writable. |
 | `api_tokens` | no | Local. Not peer-writable. |
-| User roles (`users.role`) | yes, as `users` | Locally owned: a peer can't set a role or create a user. Only `email` is peer-writable. |
+| User roles (`users.role`) and `users.user_handle` | yes, as `users` | Locally owned: a peer can't set a role, rewrite a handle or create a user. Only `email` is peer-writable. |
 
 Deleting a user removes that user's passkeys, `user_two_factor` row and TOTP settings through the `users_cascade_credentials` trigger.
 
 Still open:
 - **Strict credential-id uniqueness** needs the raft store. Until then, when two members register the same credential id, the earlier seal wins on every member and the other row is refused.
-- **Passkey deletes** still replicate as unsigned op-log tombstones, so a peer can delete a passkey but can't create or rewrite one. Sealing tombstones waits for the raft store.
-- **The mutable passkey fields** (`name`, `backed_up`, `backup_eligible`, `suspect`, `last_used_at`) stay peer-writable last-write-wins.
-- **`users.user_handle`** is per member. `users` doesn't replicate new rows, so a passkey only signs in where its user and handle exist. That waits for users to move to the raft store.
-- **Forwarding a ceremony `finish`** to the member that opened it waits for an owner-routed `sessions` and `users.passkeys` call over mesh exec.
+- **`users` rows stay owned by each member.** A peer can't create one, by design: roles and password hashes are local. So each member has its own `user_handle` for a user, and the passkey row carries the handle it was registered with. Sign-in then checks the handle against the passkey row, not against the local `users` row.
+- **A forwarded passkey sign-in** creates its session on the member that opened the ceremony, and sessions are local to each member. A client has to keep talking to that member.
+- **Only the registering member can set `suspect`.** Another member that sees a suspect counter can't set it; it can only refuse the sign-in.

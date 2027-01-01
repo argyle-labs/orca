@@ -12,13 +12,14 @@ const MAX_OPEN_CEREMONIES: usize = 1024;
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", signed = "true", immutable_fields = "user_id,rp_id,public_key,aaguid,created_at", max = "sign_count", peer_writable = "name,sign_count,backup_eligible,backed_up,suspect,last_used_at", verify = owner_is_a_local_user)
+    replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", signed = "true", immutable_fields = "user_id,user_handle,rp_id,public_key,aaguid,created_at", sealed_fields = "suspect", max = "sign_count", peer_writable = "name,sign_count,backup_eligible,backed_up,last_used_at", verify = owner_is_a_local_user)
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "user_passkeys", key = "id")]
 pub struct StoredPasskey {
     pub id: String,
     pub user_id: String,
+    pub user_handle: String,
     pub rp_id: String,
     pub name: String,
     pub public_key: String,
@@ -107,6 +108,24 @@ pub fn update(row: &StoredPasskey) -> Result<()> {
     Ok(())
 }
 
+pub fn mark_suspect(id: &str) -> Result<StoredPasskey> {
+    let pki = contract::config::paths::pki_dir()?;
+    let mut row = Passkeys::get(&id)?.ok_or_else(|| OrcaError::not_found("no such passkey"))?;
+    if row.sealed_by != db::mesh::row_seal::member_in(&pki)? {
+        return Err(OrcaError::conflict(format!(
+            "only system {}, which registered this passkey, may flag it",
+            row.sealed_by
+        ))
+        .into());
+    }
+    let now = utils::time::now_rfc3339();
+    row.suspect = true;
+    row.updated_at.clone_from(&now);
+    let row = sealed_in(&pki, row, now)?;
+    update(&row)?;
+    Ok(row)
+}
+
 pub fn delete(id: &str) -> Result<bool> {
     let deleted = Passkeys::delete(&id)?;
     if deleted {
@@ -141,19 +160,6 @@ pub fn user_handle(user_id: &str) -> Result<Vec<u8>> {
         .ok_or_else(|| OrcaError::not_found("no such user").into())
 }
 
-pub fn user_of_handle(handle: &[u8]) -> Result<Option<String>> {
-    let handle = handle.to_vec();
-    db::pool::Db::process().read(move |conn| {
-        Ok(conn
-            .query_row(
-                "SELECT id FROM users WHERE user_handle = ?1",
-                params![handle],
-                |r| r.get(0),
-            )
-            .optional()?)
-    })
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct NewCeremony<'a> {
     pub kind: CeremonyKind,
@@ -165,7 +171,8 @@ pub struct NewCeremony<'a> {
 
 const OWNER_SEPARATOR: char = '.';
 
-fn owner_of(id: &str) -> Option<&str> {
+#[must_use]
+pub fn owner_of(id: &str) -> Option<&str> {
     id.split_once(OWNER_SEPARATOR).map(|(owner, _)| owner)
 }
 

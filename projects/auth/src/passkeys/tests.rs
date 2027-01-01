@@ -507,13 +507,18 @@ async fn in_db<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
 
 fn new_user(username: &str) -> String {
     let id = utils::id::new();
+    add_user(&id, username);
+    id
+}
+
+fn add_user(id: &str, username: &str) {
     let now = utils::time::now_rfc3339();
     db::pool::Db::process()
         .write(|c| {
             identities::users::insert(
                 c,
                 &identities::users::NewUser {
-                    id: &id,
+                    id,
                     username,
                     password_hash: identities::users::NO_LOCAL_PASSWORD,
                     role: "member",
@@ -522,7 +527,6 @@ fn new_user(username: &str) -> String {
             )
         })
         .unwrap();
-    id
 }
 
 fn at(ago_ms: i64) -> String {
@@ -536,6 +540,7 @@ fn passkey(id: &str, user_id: &str) -> store::StoredPasskey {
     store::StoredPasskey {
         id: id.into(),
         user_id: user_id.into(),
+        user_handle: utils::encoding::base64url_encode(b"handle"),
         rp_id: "orca.example".into(),
         name: "laptop".into(),
         public_key: utils::encoding::base64url_encode(&Soft::p256().cose()),
@@ -642,8 +647,6 @@ async fn users_get_random_handles() {
         assert_eq!(h1.len(), 32);
         assert_ne!(h1, h2);
         assert_ne!(h1, u1.as_bytes());
-        assert_eq!(store::user_of_handle(&h1).unwrap(), Some(u1));
-        assert_eq!(store::user_of_handle(u2.as_bytes()).unwrap(), None);
     })
     .await;
 }
@@ -722,7 +725,10 @@ async fn an_immutable_field_change_is_refused() {
         let mut rewritten = original.clone();
         rewritten.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
         rewritten.updated_at = at(0);
-        replicate(&[sealed(rewritten, 0)]);
+        let mut rehandled = original.clone();
+        rehandled.user_handle = utils::encoding::base64url_encode(b"another");
+        rehandled.updated_at = at(0);
+        replicate(&[sealed(rewritten, 0), sealed(rehandled, 0)]);
         assert_eq!(store::get("cred").unwrap(), Some(original));
     })
     .await;
@@ -762,4 +768,116 @@ async fn the_sign_count_merges_as_max() {
         assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 9);
     })
     .await;
+}
+
+async fn in_fresh_db<T, F: Future<Output = T>>(test: impl FnOnce() -> F) -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orca.db");
+    db::open_unencrypted(&path).unwrap();
+    db::with_db_path(path, test()).await
+}
+
+fn delete_op(sealed_by: &str, seal: &str) -> std::collections::BTreeMap<String, serde_json::Value> {
+    std::iter::once((
+        "replication_ops".to_owned(),
+        serde_json::json!([{
+            "op_id": utils::id::new(),
+            "entity": "user_passkeys",
+            "key_col": "id",
+            "key_val": "cred",
+            "op": "delete",
+            "origin": "b",
+            "stamp_ms": utils::time::now_millis_since_epoch(),
+            "sealed_by": sealed_by,
+            "seal": seal,
+        }]),
+    ))
+    .collect()
+}
+
+fn apply_deletes() {
+    db::pool::Db::process()
+        .write(db::replication_ops::apply_pending_deletes)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn only_a_sealed_delete_removes_a_replicated_passkey() {
+    member_pki();
+    let user = utils::id::new();
+    let row = sealed(passkey("cred", &user), 0);
+    let sealed_ops = in_fresh_db(|| async {
+        add_user(&user, "alice");
+        replicate(std::slice::from_ref(&row));
+        assert!(store::delete("cred").unwrap());
+        db::pool::Db::process()
+            .read(db::replicate::export_all)
+            .unwrap()
+            .into_iter()
+            .filter(|(name, _)| name == "replication_ops")
+            .collect::<std::collections::BTreeMap<_, _>>()
+    })
+    .await;
+    in_fresh_db(|| async {
+        add_user(&user, "alice");
+        replicate(std::slice::from_ref(&row));
+        for (by, seal) in [("", ""), ("member-a", "{}")] {
+            db::replicate_engine::merge_into_local("member-b", delete_op(by, seal)).unwrap();
+            apply_deletes();
+            assert!(
+                store::get("cred").unwrap().is_some(),
+                "an unsealed delete by {by:?} landed"
+            );
+        }
+        db::replicate_engine::merge_into_local("member-b", sealed_ops).unwrap();
+        apply_deletes();
+        assert!(store::get("cred").unwrap().is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_the_registering_member_may_flag_a_passkey_and_a_peer_cannot_clear_it() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let row = store::insert(passkey("cred", &user)).unwrap();
+        let flagged = store::mark_suspect("cred").unwrap();
+        assert!(flagged.suspect);
+        let mut cleared = row.clone();
+        cleared.suspect = false;
+        cleared.name = "renamed".into();
+        cleared.updated_at = at(-1_000);
+        replicate(&[cleared]);
+        let got = store::get("cred").unwrap().unwrap();
+        assert!(got.suspect);
+        assert_eq!(got.seal, flagged.seal);
+        assert_eq!(got.name, "renamed");
+
+        let foreign_pki = tempfile::tempdir().unwrap();
+        pki::init_mesh_ca(foreign_pki.path(), "member-z").unwrap();
+        let mut theirs = passkey("theirs", &user);
+        theirs.sealed_by = "member-z".into();
+        db::pool::Db::process()
+            .write(|c| {
+                c.execute(
+                    "INSERT INTO user_passkeys (id, user_id, user_handle, rp_id, name, public_key, aaguid, created_at, updated_at, sealed_by, sealed_at, seal)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?8, '')",
+                    rusqlite::params![theirs.id, theirs.user_id, theirs.user_handle, theirs.rp_id, theirs.name, theirs.public_key, theirs.aaguid, theirs.created_at, theirs.sealed_by],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(store::mark_suspect("theirs").is_err());
+    })
+    .await;
+}
+
+#[test]
+fn passkey_finishes_route_to_the_member_that_began_them() {
+    let args = serde_json::json!({ "ceremony": "member-a.c1" });
+    for tool in ["users.passkeys.create", "sessions.create"] {
+        let route = tool_registry::ownership::member_route(tool).unwrap();
+        assert_eq!((route.member_of)(&args).as_deref(), Some("member-a"));
+        assert_eq!((route.member_of)(&serde_json::json!({})), None);
+    }
 }

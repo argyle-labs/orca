@@ -112,6 +112,8 @@ pub use ::orca::SchemaFragment;
 #[cfg(feature = "endpoints")]
 pub use ::orca::SharedEndpointProvider;
 #[cfg(feature = "db-incore")]
+pub use ::orca::SignedEntity;
+#[cfg(feature = "db-incore")]
 pub use ::orca::allow_peer_delete;
 #[cfg(feature = "db-incore")]
 pub use ::orca::replicate_table;

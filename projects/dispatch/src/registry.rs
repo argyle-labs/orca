@@ -335,7 +335,10 @@ async fn take_system_target(name: &str, args: &mut Value, ctx: &ToolCtx) -> Resu
     let Some(id) = raw.as_str().and_then(|s| s.parse::<utils::id::Id>().ok()) else {
         anyhow::bail!("{SYSTEM_ID_KEY}: must be a system UUIDv7; omit it to run here, got {raw}");
     };
-    let sel = id.as_str();
+    remote_member(id.as_str(), ctx).await
+}
+
+async fn remote_member(sel: &str, ctx: &ToolCtx) -> Result<Option<String>> {
     let svc = ctx
         .service::<Arc<dyn contract::RemoteExec>>()
         .map_err(|_| anyhow::anyhow!("unknown system `{sel}`: no mesh transport to resolve it"))?;
@@ -345,6 +348,18 @@ async fn take_system_target(name: &str, args: &mut Value, ctx: &ToolCtx) -> Resu
         Some(p) if p.is_local => Ok(None),
         Some(p) => Ok(Some(p.id.clone())),
     }
+}
+
+async fn routed_member(name: &str, args: &Value, ctx: &ToolCtx) -> Result<Option<String>> {
+    if ctx.relayed() {
+        return Ok(None);
+    }
+    let Some(member) =
+        tool_registry::ownership::member_route(name).and_then(|r| (r.member_of)(args))
+    else {
+        return Ok(None);
+    };
+    remote_member(&member, ctx).await
 }
 
 #[must_use]
@@ -473,8 +488,14 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
         refuse_unverifiable_remote_dry_run(name, &system, &args)?;
         return forward_to_peer(&system, name, args, ctx).await;
     }
+    if let Some(member) = routed_member(name, &args, ctx).await? {
+        return forward_to_peer(&member, name, args, ctx).await;
+    }
     if let Some(tool) = find(name) {
-        if ctx.relayed() && !tool.remote_ok() {
+        if ctx.relayed()
+            && !tool.remote_ok()
+            && tool_registry::ownership::member_route(name).is_none()
+        {
             return Err(contract::OrcaError::forbidden(contract::refusal::deny(
                 name,
                 "runs only for a caller on this system, never for a relayed call",
@@ -1391,6 +1412,40 @@ mod tests {
         let exec: Arc<dyn contract::RemoteExec> = Arc::new(RosterExec);
         ctx.register_service(exec);
         ctx
+    }
+
+    fn ceremony_member(args: &Value) -> Option<String> {
+        args.get("ceremony")?
+            .as_str()?
+            .split_once('.')
+            .map(|(member, _)| member.to_owned())
+    }
+
+    inventory::submit! {
+        tool_registry::ownership::MemberRoute { tool: "routed.finish", member_of: ceremony_member }
+    }
+
+    #[tokio::test]
+    async fn a_member_routed_call_is_forwarded_to_the_member_its_id_names() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        let args = serde_json::json!({ "ceremony": format!("{REMOTE_ID}.c1") });
+        let out = dispatch("routed.finish", args.clone(), &roster_ctx())
+            .await
+            .unwrap();
+        assert_eq!(out["peer"], REMOTE_ID);
+        assert_eq!(out["args"], args);
+
+        let here = serde_json::json!({ "ceremony": format!("{LOCAL_ID}.c1") });
+        let err = dispatch("routed.finish", here, &roster_ctx())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("unknown tool"), "{err}");
+
+        let stranger = serde_json::json!({ "ceremony": "0190a1b2-0000-7000-8000-00000000ffff.c1" });
+        let err = dispatch("routed.finish", stranger, &roster_ctx())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("unknown system"), "{err}");
     }
 
     #[tokio::test]

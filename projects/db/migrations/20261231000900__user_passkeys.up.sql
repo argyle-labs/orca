@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS user_passkeys (
     id              TEXT PRIMARY KEY,
     user_id         TEXT NOT NULL,
+    user_handle     TEXT NOT NULL,
     rp_id           TEXT NOT NULL,
     name            TEXT NOT NULL,
     public_key      TEXT NOT NULL,

@@ -25,6 +25,27 @@ const CHALLENGE_BYTES: usize = 32;
 const MAX_NAME_CHARS: usize = 64;
 const TIMEOUT_MS: u64 = 300_000;
 
+pub(crate) fn ceremony_member(args: &serde_json::Value) -> Option<String> {
+    args.get("ceremony")?
+        .as_str()
+        .and_then(store::owner_of)
+        .map(str::to_owned)
+}
+
+inventory::submit! {
+    tool_registry::ownership::MemberRoute {
+        tool: <UserPasskeys as contract::resource::SubResourceDecl>::TOOL.name,
+        member_of: ceremony_member,
+    }
+}
+
+inventory::submit! {
+    tool_registry::ownership::MemberRoute {
+        tool: <crate::signin::OrcaSession as contract::resource::ResourceDecl>::TOOLS.create.name,
+        member_of: ceremony_member,
+    }
+}
+
 pub(crate) static PASSKEY_FAILURES: LazyLock<InviteThrottle> =
     LazyLock::new(InviteThrottle::default);
 
@@ -501,6 +522,7 @@ fn finish_register(
     let row = StoredPasskey {
         id,
         user_id: user_id.to_owned(),
+        user_handle: utils::encoding::base64url_encode(&store::user_handle(user_id)?),
         rp_id: ceremony.rp_id,
         name: ceremony.name,
         public_key: utils::encoding::base64url_encode(&registration.credential.cose),
@@ -569,13 +591,11 @@ pub fn finish_assertion(
         credential.response.user_handle.as_deref(),
     )
     .ok()
-    .map(|h| store::user_of_handle(&h))
-    .transpose()?;
-    let handle_owner = |owner: Option<String>| owner.is_some_and(|owner| owner == row.user_id);
+    .map(|h| utils::encoding::base64url_encode(&h));
     let bound = if user_id.is_empty() {
-        handle.is_some_and(handle_owner)
+        handle.is_some_and(|h| h == row.user_handle)
     } else {
-        row.user_id == user_id && handle.is_none_or(handle_owner)
+        row.user_id == user_id && handle.is_none_or(|h| h == row.user_handle)
     };
     if !bound || row.rp_id != ceremony.rp_id {
         return Err(unknown().into());
