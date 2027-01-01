@@ -7,7 +7,7 @@ use db::table::TableRow;
 use futures_util::{Stream, TryStreamExt};
 use openraft::storage::{EntryResponder, RaftSnapshotBuilder, RaftStateMachine};
 use openraft::{EntryPayload, OptionalSend};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -156,6 +156,29 @@ fn apply_command(
     Ok(Applied::Written(Written::Applied { index, outcomes }))
 }
 
+fn is_fatal(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(failure, _)) if matches!(
+                failure.code,
+                ErrorCode::SystemIoFailure
+                    | ErrorCode::DiskFull
+                    | ErrorCode::CannotOpen
+                    | ErrorCode::DatabaseCorrupt
+                    | ErrorCode::NotADatabase
+                    | ErrorCode::OutOfMemory
+                    | ErrorCode::ReadOnly
+                    | ErrorCode::DatabaseBusy
+                    | ErrorCode::DatabaseLocked
+                    | ErrorCode::PermissionDenied
+                    | ErrorCode::FileLockingProtocolFailed
+                    | ErrorCode::InternalMalfunction
+            )
+        )
+    })
+}
+
 fn evict_stale_sessions(tx: &Transaction<'_>, max_sessions: i64) -> rusqlite::Result<usize> {
     tx.prepare_cached(
         "DELETE FROM raft_sessions WHERE client IN
@@ -206,6 +229,19 @@ impl StateMachine {
             .rows(&*self.reader.lock().await, table, matching)
     }
 
+    pub(crate) async fn validate(&self, command: &StoreCommand) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            i64::try_from(command.request.serial).is_ok(),
+            "serial {} is out of range",
+            command.request.serial
+        );
+        let reader = self.reader.lock().await;
+        command
+            .ops
+            .iter()
+            .try_for_each(|op| self.tables.validate(&reader, op))
+    }
+
     pub(crate) async fn import(&self) -> anyhow::Result<Vec<db::consistent::TableOp>> {
         self.tables.import(&*self.reader.lock().await)
     }
@@ -231,8 +267,17 @@ impl Writer {
                     outcomes: Vec::new(),
                 }),
                 EntryPayload::Normal(command) => {
-                    touched.extend(command.ops.iter().map(|op| op.table.clone()));
-                    apply_command(&tx, &self.tables, command, index).map_err(io_error)?
+                    match apply_command(&tx, &self.tables, command, index) {
+                        Ok(applied) => {
+                            touched.extend(command.ops.iter().map(|op| op.table.clone()));
+                            applied
+                        }
+                        Err(error) if is_fatal(&error) => return Err(io_error(format!("{error:#}"))),
+                        Err(error) => {
+                            tracing::warn!(error = %format!("{error:#}"), %command, "[raft] command rejected");
+                            Applied::Rejected
+                        }
+                    }
                 }
                 EntryPayload::Membership(membership) => {
                     self.membership = Membership::new(Some(entry.log_id), membership.clone());

@@ -118,15 +118,19 @@ impl RaftClient {
         if let Some(unresolved) = session.unresolved.clone() {
             let resolved = self.submit(unresolved.clone()).await?;
             session.unresolved = None;
-            if resolved == Applied::UnknownSession {
-                return Err(
-                    Self::evict(session, |session| SessionEvicted::EarlierWriteLost {
-                        lost: unresolved.ops,
-                        unsent: ops,
-                        session,
-                    })
-                    .into(),
-                );
+            match resolved {
+                Applied::UnknownSession => {
+                    return Err(
+                        Self::evict(session, |session| SessionEvicted::EarlierWriteLost {
+                            lost: unresolved.ops,
+                            unsent: ops,
+                            session,
+                        })
+                        .into(),
+                    );
+                }
+                Applied::Rejected => *session = WriteSession::fresh(),
+                Applied::Written(_) => {}
             }
         }
         let command = session.next(ops);
@@ -134,6 +138,11 @@ impl RaftClient {
         session.unresolved = None;
         match applied {
             Applied::Written(written) => Ok(written),
+            Applied::Rejected => {
+                *session = WriteSession::fresh();
+                drop(session);
+                anyhow::bail!("the store rejected the write {command}")
+            }
             Applied::UnknownSession => {
                 Err(
                     Self::evict(session, |session| SessionEvicted::OutcomeUnknown {

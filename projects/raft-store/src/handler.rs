@@ -261,6 +261,7 @@ impl RaftHandler {
     async fn at_leader(&self, op: LeaderOp) -> anyhow::Result<RaftResponse> {
         Ok(match op {
             LeaderOp::Write(command) => {
+                self.state.validate(&command).await?;
                 RaftResponse::Written(self.raft.client_write(command).await?.data)
             }
             LeaderOp::Read(key) => {

@@ -62,6 +62,7 @@ impl Written {
 pub(crate) enum Applied {
     Written(Written),
     UnknownSession,
+    Rejected,
 }
 
 #[orca_macros::object(no_schema, verbatim, eq)]

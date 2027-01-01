@@ -319,10 +319,11 @@ impl RaftNode {
 mod tests {
     use super::*;
     use crate::handler::Caller;
-    use crate::protocol::{RaftRequest, RaftResponse, done};
+    use crate::protocol::{LeaderOp, RaftRequest, RaftResponse, done};
     use crate::tls_transport::RaftTls;
     use crate::transport::InProcessRouter;
-    use crate::types::{MeshNode, SnapshotMeta, Vote};
+    use crate::types::{Applied, MeshNode, RequestId, SnapshotMeta, StoreCommand, Vote};
+    use db::consistent::{Cell, RowOp, TableOp};
     use openraft::StoredMembership;
     use openraft::raft::{AppendEntriesRequest, VoteRequest};
 
@@ -566,6 +567,78 @@ mod tests {
             member.call(RaftRequest::Status).await?,
             RaftResponse::Status(_)
         ));
+        node.shutdown().await
+    }
+
+    fn probe_command(serial: u64, op: RowOp) -> StoreCommand {
+        StoreCommand {
+            request: RequestId { client: 7, serial },
+            ops: vec![TableOp {
+                table: "probe_entries".to_owned(),
+                op,
+            }],
+        }
+    }
+
+    fn probe_row(value: Cell) -> Vec<Cell> {
+        vec![Cell::Text("k".to_owned()), value]
+    }
+
+    async fn sole_leader(root: &std::path::Path) -> anyhow::Result<RaftNode> {
+        let node = start(&InProcessRouter::default(), root, 1).await?;
+        node.client()
+            .initialize(BTreeMap::from([(1, member(1))]))
+            .await?;
+        node.wait_for_leader(Duration::from_secs(10), |id| id == 1)
+            .await?;
+        Ok(node)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_malformed_write_is_rejected_and_the_cluster_keeps_committing() -> anyhow::Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let node = sole_leader(root.path()).await?;
+        let text = Cell::Text("v".to_owned());
+        let huge_serial = probe_command(
+            u64::MAX,
+            RowOp::Upsert {
+                row: probe_row(text),
+            },
+        );
+        let not_null = probe_command(
+            1,
+            RowOp::Import {
+                rows: vec![probe_row(Cell::Null)],
+            },
+        );
+        let mismatch = probe_command(
+            1,
+            RowOp::Upsert {
+                row: probe_row(Cell::Blob(vec![1])),
+            },
+        );
+        for command in [huge_serial.clone(), not_null.clone(), mismatch] {
+            let response = node
+                .handler
+                .handle(
+                    &Caller::Operator,
+                    RaftRequest::Lead(LeaderOp::Write(command)),
+                )
+                .await;
+            assert!(matches!(response, RaftResponse::Failed(_)), "{response:?}");
+        }
+        assert_eq!(
+            node.handler.raft.client_write(huge_serial).await?.data,
+            Applied::Rejected
+        );
+        node.handler.raft.client_write(not_null).await?;
+        let key = RowKey::of::<crate::probe::ProbeEntry, _>(&"k")?;
+        assert_eq!(node.client().read(&key).await?, None);
+        node.client()
+            .write(TableOp::upsert(&crate::probe::ProbeEntry::new("k", "v"))?)
+            .await?;
+        assert!(node.client().read_linearizable(&key).await?.is_some());
         node.shutdown().await
     }
 }

@@ -240,14 +240,13 @@ impl TableSpec {
         table: &str,
         rows: &[Vec<Cell>],
     ) -> rusqlite::Result<WriteOutcome> {
-        if conn
-            .prepare_cached(
-                "INSERT INTO raft_imported (name) VALUES (?1) ON CONFLICT(name) DO NOTHING",
-            )?
-            .execute([table])?
-            == 0
-        {
-            return Ok(WriteOutcome::Missing);
+        let first = Self::run(
+            conn,
+            "INSERT INTO raft_imported (name) VALUES (?1) ON CONFLICT(name) DO NOTHING",
+            vec![Value::Text(table.to_owned())],
+        )?;
+        if first != WriteOutcome::Applied {
+            return Ok(first);
         }
         let sql = format!(
             "{} ON CONFLICT({}) DO NOTHING",
@@ -258,8 +257,9 @@ impl TableSpec {
             .iter()
             .filter(|row| row.len() == self.written.len() && self.holds(conn, None, row))
         {
-            conn.prepare_cached(&sql)?
-                .execute(params_from_iter(values(row)))?;
+            if Self::run(conn, &sql, values(row))? == WriteOutcome::Conflict {
+                return Ok(WriteOutcome::Conflict);
+            }
         }
         Ok(WriteOutcome::Applied)
     }
@@ -391,7 +391,124 @@ impl TableSpec {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Affinity {
+    Integer,
+    Text,
+    Blob,
+    Real,
+    Numeric,
+}
+
+impl Affinity {
+    fn of(declared: &str) -> Self {
+        let declared = declared.to_ascii_uppercase();
+        let names = |names: &[&str]| names.iter().any(|name| declared.contains(name));
+        if names(&["INT"]) {
+            Self::Integer
+        } else if names(&["CHAR", "CLOB", "TEXT"]) {
+            Self::Text
+        } else if declared.is_empty() || names(&["BLOB"]) {
+            Self::Blob
+        } else if names(&["REAL", "FLOAT", "DOUBLE"]) {
+            Self::Real
+        } else {
+            Self::Numeric
+        }
+    }
+
+    const fn admits(self, cell: &Cell) -> bool {
+        match cell {
+            Cell::Null | Cell::Integer(_) => true,
+            Cell::Real(_) => !matches!(self, Self::Integer),
+            Cell::Text(_) => matches!(self, Self::Text | Self::Blob | Self::Numeric),
+            Cell::Blob(_) => matches!(self, Self::Blob),
+        }
+    }
+}
+
+struct Declared {
+    name: String,
+    affinity: Affinity,
+    not_null: bool,
+}
+
+impl Declared {
+    fn of(conn: &Connection, table: &str) -> rusqlite::Result<Vec<Self>> {
+        conn.prepare_cached(&format!("PRAGMA table_info({table})"))?
+            .query_map([], |row| {
+                Ok(Self {
+                    name: row.get(1)?,
+                    affinity: Affinity::of(&row.get::<_, String>(2)?),
+                    not_null: row.get(3)?,
+                })
+            })?
+            .collect()
+    }
+
+    fn admit(&self, table: &str, cell: &Cell) -> Result<()> {
+        anyhow::ensure!(
+            !(self.not_null && *cell == Cell::Null),
+            "`{table}.{}` is NOT NULL",
+            self.name
+        );
+        anyhow::ensure!(
+            self.affinity.admits(cell),
+            "`{table}.{}` does not hold {cell:?}",
+            self.name
+        );
+        Ok(())
+    }
+}
+
 impl ConsistentTables {
+    pub fn validate(&self, conn: &Connection, op: &TableOp) -> Result<()> {
+        let (table, spec) = self
+            .specs
+            .get_key_value(op.table.as_str())
+            .ok_or_else(|| anyhow::anyhow!("`{}` is not a consistent table", op.table))?;
+        let declared = Declared::of(conn, table)?;
+        let column = |name: &str| {
+            declared
+                .iter()
+                .find(|column| column.name == name)
+                .ok_or_else(|| anyhow::anyhow!("`{table}` has no column `{name}`"))
+        };
+        let key = |cell: &Cell| column(spec.key)?.admit(table, cell);
+        let row = |cells: &[Cell]| -> Result<()> {
+            anyhow::ensure!(
+                cells.len() == spec.written.len(),
+                "`{table}` rows hold {} cells, not {}",
+                spec.written.len(),
+                cells.len()
+            );
+            spec.written
+                .iter()
+                .zip(cells)
+                .try_for_each(|(name, cell)| column(name)?.admit(table, cell))
+        };
+        match &op.op {
+            RowOp::Upsert { row: cells } | RowOp::InsertUnique { row: cells } => row(cells),
+            RowOp::Update { key: at, set } => {
+                key(at)?;
+                anyhow::ensure!(!set.is_empty(), "an update of `{table}` sets nothing");
+                set.iter().try_for_each(|(name, cell)| {
+                    anyhow::ensure!(
+                        spec.mutable.contains(&name.as_str()),
+                        "`{table}.{name}` is immutable"
+                    );
+                    column(name)?.admit(table, cell)
+                })
+            }
+            RowOp::CompareDelete { key: at, expected } => {
+                key(at)?;
+                row(expected)
+            }
+            RowOp::Delete { key: at } => key(at),
+            RowOp::Import { rows } => rows.iter().try_for_each(|cells| row(cells)),
+        }
+    }
+
     #[must_use]
     pub fn registered() -> Self {
         ::inventory::iter::<ConsistentTable>().fold(Self::default(), Self::with)
@@ -981,6 +1098,33 @@ mod tests {
             ConsistentTables::get::<Credential>(&conn, &key)?,
             Some(credential("ann", "work"))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn validation_refuses_what_the_table_cannot_hold() -> Result<()> {
+        let (conn, tables) = credentials()?;
+        conn.execute_batch(IMPORTED)?;
+        let text = |text: &str| Cell::Text(text.to_owned());
+        let owned_by = |owner: Cell| vec![text("cred"), owner, text("laptop")];
+        let upsert = |row: Vec<Cell>| op::<Credential>(RowOp::Upsert { row });
+        tables.validate(&conn, &upsert(owned_by(text("ann"))))?;
+        assert!(
+            tables
+                .validate(&conn, &upsert(owned_by(Cell::Null)))
+                .is_err()
+        );
+        assert!(
+            tables
+                .validate(&conn, &upsert(owned_by(Cell::Blob(vec![1]))))
+                .is_err()
+        );
+        assert!(tables.validate(&conn, &upsert(vec![text("cred")])).is_err());
+        let import = op::<Credential>(RowOp::Import {
+            rows: vec![owned_by(Cell::Null)],
+        });
+        assert!(tables.validate(&conn, &import).is_err());
+        assert_eq!(tables.transact(&conn, &[import])?, [WriteOutcome::Conflict]);
         Ok(())
     }
 }
