@@ -4,16 +4,15 @@ use std::time::Duration;
 
 use anyhow::Result;
 use contract::CallerIdentity;
-use contract::resource::{ChangeOp, Method};
+use contract::resource::Method;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use plugin_toolkit::tool_registry::federation::federated;
-use serde_json::Value;
 
 use super::link::{FederatedIdentity, Link, LinkState, TrustAnchor};
 use super::registry;
 use super::scope::{GrantVerb, Grantable};
-use super::unified::CACHE;
+use super::unified::{CACHE, RowChange};
 use super::wire::{self, Frame};
 
 pub const LEASE_SECS: i64 = 60;
@@ -26,9 +25,9 @@ type Lease = (String, Grantable);
 
 static SERVING: LazyLock<Mutex<BTreeMap<Lease, i64>>> = LazyLock::new(Mutex::default);
 
-pub fn apply(mesh: &str, resource: Grantable, id: &str, op: ChangeOp, value: Option<Value>) {
+pub fn apply(mesh: &str, change: RowChange) {
     if let Ok(mut cache) = CACHE.write() {
-        cache.apply(mesh, resource, id, op, value);
+        cache.apply(mesh, change);
     }
 }
 
@@ -88,10 +87,12 @@ async fn serve_watch(lease: Lease, to: TrustAnchor, caller: CallerIdentity) {
             Ok(Some(change)) => {
                 let frame = Frame::Change {
                     link_id: link_id.clone(),
-                    resource,
-                    id: change.id,
-                    op: change.op,
-                    value: change.value,
+                    change: RowChange {
+                        resource,
+                        id: change.id,
+                        op: change.op,
+                        value: change.value,
+                    },
                 };
                 if wire::send(&to, frame).await.is_err() {
                     break;

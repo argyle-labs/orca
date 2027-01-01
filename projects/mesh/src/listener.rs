@@ -382,7 +382,7 @@ fn handle_push_ca_key(peer_cn: &str, codec: Codec, frame: &[u8]) -> Result<()> {
         Ok(())
     })?;
     pki::import_mesh_ca_keypair(&pki, &params.payload.cert_pem, &params.payload.key_pem)
-        .context(PeerRefusal("mesh/push-ca-key refused".into()))?;
+        .context(PeerRefusal::from("mesh/push-ca-key refused"))?;
     drop_ca_keys_if_demoted(
         &pki,
         db::pool::with_pooled_or_open(db::mesh::get_secure)?,
@@ -408,13 +408,12 @@ fn admit_ca_push<T: Serialize>(
     );
     let now = utils::time::now().unix_seconds();
     let auth = crate::exec::verify_ca_push(pki, push, auth, now).map_err(|e| {
-        PeerRefusal(pki::with_receiver_time(
-            &format!(
-                "{method} refused: {}",
-                contract::refusal::deny("ca-possession proof", &format!("{e:#}"))
-            ),
-            now,
-        ))
+        PeerRefusal::denied_in(
+            &format!("{method} refused"),
+            "ca-possession proof",
+            &format!("{e:#}"),
+        )
+        .at(now)
     })?;
     refuse_unless!(
         pdb::record_mesh_nonce(
@@ -720,12 +719,7 @@ fn authorize_role_gated(
         now,
         crate::trust_registry::unbound_allowed(conn, &pki_dir(), peer_cn),
     )
-    .map_err(|e| {
-        PeerRefusal(pki::with_receiver_time(
-            &contract::refusal::deny(tool, &format!("caller token verification failed: {e:#}")),
-            now,
-        ))
-    })?;
+    .map_err(|e| denial(tool, &format!("caller token verification failed: {e:#}")).at(now))?;
 
     let pinned = db::mesh::pinned_pubkey_fp(conn, peer_cn)?.ok_or_else(|| {
         denial(
@@ -955,7 +949,7 @@ fn handle_replicate_push(peer_cn: &str, request: Request) -> Result<ReplicatePus
             && crate::trust_registry::unbound_allowed(conn, &pki_dir(), peer_cn)
         {
             let pinned = pdb::pinned_pubkey_fp(conn, peer_cn)?.ok_or_else(|| {
-                PeerRefusal(format!(
+                PeerRefusal::from(format!(
                     "mesh/replicate-push refused: peer {peer_cn} has no pinned bootstrap fp"
                 ))
             })?;
@@ -995,8 +989,8 @@ fn handle_push_ca_state(peer_cn: &str, codec: Codec, frame: &[u8]) -> Result<()>
             params,
             &local_current,
             local_previous.as_deref(),
-            &pki::retired_mesh_ca_fingerprints(&pki_d).context(PeerRefusal(
-                "mesh/push-ca-state refused: retired CA history is unreadable".into(),
+            &pki::retired_mesh_ca_fingerprints(&pki_d).context(PeerRefusal::from(
+                "mesh/push-ca-state refused: retired CA history is unreadable",
             ))?,
             utils::time::now().unix_seconds(),
         )?;
@@ -1035,8 +1029,8 @@ fn check_ca_rotation(
         prev_cert.trim() == local_current.trim(),
         "mesh/push-ca-state refused: rotation does not chain from this host's current mesh CA"
     );
-    pki::ensure_key_matches_cert(local_current, prev_key).context(PeerRefusal(
-        "mesh/push-ca-state refused: sender did not prove possession of the current CA key".into(),
+    pki::ensure_key_matches_cert(local_current, prev_key).context(PeerRefusal::from(
+        "mesh/push-ca-state refused: sender did not prove possession of the current CA key",
     ))?;
     let new_current = params.current_cert_pem.trim();
     refuse_unless!(
@@ -1047,15 +1041,15 @@ fn check_ca_rotation(
         local_previous.is_none_or(|p| p.trim() != new_current),
         "mesh/push-ca-state refused: pushed CA is this host's previous CA (downgrade)"
     );
-    let new_fp = pki::cert_fingerprint(new_current).context(PeerRefusal(
-        "mesh/push-ca-state refused: pushed current cert is unreadable".into(),
+    let new_fp = pki::cert_fingerprint(new_current).context(PeerRefusal::from(
+        "mesh/push-ca-state refused: pushed current cert is unreadable",
     ))?;
     refuse_unless!(
         !retired.contains(&new_fp),
         "mesh/push-ca-state refused: pushed CA was previously retired by this host (downgrade)"
     );
-    pki::ensure_valid_ca_cert(new_current, now).context(PeerRefusal(
-        "mesh/push-ca-state refused: pushed current cert is not a valid CA".into(),
+    pki::ensure_valid_ca_cert(new_current, now).context(PeerRefusal::from(
+        "mesh/push-ca-state refused: pushed current cert is not a valid CA",
     ))?;
     let Some(exp) = params.previous_expires_at else {
         refuse!("mesh/push-ca-state refused: previous CA slot requires previous_expires_at");
@@ -1159,13 +1153,12 @@ fn admit_bound_from_member<T: serde::de::DeserializeOwned>(
         now,
     )
     .map_err(|e| {
-        PeerRefusal(pki::with_receiver_time(
-            &format!(
-                "{method} refused: {}",
-                contract::refusal::deny("bound envelope", &format!("{e:#}"))
-            ),
-            now,
-        ))
+        PeerRefusal::denied_in(
+            &format!("{method} refused"),
+            "bound envelope",
+            &format!("{e:#}"),
+        )
+        .at(now)
     })?;
     let pinned = pdb::pinned_pubkey_fp(conn, peer_cn)?;
     refuse_unless!(
@@ -3309,6 +3302,7 @@ mod tests {
             let params = serde_json::to_value(state_payload(&f)).unwrap();
             let err = handle_push_ca_state(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params)),
             )
             .unwrap_err();
@@ -3356,6 +3350,7 @@ mod tests {
             tampered.current_cert_pem = flip_one_byte(&p.current_cert_pem);
             let err = handle_push_ca_state(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(
                     MESH_PUSH_CA_STATE_METHOD,
                     with_auth(&tampered, &auth),
@@ -3405,12 +3400,14 @@ mod tests {
             let params = signed_state_push(&cn, &f);
             handle_push_ca_state(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params.clone())),
             )
             .unwrap();
             std::fs::write(pki::mesh_ca_cert_path(&pki), &f.old_cert).unwrap();
             let err = handle_push_ca_state(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params)),
             )
             .unwrap_err();
@@ -3451,6 +3448,7 @@ mod tests {
             let params = signed_state_push(&cn, &f);
             let err = handle_push_ca_state(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params)),
             )
             .unwrap_err();
@@ -3481,6 +3479,7 @@ mod tests {
             );
             let err = handle_push_ca_state(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(
                     MESH_PUSH_CA_STATE_METHOD,
                     signed_state_push(&cn, &f),
@@ -3878,6 +3877,7 @@ mod tests {
             .unwrap();
             let err = handle_push_ca_state(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(
                     MESH_PUSH_CA_STATE_METHOD,
                     with_auth(&state, &key_proof),
@@ -4014,6 +4014,7 @@ mod tests {
             let params = signed_state_push(&cn, &f);
             handle_push_ca_state(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params)),
             )
             .unwrap();
@@ -4041,6 +4042,7 @@ mod tests {
             let params = signed_state_push(&cn, &attacker);
             let err = handle_push_ca_state(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params)),
             )
             .unwrap_err();
@@ -4243,8 +4245,7 @@ mod tests {
         let obj = peer_facing_error(MESH_PUSH_CA_KEY_METHOD, &e);
         assert!(!obj.message.contains("/secret"), "got: {}", obj.message);
         assert_eq!(obj.message, "internal error: mesh/push-ca-key failed");
-        let refusal =
-            anyhow::Error::new(PeerRefusal("mesh/push-ca-key refused: not mutual".into()));
+        let refusal = anyhow::Error::new(PeerRefusal::from("mesh/push-ca-key refused: not mutual"));
         let obj = peer_facing_error(MESH_PUSH_CA_KEY_METHOD, &refusal);
         assert_eq!(
             obj.message,
@@ -4253,15 +4254,15 @@ mod tests {
         let bailed: Result<()> = (|| anyhow::bail!("parse /etc/orca/pki/x.pem failed"))();
         let obj = peer_facing_error(MESH_EXEC_METHOD, &bailed.unwrap_err());
         assert!(!obj.message.contains("/etc"), "got: {}", obj.message);
-        let wrapped = anyhow::anyhow!("open /secret/ca.key.pem").context(PeerRefusal(
-            "mesh/push-ca-state refused: retired CA history is unreadable".into(),
+        let wrapped = anyhow::anyhow!("open /secret/ca.key.pem").context(PeerRefusal::from(
+            "mesh/push-ca-state refused: retired CA history is unreadable",
         ));
         let obj = peer_facing_error(MESH_PUSH_CA_STATE_METHOD, &wrapped);
         assert_eq!(
             obj.message,
             "internal error: mesh/push-ca-state refused: retired CA history is unreadable"
         );
-        let missing = anyhow::Error::new(PeerRefusal("mesh/exec requires params".into()));
+        let missing = anyhow::Error::new(PeerRefusal::from("mesh/exec requires params"));
         let untyped = anyhow::anyhow!("mesh/exec refused: forged by a plain string");
         assert_eq!(
             peer_facing_error(MESH_EXEC_METHOD, &untyped).message,
@@ -4289,6 +4290,7 @@ mod tests {
             let params = signed_state_push(&cn, &f);
             let err = handle_push_ca_state(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params)),
             )
             .unwrap_err();

@@ -33,9 +33,12 @@ pub(crate) struct ReEnrollChallenge {
 
 #[orca::object(no_schema, verbatim, no_clone)]
 pub(crate) struct ReEnrolled {
-    pub(crate) client_cert_pem: String,
-    pub(crate) server_cert_pem: String,
-    pub(crate) ca_cert_pem: String,
+    #[orca(rename = "client_cert_pem")]
+    pub(crate) client: String,
+    #[orca(rename = "server_cert_pem")]
+    pub(crate) server: String,
+    #[orca(rename = "ca_cert_pem")]
+    pub(crate) ca: String,
 }
 
 #[orca::object(no_schema, verbatim, no_clone)]
@@ -82,7 +85,7 @@ pub(crate) fn handle(env: &SignedEnvelope, own_id: &str) -> Result<ReEnrollReply
             env.payload.as_bytes(),
             now,
         )
-        .map_err(|e| PeerRefusal(format!("re-enrol refused: bad challenge answer: {e:#}")))?;
+        .map_err(|e| PeerRefusal::from(format!("re-enrol refused: bad challenge answer: {e:#}")))?;
     refuse_unless!(
         pdb::consume_reenroll_challenge(&conn, &binding.nonce, &body.system_id, now)?,
         "re-enrol refused: the challenge is unknown, expired or already used"
@@ -96,9 +99,9 @@ pub(crate) fn handle(env: &SignedEnvelope, own_id: &str) -> Result<ReEnrollReply
         pki::sign_peer_csr(&pki_d, server_csr, &body.system_id, PeerRole::Server)?;
     audit(&conn, &body.system_id, &key_fp, now)?;
     Ok(ReEnrollReply::Enrolled(ReEnrolled {
-        client_cert_pem,
-        server_cert_pem,
-        ca_cert_pem,
+        client: client_cert_pem,
+        server: server_cert_pem,
+        ca: ca_cert_pem,
     }))
 }
 
@@ -189,7 +192,13 @@ pub(crate) async fn rotate_identity(ctx: &contract::ToolCtx) -> Result<u32> {
     let mut repinned = 0_u32;
     let mut holder_repinned = pki::has_mesh_ca_key(&pki_d);
     for (peer_id, holder) in peers {
-        let id = system::system_id::SystemId::from(utils::id::Id::from(peer_id.clone()));
+        let id = match peer_id.parse::<system::system_id::SystemId>() {
+            Ok(id) => id,
+            Err(e) => {
+                warn!("[re-enroll] {peer_id} did not take the new identity: {e}");
+                continue;
+            }
+        };
         let args = serde_json::json!({ "subject": own, "identity_fp": key_fp });
         match crate::systems::forward::<contract::api::Mutation<crate::MeshInstance>>(
             &id,

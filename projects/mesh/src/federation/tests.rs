@@ -192,50 +192,64 @@ fn a_revoked_invite_cannot_be_redeemed() {
     assert_eq!(code(&err), "federation.invite_used");
 }
 
-#[test]
-fn cached_rows_carry_their_home_mesh() {
-    let mut cache = RemoteCache::default();
-    cache.apply(
-        "b",
-        Grantable::Workloads,
-        "w2",
-        ChangeOp::Upsert,
-        Some(serde_json::json!({ "id": "w2" })),
-    );
-    cache.apply(
-        "c",
-        Grantable::Workloads,
-        "w3",
-        ChangeOp::Upsert,
-        Some(serde_json::json!({ "id": "w3" })),
-    );
-    assert_eq!(cached(&cache, "b"), ["w2@b"]);
-    assert_eq!(cached(&cache, "c"), ["w3@c"]);
-    cache.apply("b", Grantable::Workloads, "w2", ChangeOp::Delete, None);
-    assert!(cached(&cache, "b").is_empty());
+fn change(
+    resource: Grantable,
+    id: &str,
+    op: ChangeOp,
+    value: Option<utils::json::ReplicaJson>,
+) -> super::unified::RowChange {
+    super::unified::RowChange {
+        resource,
+        id: id.to_owned(),
+        op,
+        value,
+    }
+}
+
+fn cached(cache: &RemoteCache, mesh: &str) -> Vec<String> {
+    cache
+        .values(Grantable::Workloads, mesh)
+        .iter()
+        .map(|v| {
+            format!(
+                "{}@{}",
+                v["id"].as_str().unwrap_or_default(),
+                v["mesh"].as_str().unwrap_or_default()
+            )
+        })
+        .collect()
 }
 
 #[test]
-fn a_revoke_evicts_the_mesh_from_the_cache() {
+fn the_remote_cache_keeps_each_mesh_apart() {
     let mut cache = RemoteCache::default();
+    let row = |id: &str| Some(serde_json::json!({ "id": id }));
     cache.apply(
         "b",
-        Grantable::Workloads,
-        "w2",
-        ChangeOp::Upsert,
-        Some(serde_json::json!({ "id": "w2" })),
+        change(Grantable::Workloads, "w2", ChangeOp::Upsert, row("w2")),
+    );
+    cache.apply(
+        "b",
+        change(Grantable::Workloads, "w4", ChangeOp::Upsert, row("w4")),
     );
     cache.apply(
         "c",
-        Grantable::Workloads,
-        "w3",
-        ChangeOp::Upsert,
-        Some(serde_json::json!({ "id": "w3" })),
+        change(Grantable::Workloads, "w3", ChangeOp::Upsert, row("w3")),
     );
+    assert_eq!(cached(&cache, "b"), ["w2@b", "w4@b"]);
+    assert_eq!(cached(&cache, "c"), ["w3@c"]);
+    cache.apply(
+        "b",
+        change(Grantable::Workloads, "w2", ChangeOp::Delete, None),
+    );
+    assert_eq!(cached(&cache, "b"), ["w4@b"]);
     cache.forget("b");
     assert!(cached(&cache, "b").is_empty());
     assert_eq!(cached(&cache, "c"), ["w3@c"]);
-    cache.apply("c", Grantable::Workloads, "", ChangeOp::Resync, None);
+    cache.apply(
+        "c",
+        change(Grantable::Workloads, "", ChangeOp::Resync, None),
+    );
     assert!(cached(&cache, "c").is_empty());
 }
 
@@ -327,30 +341,133 @@ fn the_meshes_writes_require_step_up() {
         assert!(matches!(
             <CreateTool<MeshView> as contract::OrcaToolDef>::RISK,
             contract::Risk::High
-        ))
+        ));
     };
     const {
         assert!(matches!(
             <PatchTool<MeshView> as contract::OrcaToolDef>::RISK,
             contract::Risk::High
-        ))
+        ));
     };
     const {
         assert!(matches!(
             <DeleteTool<MeshView> as contract::OrcaToolDef>::RISK,
             contract::Risk::High
-        ))
+        ));
     };
     const {
         assert!(matches!(
             <GetTool<MeshView> as contract::OrcaToolDef>::RISK,
             contract::Risk::Low
-        ))
+        ));
     };
     const {
         assert!(matches!(
             <SubPostTool<Invite> as contract::OrcaToolDef>::RISK,
             contract::Risk::High
-        ))
+        ));
     };
+}
+
+fn member_pki() -> std::path::PathBuf {
+    let pki = contract::config::paths::pki_dir().unwrap();
+    if !pki::mesh_server_cert_path(&pki).exists() {
+        pki::init_mesh_ca(&pki, "member-a").unwrap();
+    }
+    pki
+}
+
+async fn in_db<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
+    member_pki();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orca.db");
+    db::open_unencrypted(&path).unwrap();
+    db::with_db_path(path, test()).await;
+}
+
+fn link_row(id: &str) -> super::rows::LinkRow {
+    super::rows::sealed_link(
+        &member_pki(),
+        super::rows::LinkRow {
+            id: id.to_owned(),
+            local_mesh: "a".to_owned(),
+            anchor: serde_json::to_string(&anchor("b", 2)).unwrap(),
+            created_at: "2026-12-31T00:00:00Z".to_owned(),
+            revoked_at: None,
+            updated_at: "2026-12-31T00:00:00Z".to_owned(),
+            sealed_by: String::new(),
+            sealed_at: "2026-12-31T00:00:00Z".to_owned(),
+            seal: String::new(),
+        },
+    )
+    .unwrap()
+}
+
+fn grant_row(id: &str) -> super::rows::GrantRow {
+    let grant = linked().inbound.unwrap();
+    super::rows::sealed_grant(
+        &member_pki(),
+        super::rows::GrantRow {
+            id: id.to_owned(),
+            link_id: "link-1".to_owned(),
+            inbound: true,
+            signed_grant: serde_json::to_string(&grant).unwrap(),
+            revoked_at: None,
+            updated_at: "2026-12-31T00:00:00Z".to_owned(),
+            sealed_by: String::new(),
+            sealed_at: "2026-12-31T00:00:00Z".to_owned(),
+            seal: String::new(),
+        },
+    )
+    .unwrap()
+}
+
+fn replicate<T: serde::Serialize>(table: &str, rows: &[T]) {
+    let bundle = std::iter::once((table.to_owned(), serde_json::to_value(rows).unwrap())).collect();
+    db::replicate_engine::merge_into_local("member-b", bundle).unwrap();
+}
+
+fn ids_in(table: &str) -> Vec<String> {
+    let conn = db::open_default().unwrap();
+    let mut ids = conn
+        .prepare(&format!("SELECT id FROM {table}"))
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn a_tampered_link_row_is_refused() {
+    in_db(|| async {
+        let mut tampered = link_row("tampered");
+        tampered.anchor = serde_json::to_string(&anchor("evil", 9)).unwrap();
+        let mut unsealed = link_row("unsealed");
+        unsealed.seal = String::new();
+        replicate(
+            super::rows::LINKS,
+            &[link_row("sealed"), tampered, unsealed],
+        );
+        assert_eq!(ids_in(super::rows::LINKS), ["sealed"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_tampered_grant_row_is_refused() {
+    in_db(|| async {
+        let mut tampered = grant_row("tampered");
+        tampered.link_id = "link-2".to_owned();
+        let mut flipped = grant_row("flipped");
+        flipped.inbound = false;
+        replicate(
+            super::rows::GRANTS,
+            &[grant_row("sealed"), tampered, flipped],
+        );
+        assert_eq!(ids_in(super::rows::GRANTS), ["sealed"]);
+    })
+    .await;
 }

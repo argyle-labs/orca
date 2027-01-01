@@ -15,11 +15,6 @@ pub(crate) fn now_for(peer: &str) -> i64 {
     utils::time::now().unix_seconds() + offset(peer)
 }
 
-#[cfg(test)]
-pub(crate) fn assume(peer: &str, offset: i64) {
-    OFFSETS.lock().unwrap().insert(peer.to_owned(), offset);
-}
-
 pub(crate) fn learn(peer: &str, err: &anyhow::Error) -> bool {
     let Some(receiver_now) = pki::receiver_time_in(&format!("{err:#}")) else {
         return false;

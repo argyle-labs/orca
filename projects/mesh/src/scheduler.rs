@@ -82,8 +82,6 @@ pub(crate) fn self_advertised_addrs() -> Vec<String> {
         .collect()
 }
 
-use utils::time::now_secs_since_epoch as now_secs;
-
 #[cfg(test)]
 mod tests {
     use super::*;

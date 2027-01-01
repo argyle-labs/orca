@@ -18,7 +18,6 @@ use crate::mcp::{FederatedTools, RpcCaller, RpcContext, build_tool_ctx, handle_j
 
 struct Channels {
     ctx: ToolCtx,
-    config: Config,
     pool: ::mcp::client::McpPool,
 }
 
@@ -26,10 +25,10 @@ impl Channels {
     fn new() -> Self {
         ::model::ensure_crypto_provider();
         let config = Config::sandboxed();
-        let mut ctx = build_tool_ctx(Arc::new(config.clone()));
-        ctx.register_service(DaemonEndpoint::at("http://127.0.0.1:1"));
         let pool = ::mcp::client::McpPool::new_with_db(config.db_path.clone(), &config.env);
-        Self { ctx, config, pool }
+        let mut ctx = build_tool_ctx(Arc::new(config));
+        ctx.register_service(DaemonEndpoint::at("http://127.0.0.1:1"));
+        Self { ctx, pool }
     }
 
     async fn rest(&self, method: &str, uri: &str, body: &str) -> (StatusCode, Vec<u8>) {
@@ -65,7 +64,6 @@ impl Channels {
             &RpcContext {
                 tool_ctx: &self.ctx,
                 pool: &self.pool,
-                config: &self.config,
             },
             &mut FederatedTools::default(),
             RpcCaller {

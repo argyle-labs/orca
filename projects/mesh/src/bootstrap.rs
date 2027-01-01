@@ -146,7 +146,7 @@ fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> RpcRe
                     id,
                     peer_facing_error(
                         method,
-                        &anyhow::Error::new(PeerRefusal(format!(
+                        &anyhow::Error::new(PeerRefusal::from(format!(
                             "{method} refused: malformed signed envelope: {e}"
                         ))),
                     ),
@@ -649,29 +649,6 @@ mod tests {
         assert!(s.contains(r#""ca_cert_pem":"CA""#));
         assert!(s.contains(r#""inviter_peer_id":"host-g""#));
         assert!(s.contains(r#""mesh_id":"p1""#));
-    }
-
-    #[test]
-    fn refresh_cert_bootstrap_result_serializes_all_fields() {
-        let r = RefreshCertBootstrapResult {
-            client: "C".into(),
-            server: "S".into(),
-            ca: "A".into(),
-        };
-        let s = serde_json::to_string(&r).unwrap();
-        assert_eq!(
-            s,
-            r#"{"client_cert_pem":"C","server_cert_pem":"S","ca_cert_pem":"A"}"#
-        );
-    }
-
-    #[test]
-    fn refresh_cert_bootstrap_body_deserializes() {
-        let json = r#"{"joiner_hostname":"xyz789","csr_client_pem":"CC","csr_server_pem":"SS"}"#;
-        let body: RefreshCertBootstrapBody = serde_json::from_str(json).unwrap();
-        assert_eq!(body.joiner_hostname, "xyz789");
-        assert_eq!(body.csr_client_pem, "CC");
-        assert_eq!(body.csr_server_pem, "SS");
     }
 
     #[test]

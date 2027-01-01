@@ -31,10 +31,7 @@ pub struct GrantBody {
     pub issued_at: i64,
 }
 
-#[orca::object(
-    no_schema,
-    description = "A grant and the envelope its grantor signed it in."
-)]
+#[orca::object(no_schema)]
 pub struct SignedGrant {
     pub body: GrantBody,
     pub envelope: pki::SignedEnvelope,
@@ -174,7 +171,7 @@ impl Link {
         Ok(())
     }
 
-    pub fn revoke(&mut self) {
+    pub const fn revoke(&mut self) {
         self.revoked = true;
     }
 
@@ -208,7 +205,7 @@ impl Link {
                 ));
             }
         }
-        let resource = Grantable::parse(resource)?;
+        let resource = Grantable::granted(resource)?;
         let verb = GrantVerb::for_method(method);
         if !allows(self.granted(), resource, verb) {
             return Err(refused(

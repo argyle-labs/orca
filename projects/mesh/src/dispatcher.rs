@@ -12,9 +12,15 @@ use utils::sync::LockExt;
 static CTX: Mutex<Option<Arc<ToolCtx>>> = Mutex::new(None);
 
 pub fn install(ctx: Arc<ToolCtx>) {
-    let mut guard = CTX.locked();
-    if guard.is_none() {
-        *guard = Some(ctx);
+    let first = {
+        let mut guard = CTX.locked();
+        let first = guard.is_none();
+        if first {
+            *guard = Some(ctx);
+        }
+        first
+    };
+    if first {
         crate::federation::install();
     }
 }

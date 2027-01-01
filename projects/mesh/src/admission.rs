@@ -89,14 +89,16 @@ impl HandshakeGate {
     }
 
     pub(crate) fn try_acquire(&'static self, source: IpAddr) -> Option<HandshakePermit> {
-        let mut in_flight = self.in_flight.locked();
-        let count = in_flight.entry(source).or_default();
-        if *count >= self.max {
-            return None;
-        }
-        *count += 1;
-        Some(HandshakePermit { gate: self, source })
+        let admitted = take_slot(&mut self.in_flight.locked(), source, self.max);
+        admitted.then_some(HandshakePermit { gate: self, source })
     }
+}
+
+fn take_slot(in_flight: &mut BTreeMap<IpAddr, usize>, source: IpAddr, max: usize) -> bool {
+    let count = in_flight.entry(source).or_default();
+    let admitted = *count < max;
+    *count += usize::from(admitted);
+    admitted
 }
 
 impl Drop for HandshakePermit {

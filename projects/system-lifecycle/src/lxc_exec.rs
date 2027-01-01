@@ -1,3 +1,4 @@
+use contract::OrcaError;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -37,13 +38,14 @@ pub struct LxcExecOp {
     pub argv: Vec<String>,
 }
 
-#[orca::object(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim, no_clone)]
 pub struct LxcExecResult {
     pub success: bool,
     pub exit_code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-    pub error: String,
+    #[orca(optional)]
+    pub error: Option<OrcaError>,
     pub stdout_b64: String,
     pub stderr_b64: String,
     pub stdout_len: usize,
@@ -55,9 +57,9 @@ pub struct LxcExecResult {
 pub use plugin_toolkit::lxc_exec::Truncation;
 
 impl LxcExecResult {
-    fn refused(msg: impl Into<String>) -> Self {
+    fn refused(msg: impl Into<OrcaError>) -> Self {
         Self {
-            error: msg.into(),
+            error: Some(msg.into()),
             ..Default::default()
         }
     }
@@ -68,7 +70,7 @@ impl LxcExecResult {
             exit_code: status.code(),
             stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
             stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
-            error: String::new(),
+            error: None,
             stdout_b64: utils::encoding::base64_encode(&stdout.bytes),
             stderr_b64: utils::encoding::base64_encode(&stderr.bytes),
             stdout_len: stdout.bytes.len(),
@@ -291,7 +293,7 @@ const SENSITIVE_PATHS: &[&str] = &[
     "/proc",
 ];
 
-fn resolve_command(prog: &str) -> Result<&'static str, String> {
+fn resolve_command(prog: &str) -> Result<&'static str, OrcaError> {
     let found = if prog.contains('/') {
         ALLOWED_COMMANDS.iter().copied().find(|name| {
             COMMAND_DIRS
@@ -302,7 +304,7 @@ fn resolve_command(prog: &str) -> Result<&'static str, String> {
         ALLOWED_COMMANDS.iter().copied().find(|name| *name == prog)
     };
     found.ok_or_else(|| {
-        contract::refusal::deny(
+        contract::refusal::denied(
             "lxc-exec",
             &format!(
                 "refused command '{prog}': not on the lxc-exec allowlist ({})",
@@ -325,11 +327,13 @@ fn short_flags(arg: &str) -> Option<&str> {
         .filter(|rest| !rest.is_empty() && !rest.starts_with('-'))
 }
 
-fn refuse(cmd: &str, arg: &str) -> Result<(), String> {
-    Err(format!("refused {cmd} argument '{arg}'"))
+fn refuse(cmd: &str, arg: &str) -> Result<(), OrcaError> {
+    Err(OrcaError::invalid(format!(
+        "refused {cmd} argument '{arg}'"
+    )))
 }
 
-fn check_apt(cmd: &str, args: &[String]) -> Result<(), String> {
+fn check_apt(cmd: &str, args: &[String]) -> Result<(), OrcaError> {
     let mut subcommand = false;
     for arg in args {
         if arg.contains("::") {
@@ -355,7 +359,7 @@ fn check_apt(cmd: &str, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn check_dpkg(args: &[String]) -> Result<(), String> {
+fn check_dpkg(args: &[String]) -> Result<(), OrcaError> {
     let mut action = false;
     for arg in args.iter().filter(|arg| is_option(arg)) {
         if DPKG_DENIED_LONG.contains(&long_name(arg))
@@ -368,11 +372,13 @@ fn check_dpkg(args: &[String]) -> Result<(), String> {
     if action {
         Ok(())
     } else {
-        Err("refused dpkg: only read-only query actions are allowed".to_owned())
+        Err(OrcaError::invalid(
+            "refused dpkg: only read-only query actions are allowed",
+        ))
     }
 }
 
-fn check_dpkg_query(args: &[String]) -> Result<(), String> {
+fn check_dpkg_query(args: &[String]) -> Result<(), OrcaError> {
     args.iter()
         .find(|arg| DPKG_DENIED_LONG.contains(&long_name(arg)))
         .map_or(Ok(()), |arg| refuse("dpkg-query", arg))
@@ -380,7 +386,7 @@ fn check_dpkg_query(args: &[String]) -> Result<(), String> {
 
 pub const RPM_QA_FORMAT: &str = "%{NAME}\t%{EPOCH}:%{VERSION}-%{RELEASE}\n";
 
-fn check_rpm(args: &[String]) -> Result<(), String> {
+fn check_rpm(args: &[String]) -> Result<(), OrcaError> {
     match args
         .iter()
         .map(String::as_str)
@@ -389,7 +395,7 @@ fn check_rpm(args: &[String]) -> Result<(), String> {
     {
         ["-qa"] => Ok(()),
         ["-qa", "--qf", format] if *format == RPM_QA_FORMAT => Ok(()),
-        _ => Err(contract::refusal::deny(
+        _ => Err(contract::refusal::denied(
             "lxc-exec",
             &format!(
                 "refused rpm {}: only `rpm -qa` (optionally with the package-list --qf) is allowed",
@@ -399,7 +405,7 @@ fn check_rpm(args: &[String]) -> Result<(), String> {
     }
 }
 
-fn check_systemctl(args: &[String]) -> Result<(), String> {
+fn check_systemctl(args: &[String]) -> Result<(), OrcaError> {
     let mut subcommand = false;
     for arg in args {
         if let Some(flags) = short_flags(arg) {
@@ -420,7 +426,7 @@ fn check_systemctl(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn check_apk(args: &[String]) -> Result<(), String> {
+fn check_apk(args: &[String]) -> Result<(), OrcaError> {
     let mut subcommand = None;
     for arg in args {
         if is_option(arg) {
@@ -439,7 +445,7 @@ fn check_apk(args: &[String]) -> Result<(), String> {
     }
     match subcommand {
         Some(_) => Ok(()),
-        None => Err("refused apk: needs a subcommand".to_owned()),
+        None => Err(OrcaError::invalid("refused apk: needs a subcommand")),
     }
 }
 
@@ -447,7 +453,7 @@ fn is_rc_name(arg: &str) -> bool {
     !arg.is_empty() && !arg.contains('/') && !arg.starts_with('.')
 }
 
-fn check_rc_service(args: &[String]) -> Result<(), String> {
+fn check_rc_service(args: &[String]) -> Result<(), OrcaError> {
     let mut positionals = Vec::new();
     for arg in args {
         if is_option(arg) {
@@ -463,7 +469,7 @@ fn check_rc_service(args: &[String]) -> Result<(), String> {
         [] if listing => Ok(()),
         [service] if is_rc_name(service) && !listing => Ok(()),
         [service, action] if is_rc_name(service) && RC_SERVICE_ACTIONS.contains(action) => Ok(()),
-        _ => Err(contract::refusal::deny(
+        _ => Err(contract::refusal::denied(
             "lxc-exec",
             &format!(
                 "refused rc-service {}: needs <service> <{}>",
@@ -474,7 +480,7 @@ fn check_rc_service(args: &[String]) -> Result<(), String> {
     }
 }
 
-fn check_rc_update(args: &[String]) -> Result<(), String> {
+fn check_rc_update(args: &[String]) -> Result<(), OrcaError> {
     let mut subcommand = false;
     for arg in args {
         if is_option(arg) {
@@ -494,7 +500,7 @@ fn check_rc_update(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn check_rc_status(args: &[String]) -> Result<(), String> {
+fn check_rc_status(args: &[String]) -> Result<(), OrcaError> {
     args.iter()
         .find(|arg| {
             if is_option(arg) {
@@ -506,7 +512,7 @@ fn check_rc_status(args: &[String]) -> Result<(), String> {
         .map_or(Ok(()), |arg| refuse("rc-status", arg))
 }
 
-fn check_find(args: &[String]) -> Result<(), String> {
+fn check_find(args: &[String]) -> Result<(), OrcaError> {
     const VALUE_OPTIONS: &[&str] = &[
         "-maxdepth",
         "-mindepth",
@@ -527,7 +533,9 @@ fn check_find(args: &[String]) -> Result<(), String> {
         if expect_path_value {
             expect_path_value = false;
             if is_sensitive_path(arg) {
-                return Err(format!("refused find path '{arg}': sensitive"));
+                return Err(OrcaError::invalid(format!(
+                    "refused find path '{arg}': sensitive"
+                )));
             }
             continue;
         }
@@ -550,17 +558,17 @@ fn check_find(args: &[String]) -> Result<(), String> {
             continue;
         }
         if !arg.starts_with('/') || is_sensitive_path(arg) {
-            return Err(format!(
+            return Err(OrcaError::invalid(format!(
                 "refused find path '{arg}': must be absolute and not sensitive"
-            ));
+            )));
         }
     }
     Ok(())
 }
 
-fn check_update(prog: &str, args: &[String]) -> Result<(), String> {
+fn check_update(prog: &str, args: &[String]) -> Result<(), OrcaError> {
     if prog != COMMUNITY_UPDATER {
-        return Err(contract::refusal::deny(
+        return Err(contract::refusal::denied(
             "lxc-exec",
             &format!("refused command '{prog}': the updater runs only as {COMMUNITY_UPDATER}"),
         ));
@@ -588,7 +596,7 @@ fn is_sensitive_path(path: &str) -> bool {
         || (path.starts_with("/etc/ssh/") && path.contains("_key") && !has_extension(path, "pub"))
 }
 
-fn check_read(cmd: &str, args: &[String]) -> Result<(), String> {
+fn check_read(cmd: &str, args: &[String]) -> Result<(), OrcaError> {
     let path = args.iter().find(|arg| {
         !is_option(arg)
             && arg.as_str() != "--"
@@ -596,13 +604,13 @@ fn check_read(cmd: &str, args: &[String]) -> Result<(), String> {
             && (!arg.starts_with('/') || is_sensitive_path(arg))
     });
     path.map_or(Ok(()), |arg| {
-        Err(format!(
+        Err(OrcaError::invalid(format!(
             "refused {cmd} path '{arg}': must be absolute and not sensitive"
-        ))
+        )))
     })
 }
 
-pub fn validate(op: &LxcExecOp) -> Result<(), String> {
+pub fn validate(op: &LxcExecOp) -> Result<(), OrcaError> {
     let prog = op
         .argv
         .first()
@@ -694,23 +702,24 @@ impl std::fmt::Debug for LxcPushOp {
     }
 }
 
-#[orca::object(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim, no_clone)]
 pub struct LxcPushResult {
     pub ok: bool,
-    pub error: String,
+    #[orca(optional)]
+    pub error: Option<OrcaError>,
 }
 
 impl LxcPushResult {
     const fn ok() -> Self {
         Self {
             ok: true,
-            error: String::new(),
+            error: None,
         }
     }
-    fn refused(msg: impl Into<String>) -> Self {
+    fn refused(msg: impl Into<OrcaError>) -> Self {
         Self {
             ok: false,
-            error: msg.into(),
+            error: Some(msg.into()),
         }
     }
 }
@@ -764,12 +773,16 @@ fn split_owner(owner: Option<&str>) -> Option<(String, Option<String>)> {
     }
 }
 
-fn validate_push_path(path: &str) -> Result<(), String> {
+fn validate_push_path(path: &str) -> Result<(), OrcaError> {
     if !path.starts_with('/') {
-        return Err(format!("guest path '{path}' is not absolute"));
+        return Err(OrcaError::invalid(format!(
+            "guest path '{path}' is not absolute"
+        )));
     }
     if path.split('/').any(|seg| seg == "..") {
-        return Err(format!("guest path '{path}' contains a '..' component"));
+        return Err(OrcaError::invalid(format!(
+            "guest path '{path}' contains a '..' component"
+        )));
     }
     let path = normalize_guest_path(path);
     let path = path.as_str();
@@ -779,7 +792,7 @@ fn validate_push_path(path: &str) -> Result<(), String> {
     if !PUSH_ALLOWED_PREFIXES.iter().any(|p| path.starts_with(p))
         && !PUSH_ALLOWED_FILES.contains(&path)
     {
-        return Err(contract::refusal::deny(
+        return Err(contract::refusal::denied(
             "lxc-push",
             &format!(
                 "guest path '{path}' is outside the lxc-push allowlist ({})",
@@ -791,7 +804,9 @@ fn validate_push_path(path: &str) -> Result<(), String> {
         .iter()
         .any(|p| path.starts_with(p) || path == p.trim_end_matches('/'));
     if is_sensitive_path(path) || denied {
-        return Err(format!("guest path '{path}' is a protected location"));
+        return Err(OrcaError::invalid(format!(
+            "guest path '{path}' is a protected location"
+        )));
     }
     Ok(())
 }
@@ -882,23 +897,27 @@ pub async fn execute_privileged_lxc_push(op: LxcPushOp) -> LxcPushResult {
     }
 }
 
-async fn push_into_guest(op: &LxcPushOp) -> Result<(), String> {
+async fn push_into_guest(op: &LxcPushOp) -> Result<(), OrcaError> {
     validate_push_path(&op.path)?;
     if op.contents.len() > LXC_PUSH_MAX_BYTES {
         return Err(format!(
             "contents {} bytes exceeds the {LXC_PUSH_MAX_BYTES}-byte push cap",
             op.contents.len()
-        ));
+        )
+        .into());
     }
     let push = utils::privileged::host_command("pct").map_err(|e| e.to_string())?;
     if guest_path_is_symlink(op.vmid, &op.path).await {
         return Err(format!(
             "guest path '{}' is a symlink; refusing to follow it",
             op.path
-        ));
+        )
+        .into());
     }
     let staged = stage_push_contents(&push_staging_dir()?, &op.contents)?;
-    run_pct_push(push, &pct_push_argv(op, &staged.0)).await
+    run_pct_push(push, &pct_push_argv(op, &staged.0))
+        .await
+        .map_err(OrcaError::from)
 }
 
 fn stage_push_contents(dir: &std::path::Path, contents: &[u8]) -> Result<TempFileGuard, String> {
@@ -975,6 +994,10 @@ async fn run_pct_push(mut push: Command, argv: &[String]) -> Result<(), String> 
 mod tests {
     use super::*;
 
+    fn why(error: Option<&OrcaError>) -> &str {
+        error.map_or("", |e| e.message.as_str())
+    }
+
     fn sh(script: &str) -> Command {
         let mut cmd = Command::from(utils::command::new("sh"));
         cmd.args(["-c", script]);
@@ -1022,7 +1045,7 @@ mod tests {
     async fn a_timeout_kills_the_child() {
         let started = std::time::Instant::now();
         let r = run_capped(sh("sleep 30"), "sh", Duration::from_millis(200), 1024).await;
-        assert!(r.error.contains("timed out"), "{r:?}");
+        assert!(why(r.error.as_ref()).contains("timed out"), "{r:?}");
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
@@ -1143,21 +1166,21 @@ mod tests {
             ],
         })
         .unwrap_err();
-        assert!(err.contains("find"), "{err}");
+        assert!(err.message.contains("find"), "{err}");
 
         let err = validate(&LxcExecOp {
             vmid: 100,
             argv: vec!["find".into(), "/tmp".into(), "-delete".into()],
         })
         .unwrap_err();
-        assert!(err.contains("find"), "{err}");
+        assert!(err.message.contains("find"), "{err}");
 
         let err = validate(&LxcExecOp {
             vmid: 100,
             argv: vec!["find".into(), "/root".into(), "-name".into(), "*".into()],
         })
         .unwrap_err();
-        assert!(err.contains("sensitive"), "{err}");
+        assert!(err.message.contains("sensitive"), "{err}");
 
         let err = validate(&LxcExecOp {
             vmid: 100,
@@ -1169,7 +1192,7 @@ mod tests {
             ],
         })
         .unwrap_err();
-        assert!(err.contains("sensitive"), "{err}");
+        assert!(err.message.contains("sensitive"), "{err}");
     }
 
     #[test]
@@ -1179,17 +1202,17 @@ mod tests {
             argv: vec!["/bin/sh".into(), "-c".into(), "rm -rf /".into()],
         })
         .unwrap_err();
-        assert!(err.contains("permission denied (ref "), "{err}");
+        assert!(err.message.contains("permission denied (ref "), "{err}");
 
         let err = validate(&LxcExecOp {
             vmid: 113,
             argv: vec![],
         })
         .unwrap_err();
-        assert!(err.contains("empty argv"), "{err}");
+        assert!(err.message.contains("empty argv"), "{err}");
     }
 
-    fn check(argv: &[&str]) -> Result<(), String> {
+    fn check(argv: &[&str]) -> Result<(), OrcaError> {
         validate(&LxcExecOp {
             vmid: 100,
             argv: argv.iter().map(ToString::to_string).collect(),
@@ -1525,7 +1548,11 @@ mod tests {
         })
         .await;
         assert!(!res.ok);
-        assert!(res.error.contains("not absolute"), "{}", res.error);
+        assert!(
+            why(res.error.as_ref()).contains("not absolute"),
+            "{}",
+            why(res.error.as_ref())
+        );
     }
 
     #[tokio::test]
@@ -1537,9 +1564,9 @@ mod tests {
         .await;
         assert!(!res.success);
         assert!(
-            res.error.contains("permission denied (ref "),
+            why(res.error.as_ref()).contains("permission denied (ref "),
             "{}",
-            res.error
+            why(res.error.as_ref())
         );
         assert_eq!(res.exit_code, None);
     }
@@ -1553,9 +1580,9 @@ mod tests {
         .await;
         assert!(!res.success);
         assert!(
-            res.error.contains("refusing to run host-mutating `pct`"),
+            why(res.error.as_ref()).contains("refusing to run host-mutating `pct`"),
             "{}",
-            res.error
+            why(res.error.as_ref())
         );
     }
 
@@ -1571,9 +1598,9 @@ mod tests {
         .await;
         assert!(!res.ok);
         assert!(
-            res.error.contains("refusing to run host-mutating `pct`"),
+            why(res.error.as_ref()).contains("refusing to run host-mutating `pct`"),
             "{}",
-            res.error
+            why(res.error.as_ref())
         );
     }
 }

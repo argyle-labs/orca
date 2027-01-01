@@ -10,6 +10,7 @@ use tokio::sync::Notify;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tracing::warn;
 use utils::BoxFuture;
+use utils::json::JsonRpcValue;
 use utils::sync::LockExt;
 use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
 use wire::mesh_frame::read_message;
@@ -92,6 +93,7 @@ fn build_invite_acceptor(pki_dir: &Path) -> Result<TlsAcceptor> {
     )))
 }
 
+#[must_use]
 pub fn spawn_invite_listener(pki_dir: &Path) -> tokio::task::JoinHandle<()> {
     crate::join_listener::spawn_surface(&INVITE, pki_dir)
 }
@@ -121,11 +123,11 @@ pub(crate) fn courier(anchor: TrustAnchor, frame: Frame) -> BoxFuture<'static, R
 pub(crate) fn requester(
     anchor: TrustAnchor,
     frame: Frame,
-) -> BoxFuture<'static, Result<serde_json::Value>> {
+) -> BoxFuture<'static, Result<JsonRpcValue>> {
     Box::pin(request(anchor, frame))
 }
 
-async fn request(anchor: TrustAnchor, frame: Frame) -> Result<serde_json::Value> {
+async fn request(anchor: TrustAnchor, frame: Frame) -> Result<JsonRpcValue> {
     if let Some(link_id) = link_of(&frame) {
         anyhow::ensure!(
             crate::federation::admits(link_id, &anchor.ca_fp),
@@ -155,8 +157,8 @@ async fn request(anchor: TrustAnchor, frame: Frame) -> Result<serde_json::Value>
 async fn deliver(
     connector: &TlsConnector,
     route: &str,
-    params: serde_json::Value,
-) -> Result<serde_json::Value> {
+    params: JsonRpcValue,
+) -> Result<JsonRpcValue> {
     let (host, port) = pki::parse_peer_addr(route, db::ports::mesh_port())?;
     let tcp = tokio::time::timeout(
         FEDERATION_TIMEOUT,
@@ -233,10 +235,10 @@ async fn serve_frames(
 }
 
 async fn receive(
-    params: Option<serde_json::Value>,
+    params: Option<JsonRpcValue>,
     ca_fp: &str,
     inbound: Inbound,
-) -> Result<serde_json::Value> {
+) -> Result<JsonRpcValue> {
     let frame: Frame = serde_json::from_value(params.context("a federation frame is required")?)?;
     let handshake = matches!(frame, Frame::Handshake(_));
     anyhow::ensure!(

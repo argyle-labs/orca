@@ -21,6 +21,9 @@ const RECHECK_EVERY: Duration = Duration::from_secs(30);
 const ATTEMPTS_PER_SOURCE: usize = 5;
 const ATTEMPTS_GLOBAL: usize = 30;
 
+pub(crate) type ServeConnection =
+    fn(TlsStream<TcpStream>, SocketAddr) -> BoxFuture<'static, Result<()>>;
+
 pub(crate) struct WindowedSurface {
     pub(crate) name: &'static str,
     pub(crate) port_offset: u16,
@@ -30,7 +33,7 @@ pub(crate) struct WindowedSurface {
     pub(crate) closes_at: fn() -> Option<i64>,
     pub(crate) admit: fn(IpAddr) -> bool,
     pub(crate) acceptor: fn(&Path) -> Result<TlsAcceptor>,
-    pub(crate) serve: fn(TlsStream<TcpStream>, SocketAddr) -> BoxFuture<'static, Result<()>>,
+    pub(crate) serve: ServeConnection,
     pub(crate) set_open: fn(bool),
 }
 
@@ -69,9 +72,8 @@ fn join_closes_at() -> Option<i64> {
         .unwrap_or_default()
 }
 
-#[must_use]
-pub fn join_surface(window_open: bool, roster_member: bool) -> Option<BootstrapSurface> {
-    match (window_open, roster_member) {
+const fn join_surface(closes_at: Option<i64>, roster_member: bool) -> Option<BootstrapSurface> {
+    match (closes_at.is_some(), roster_member) {
         (true, true) => Some(BootstrapSurface::JoinOrReEnroll),
         (true, false) => Some(BootstrapSurface::Join),
         (false, true) => Some(BootstrapSurface::ReEnroll),
@@ -81,7 +83,7 @@ pub fn join_surface(window_open: bool, roster_member: bool) -> Option<BootstrapS
 
 fn surface_for(source: IpAddr) -> Option<BootstrapSurface> {
     join_surface(
-        join_closes_at().is_some(),
+        join_closes_at(),
         crate::admission::admitted_peers().is_roster(source),
     )
 }
@@ -106,7 +108,7 @@ fn serve_join(tls: TlsStream<TcpStream>, peer: SocketAddr) -> BoxFuture<'static,
 }
 
 #[must_use]
-pub fn window_wanted(always_open: bool, closes_at: Option<i64>, bound: &[IpAddr]) -> bool {
+pub const fn window_wanted(always_open: bool, closes_at: Option<i64>, bound: &[IpAddr]) -> bool {
     (always_open || closes_at.is_some()) && !bound.is_empty()
 }
 
@@ -115,6 +117,7 @@ struct Window {
     stop: CancellationToken,
 }
 
+#[must_use]
 pub fn spawn(pki_dir: &Path) -> tokio::task::JoinHandle<()> {
     spawn_surface(&JOIN, pki_dir)
 }
@@ -129,7 +132,6 @@ pub(crate) fn spawn_surface(
 async fn supervise(surface: &'static WindowedSurface, pki_dir: PathBuf) {
     let shutdown = utils::shutdown::token().clone();
     let tracker = utils::shutdown::tracker().clone();
-    let port = db::ports::mesh_port().saturating_add(surface.port_offset);
     let mut open: Option<Window> = None;
     loop {
         let closes_at = (surface.closes_at)();
@@ -139,7 +141,7 @@ async fn supervise(surface: &'static WindowedSurface, pki_dir: PathBuf) {
             close(surface, open.take());
         }
         if wanted && open.is_none() {
-            match open_window(surface, &pki_dir, &bound, port, &shutdown, &tracker).await {
+            match open_window(surface, &pki_dir, &bound, &shutdown, &tracker).await {
                 Ok(window) => open = Some(window),
                 Err(e) => warn!("[{}] listener: {e:#}", surface.name),
             }
@@ -168,10 +170,10 @@ async fn open_window(
     surface: &'static WindowedSurface,
     pki_dir: &Path,
     addrs: &[IpAddr],
-    port: u16,
     shutdown: &CancellationToken,
     tracker: &TaskTracker,
 ) -> Result<Window> {
+    let port = db::ports::mesh_port().saturating_add(surface.port_offset);
     let acceptor = (surface.acceptor)(pki_dir)?;
     let stop = shutdown.child_token();
     for ip in addrs {
@@ -267,14 +269,14 @@ mod tests {
 
     #[test]
     fn a_non_roster_source_cannot_reach_re_enroll() {
-        assert_eq!(join_surface(false, false), None);
-        let outsider = join_surface(true, false).unwrap();
+        assert_eq!(join_surface(None, false), None);
+        let outsider = join_surface(Some(1), false).unwrap();
         assert!(!outsider.serves(crate::bootstrap::MESH_RE_ENROLL_METHOD));
         assert!(outsider.serves("mesh/request-offer"));
-        let member = join_surface(false, true).unwrap();
+        let member = join_surface(None, true).unwrap();
         assert!(member.serves(crate::bootstrap::MESH_RE_ENROLL_METHOD));
         assert!(!member.serves("mesh/request-offer"));
-        let both = join_surface(true, true).unwrap();
+        let both = join_surface(Some(1), true).unwrap();
         assert!(both.serves(crate::bootstrap::MESH_RE_ENROLL_METHOD));
         assert!(both.serves("mesh/join-confirm"));
     }

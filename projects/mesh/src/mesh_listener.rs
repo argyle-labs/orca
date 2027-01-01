@@ -261,7 +261,7 @@ struct Binder {
 }
 
 impl Binder {
-    fn new(port: u16, shutdown: CancellationToken, tracker: TaskTracker) -> Self {
+    const fn new(port: u16, shutdown: CancellationToken, tracker: TaskTracker) -> Self {
         Self {
             port,
             bound: BTreeMap::new(),
@@ -411,7 +411,9 @@ fn findings(status: &MeshPortStatus) -> Vec<contract::diagnostics::Finding> {
             "No route is marked mesh-facing yet, so the mesh port binds every LAN and tailnet \
              address. Narrow it to the mesh VLAN or the tailnet.",
         ),
-        _ => return Vec::new(),
+        ListenerState::Listening | ListenerState::Stopped | ListenerState::NoMeshCa => {
+            return Vec::new();
+        }
     };
     let mut finding = contract::diagnostics::finding(AUDIT, id, severity, title, detail);
     finding.repair = Some(contract::diagnostics::RepairSpec {
@@ -538,14 +540,14 @@ pub(crate) fn log_accept_failure(peer: SocketAddr, error: &str) {
 
 const ACCEPT_FAILURE_WINDOW: Duration = Duration::from_mins(5);
 
-static ACCEPT_FAILURES: utils::time::SharedRepeatThrottle<(std::net::IpAddr, String)> =
+static ACCEPT_FAILURES: utils::time::SharedRepeatThrottle<(IpAddr, String)> =
     utils::time::SharedRepeatThrottle::new(ACCEPT_FAILURE_WINDOW);
 
-fn admit_accept_failure(ip: std::net::IpAddr, error: &str) -> Option<u64> {
+fn admit_accept_failure(ip: IpAddr, error: &str) -> Option<u64> {
     ACCEPT_FAILURES.admit((ip, error.to_owned()), 1, std::time::Instant::now())
 }
 
-fn extract_peer_cn(tls: &tokio_rustls::server::TlsStream<tokio::net::TcpStream>) -> Result<String> {
+fn extract_peer_cn(tls: &tokio_rustls::server::TlsStream<TcpStream>) -> Result<String> {
     let (_, conn) = tls.get_ref();
     let certs = conn
         .peer_certificates()
@@ -731,7 +733,7 @@ mod tests {
                 serve(listener, acceptors, shutdown.clone(), tracker.clone()),
             ));
 
-            let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
+            let mut client = TcpStream::connect(addr).await.expect("connect");
             tokio::time::sleep(Duration::from_millis(100)).await;
 
             shutdown.cancel();

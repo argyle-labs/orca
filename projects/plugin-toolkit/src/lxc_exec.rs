@@ -1,12 +1,13 @@
 pub const ORCA_BIN_ENV: &str = "ORCA_BIN";
 
-#[orca::object(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim, no_clone)]
 pub struct LxcExecResult {
     pub success: bool,
     pub exit_code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-    pub error: String,
+    #[orca(optional)]
+    pub error: Option<orca::prelude::OrcaError>,
     pub stdout_b64: String,
     pub stderr_b64: String,
     pub stdout_len: usize,
@@ -98,7 +99,7 @@ async fn via_direct_pct(vmid: u32, argv: &[&str]) -> anyhow::Result<LxcExecResul
         exit_code: out.code,
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        error: String::new(),
+        error: None,
         stdout_b64: utils::encoding::base64_encode(&out.stdout),
         stderr_b64: utils::encoding::base64_encode(&out.stderr),
         stdout_len: out.stdout.len(),
@@ -114,7 +115,7 @@ mod tests {
     #[test]
     fn exact_bytes_come_from_b64() {
         let r: LxcExecResult = serde_json::from_str(
-            r#"{"success":true,"exit_code":0,"stdout":"a\ufffd","stderr":"","error":"","stdout_b64":"Yf8K","stderr_b64":"","stdout_len":3,"stderr_len":0,"stdout_truncated":false,"stderr_truncated":false}"#,
+            r#"{"success":true,"exit_code":0,"stdout":"a\ufffd","stderr":"","stdout_b64":"Yf8K","stderr_b64":"","stdout_len":3,"stderr_len":0,"stdout_truncated":false,"stderr_truncated":false}"#,
         )
         .unwrap();
         assert_eq!(r.stdout_bytes().unwrap(), b"a\xff\n");
@@ -124,7 +125,7 @@ mod tests {
     #[test]
     fn a_result_without_b64_fields_is_refused() {
         let err = serde_json::from_str::<LxcExecResult>(
-            r#"{"success":true,"exit_code":0,"stdout":"hi","stderr":"","error":""}"#,
+            r#"{"success":true,"exit_code":0,"stdout":"hi","stderr":""}"#,
         )
         .unwrap_err();
         assert!(err.to_string().contains("stdout_b64"), "{err}");
@@ -133,7 +134,7 @@ mod tests {
     #[test]
     fn lxc_exec_runs_over_the_cap() {
         let (out, cap, json) = crate::capsink::record_cap_call(
-            r#"{"success":true,"code":0,"stdout":"{\"success\":true,\"exit_code\":0,\"stdout\":\"hi\",\"stderr\":\"\",\"error\":\"\",\"stdout_b64\":\"aGk=\",\"stderr_b64\":\"\",\"stdout_len\":2,\"stderr_len\":0,\"stdout_truncated\":false,\"stderr_truncated\":false}","stderr":""}"#,
+            r#"{"success":true,"code":0,"stdout":"{\"success\":true,\"exit_code\":0,\"stdout\":\"hi\",\"stderr\":\"\",\"stdout_b64\":\"aGk=\",\"stderr_b64\":\"\",\"stdout_len\":2,\"stderr_len\":0,\"stdout_truncated\":false,\"stderr_truncated\":false}","stderr":""}"#,
             || crate::reactor::block_on(lxc_exec(7, &["true"])),
         );
         let out = out.unwrap();
