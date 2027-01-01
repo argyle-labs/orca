@@ -471,6 +471,7 @@ const BUILTIN_COMMANDS: &[&str] = &[
     "openapi",
     "admin",
     "hook",
+    "db",
     "help",
 ];
 
