@@ -93,7 +93,7 @@ pub struct ForeignMesh {
     pub last_seen_at: i64,
 }
 
-type Discovery = Table<DiscoveryRecord>;
+type DiscoveredPeers = Table<DiscoveryRecord>;
 type Offers = Table<PendingOfferRecord>;
 type JoinTokens = Table<JoinTokenRecord>;
 type ForeignMeshes = Table<ForeignMesh>;
@@ -160,7 +160,7 @@ fn others_at_hostname(tx: db::table::Tx<'_>, hostname: &str, pubkey_fp: &str) ->
 
 pub fn upsert_discovery(peer: DiscoveredPeer<'_>) -> Result<()> {
     let now = now_secs();
-    Discovery::writing(|tx| {
+    DiscoveredPeers::writing(|tx| {
         others_at_hostname(tx, peer.hostname, peer.pubkey_fp)?;
         for offer in tx.matching::<PendingOfferRecord>(&[
             ("direction", text("out")),
@@ -211,11 +211,11 @@ pub fn upsert_discovery(peer: DiscoveredPeer<'_>) -> Result<()> {
 }
 
 pub fn evict_stale_self(hostname: &str, pubkey_fp: &str) -> Result<()> {
-    Discovery::writing(|tx| others_at_hostname(tx, hostname, pubkey_fp))
+    DiscoveredPeers::writing(|tx| others_at_hostname(tx, hostname, pubkey_fp))
 }
 
 pub(crate) fn discovery_records() -> Result<Vec<DiscoveryRecord>> {
-    let mut rows = Discovery::all()?;
+    let mut rows = DiscoveredPeers::all()?;
     rows.sort_by_key(|r| std::cmp::Reverse(r.last_seen_at));
     Ok(rows)
 }
@@ -246,7 +246,7 @@ fn owned(value: Option<&str>) -> Option<String> {
 }
 
 pub fn set_discovery_advert(pubkey_fp: &str, advert: DiscoveredAdvert<'_>) -> Result<()> {
-    Discovery::writing(|tx| {
+    DiscoveredPeers::writing(|tx| {
         let Some(known) = tx.get::<DiscoveryRecord, _>(pubkey_fp)? else {
             return Ok(());
         };
@@ -273,7 +273,7 @@ pub fn set_discovery_advert(pubkey_fp: &str, advert: DiscoveredAdvert<'_>) -> Re
 }
 
 pub fn mark_discovery_verified(pubkey_fp: &str) -> Result<()> {
-    Discovery::update(
+    DiscoveredPeers::update(
         pubkey_fp,
         &DiscoveryRecordChanges {
             verified_at: Some(Some(now_secs())),
@@ -284,7 +284,7 @@ pub fn mark_discovery_verified(pubkey_fp: &str) -> Result<()> {
 }
 
 pub fn discovery_verified(pubkey_fp: &str) -> Result<bool> {
-    Ok(Discovery::get(pubkey_fp)?.is_some_and(|r| r.verified_at.is_some()))
+    Ok(DiscoveredPeers::get(pubkey_fp)?.is_some_and(|r| r.verified_at.is_some()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

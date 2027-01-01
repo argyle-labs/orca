@@ -12,6 +12,9 @@ pub const POLICY_MAX_OFFLINE_DAYS: &str = "max_offline_days";
 
 #[orca::object(
     table = "mesh_secure_registry",
+    no_schema,
+    eq,
+    verbatim,
     replicate(
         crate = ::orca,
         table = "mesh_secure_registry",
@@ -21,7 +24,6 @@ pub const POLICY_MAX_OFFLINE_DAYS: &str = "max_offline_days";
         verify = verify_registry_row
     )
 )]
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SecureRegistryEntry {
     #[orca(key)]
     pub id: String,
@@ -47,6 +49,9 @@ impl SecureRegistryEntry {
 
 #[orca::object(
     table = "mesh_policy",
+    no_schema,
+    eq,
+    verbatim,
     replicate(
         crate = ::orca,
         table = "mesh_policy",
@@ -56,7 +61,6 @@ impl SecureRegistryEntry {
         verify = verify_policy_row
     )
 )]
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MeshPolicyEntry {
     #[orca(key)]
     pub id: String,
@@ -82,6 +86,9 @@ impl MeshPolicyEntry {
 
 #[orca::object(
     table = "mesh_revocations",
+    no_schema,
+    eq,
+    verbatim,
     replicate(
         crate = ::orca,
         table = "mesh_revocations",
@@ -93,7 +100,6 @@ impl MeshPolicyEntry {
         on_apply = revocations_merged
     )
 )]
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RevocationEntry {
     #[orca(key)]
     pub id: String,

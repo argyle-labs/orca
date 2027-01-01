@@ -485,18 +485,11 @@ fn keys_declared(
     Ok(())
 }
 
-pub(crate) fn expand(
-    table: &LitStr,
-    extras: &[MetaList],
+fn columns_of(
+    db: &TokenStream2,
     table_key: Option<&Expr>,
-    mut input: DeriveInput,
-) -> syn::Result<TokenStream2> {
-    let db = crate::table_db_path();
-    let Extras {
-        indexes,
-        triggers,
-        conflict,
-    } = extras_schema(&db, extras)?;
+    input: &mut DeriveInput,
+) -> syn::Result<TableParts> {
     let mut parts = TableParts {
         table_key: table_key
             .map(string_list)
@@ -508,9 +501,9 @@ pub(crate) fn expand(
         ..TableParts::default()
     };
     let mut fields = 0;
-    for field in named_fields_mut(&mut input) {
+    for field in named_fields_mut(input) {
         fields += 1;
-        parts.add(&db, field)?;
+        parts.add(db, field)?;
     }
     if fields == 0 {
         return Err(syn::Error::new_spanned(
@@ -518,6 +511,23 @@ pub(crate) fn expand(
             "a table needs a struct with named fields",
         ));
     }
+    Ok(parts)
+}
+
+pub(crate) fn expand(
+    table: &LitStr,
+    extras: &[MetaList],
+    table_key: Option<&Expr>,
+    shape: Option<&crate::plugin_struct::PluginStructAttr>,
+    mut input: DeriveInput,
+) -> syn::Result<TokenStream2> {
+    let db = crate::table_db_path();
+    let Extras {
+        indexes,
+        triggers,
+        conflict,
+    } = extras_schema(&db, extras)?;
+    let parts = columns_of(&db, table_key, &mut input)?;
     kept_by_the_lock(table, &parts)?;
     if let Some(unknown) = conflict.iter().find(|c| !parts.columns.contains(c)) {
         return Err(syn::Error::new_spanned(
@@ -552,7 +562,10 @@ pub(crate) fn expand(
             written,
         },
     );
-    let input = input.to_token_stream();
+    let input = shape.map_or_else(
+        || input.to_token_stream(),
+        |shape| crate::plugin_struct::expand(shape, input.clone()),
+    );
     Ok(quote! {
         #input
 

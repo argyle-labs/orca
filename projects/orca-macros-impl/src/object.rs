@@ -265,12 +265,19 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
             let item: syn::ItemStruct = syn::parse2(input.to_token_stream())?;
             crate::endpoint_resource_attr::expand(table, &item)?
         }
-        ObjectKind::Row(table) => crate::table_schema::expand(
-            table,
-            &attr.table_extras,
-            attr.table_key.as_ref(),
-            input.clone(),
-        )?,
+        ObjectKind::Row(table) => {
+            let shape = &attr.shape;
+            let shape = (!shape.is_empty())
+                .then(|| syn::parse2::<crate::plugin_struct::PluginStructAttr>(quote!(#(#shape),*)))
+                .transpose()?;
+            crate::table_schema::expand(
+                table,
+                &attr.table_extras,
+                attr.table_key.as_ref(),
+                shape.as_ref(),
+                input.clone(),
+            )?
+        }
         ObjectKind::Plain => input.to_token_stream(),
         ObjectKind::Shape => {
             let shape = &attr.shape;

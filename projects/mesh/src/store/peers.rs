@@ -183,13 +183,13 @@ fn peer_rows(
         .collect()
 }
 
-type Roster = (
+type RosterRows = (
     Vec<PeerRecord>,
     Vec<PeerAddressRecord>,
     Vec<DiscoveryRecord>,
 );
 
-fn read_roster() -> Result<Roster> {
+fn read_roster() -> Result<RosterRows> {
     db::table::reading(|tx| {
         Ok((
             tx.matching::<PeerRecord>(&[])?,
