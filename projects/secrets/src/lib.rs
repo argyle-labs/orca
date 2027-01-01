@@ -246,6 +246,11 @@ pub fn write_inline_value(tx: Tx<'_>, name: &str, value: &str) -> Result<()> {
     settings::set_in(tx, &inline_key(name), value)
 }
 
+pub fn remove_inline_value(tx: Tx<'_>, name: &str) -> Result<bool> {
+    ensure_write_allowed(tx, name)?;
+    settings::delete_in(tx, &inline_key(name))
+}
+
 fn clear_restore_state(tx: Tx<'_>, name: &str) -> Result<()> {
     settings::delete_in(tx, &previous_key(name))?;
     settings::delete_in(tx, &restore_key(name))?;

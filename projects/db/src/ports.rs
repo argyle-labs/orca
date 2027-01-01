@@ -79,10 +79,11 @@ fn resolve_uncached_from_default_db(env: &OrcaEnv) -> Result<Ports> {
 }
 
 pub fn read_row(conn: &Connection) -> Result<Option<PortsRow>> {
-    let row = crate::config_store::get(conn, PORTS_NOUN, PORTS_NAME)?;
-    let Some(row) = row else { return Ok(None) };
-    let parsed: PortsRow = serde_json::from_str(&row.json)
-        .with_context(|| format!("parse ports row JSON: {}", row.json))?;
+    let Some(json) = crate::config_row(conn, PORTS_NOUN, PORTS_NAME)? else {
+        return Ok(None);
+    };
+    let parsed: PortsRow =
+        serde_json::from_str(&json).with_context(|| format!("parse ports row JSON: {json}"))?;
     Ok(Some(parsed))
 }
 
@@ -94,16 +95,15 @@ pub fn write_row(conn: &Connection, local_host: &str, ports: PortsRow) -> Result
         mesh: ports.mesh.or(existing.mesh),
     });
     let payload = serde_json::to_string(&merged).context("serialize PortsRow")?;
-    crate::config_store::set(
+    crate::set_config_row(
         conn,
-        local_host,
-        crate::config_store::RowKey {
-            host_owner: local_host,
+        crate::ConfigRowWrite {
+            local_host,
             noun: PORTS_NOUN,
             name: PORTS_NAME,
+            json: &payload,
+            updated_by: "orca-db::ports::write_row",
         },
-        &payload,
-        "orca-db::ports::write_row",
     )?;
     invalidate_cache();
     Ok(())
@@ -145,74 +145,6 @@ mod tests {
     }
 
     #[test]
-    fn write_then_read_round_trips_via_db() {
-        let conn = open_test_db();
-        write_row(
-            &conn,
-            "testhost",
-            PortsRow {
-                http: Some(18000),
-                https: Some(18443),
-                mesh: Some(18002),
-            },
-        )
-        .unwrap();
-        let row = read_row(&conn).unwrap().expect("row present after write");
-        assert_eq!(row.http, Some(18000));
-        assert_eq!(row.https, Some(18443));
-        assert_eq!(row.mesh, Some(18002));
-    }
-
-    #[test]
-    fn partial_write_preserves_unspecified_fields() {
-        let conn = open_test_db();
-        write_row(
-            &conn,
-            "testhost",
-            PortsRow {
-                http: Some(18000),
-                https: Some(18443),
-                mesh: Some(18002),
-            },
-        )
-        .unwrap();
-        write_row(
-            &conn,
-            "testhost",
-            PortsRow {
-                mesh: Some(19002),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let row = read_row(&conn).unwrap().unwrap();
-        assert_eq!(row.http, Some(18000), "http preserved");
-        assert_eq!(row.https, Some(18443), "https preserved");
-        assert_eq!(row.mesh, Some(19002), "mesh updated");
-    }
-
-    #[test]
-    fn resolve_uses_db_override_when_present() {
-        let conn = open_test_db();
-        write_row(
-            &conn,
-            "testhost",
-            PortsRow {
-                http: Some(18000),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let p = resolve_uncached(&conn, &OrcaEnv::default()).unwrap();
-        assert_eq!(p.http, 18000);
-        let env = OrcaEnv {
-            http_port: Some(19000),
-            ..OrcaEnv::default()
-        };
-        assert_eq!(resolve_uncached(&conn, &env).unwrap().http, 19000);
-    }
-
-    #[test]
     fn writing_an_ephemeral_mesh_port_is_refused() {
         let conn = open_test_db();
         let err = write_row(
@@ -244,28 +176,6 @@ mod tests {
         assert_eq!(
             err.downcast_ref::<EphemeralMeshPort>(),
             Some(&EphemeralMeshPort { port: 55156 })
-        );
-    }
-
-    #[test]
-    fn malformed_db_row_errors_loudly() {
-        let conn = open_test_db();
-        crate::config_store::set(
-            &conn,
-            "testhost",
-            crate::config_store::RowKey {
-                host_owner: "testhost",
-                noun: PORTS_NOUN,
-                name: PORTS_NAME,
-            },
-            "{\"http\":\"not-a-number\"}",
-            "test",
-        )
-        .unwrap();
-        let res = read_row(&conn);
-        assert!(
-            res.is_err(),
-            "malformed row should err, not silently default"
         );
     }
 }

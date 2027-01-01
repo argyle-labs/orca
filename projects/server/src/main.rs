@@ -719,15 +719,22 @@ fn cmd_openapi_emit() -> Result<()> {
 }
 
 fn stamp_system_id_and_reconcile_config(config: &Config) {
-    let Ok(conn) = db::open(&config.db_path) else {
+    if db::open(&config.db_path).is_err() {
         return;
-    };
+    }
     let id = system::host_identity::machine_id();
     if let Err(e) = ::settings::set(::settings::LOCAL_SYSTEM_ID, id) {
         tracing::warn!(error = %e, "could not stamp this host's system id");
         return;
     }
-    match db::config_store::reconcile_ownership(&conn, id) {
+    let peers = match mesh::store::list_peer_summaries() {
+        Ok(peers) => peers.into_iter().map(|p| p.peer_id).collect::<Vec<_>>(),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not list mesh peers; config-row ownership left as is");
+            return;
+        }
+    };
+    match config_store::reconcile_ownership(id, &peers) {
         Ok(0) => {}
         Ok(n) => tracing::info!(changed = n, system = %id, "reconciled config-row ownership"),
         Err(e) => tracing::warn!(error = %e, "could not reconcile config-row ownership"),

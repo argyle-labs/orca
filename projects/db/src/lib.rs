@@ -1,6 +1,5 @@
 pub mod bulk_plans;
 pub mod cache;
-pub mod config_store;
 pub mod endpoints_replication;
 mod held;
 pub mod host_addressing;
@@ -1117,6 +1116,51 @@ pub fn local_system_id(conn: &Connection) -> String {
         .unwrap_or_default()
 }
 
+#[must_use]
+pub fn local_system_id_in(tx: table::Tx<'_>) -> String {
+    local_system_id(tx.0)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigRows {
+    pub get: fn(table::Tx<'_>, ConfigRowName<'_>) -> Result<Option<String>>,
+    pub set: fn(table::Tx<'_>, ConfigRowWrite<'_>) -> Result<()>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigRowName<'a> {
+    pub noun: &'a str,
+    pub name: &'a str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigRowWrite<'a> {
+    pub local_host: &'a str,
+    pub noun: &'a str,
+    pub name: &'a str,
+    pub json: &'a str,
+    pub updated_by: &'a str,
+}
+
+inventory::collect!(ConfigRows);
+
+pub fn config_row(conn: &Connection, noun: &str, name: &str) -> Result<Option<String>> {
+    inventory::iter::<ConfigRows>
+        .into_iter()
+        .next()
+        .map_or(Ok(None), |rows| {
+            (rows.get)(table::Tx(conn), ConfigRowName { noun, name })
+        })
+}
+
+pub fn set_config_row(conn: &Connection, write: ConfigRowWrite<'_>) -> Result<()> {
+    let rows = inventory::iter::<ConfigRows>
+        .into_iter()
+        .next()
+        .context("no config row store is linked")?;
+    (rows.set)(table::Tx(conn), write)
+}
+
 #[cfg(test)]
 thread_local! {
     static TEST_LOCAL_SYSTEM_ID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -1138,23 +1182,6 @@ pub mod testing {
 
     pub fn unmigrated_encrypted_conn(path: &std::path::Path) -> Result<Connection> {
         super::open_encrypted(path)
-    }
-
-    #[must_use]
-    pub fn mesh_row_update<'a>(
-        payload_json: &'a str,
-        updated_at: &'a str,
-        updated_by: &'a str,
-        origin: &'a str,
-    ) -> crate::config_store::MeshRowUpdate<'a> {
-        crate::config_store::MeshRowUpdate {
-            payload_json,
-            updated_at,
-            updated_by,
-            is_replica: true,
-            uuidv7: "",
-            version: crate::config_store::RowVersion::from_updated_at(updated_at, origin),
-        }
     }
 
     #[derive(Debug)]

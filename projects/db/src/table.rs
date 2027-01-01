@@ -333,6 +333,29 @@ impl<R: TableRow + Clone + Sync> Table<R> {
     }
 }
 
+pub trait Replicated: TableRow {
+    fn export(tx: Tx<'_>) -> Result<utils::json::ReplicaJson>;
+    fn merge(tx: Tx<'_>, rows: utils::json::ReplicaJson) -> Result<usize>;
+    fn peer_may_delete(tx: Tx<'_>, key: &str) -> bool;
+}
+
+pub fn export_replica<R: Replicated>(
+    conn: &rusqlite::Connection,
+) -> Result<utils::json::ReplicaJson> {
+    R::export(Tx(conn))
+}
+
+pub fn merge_replica<R: Replicated>(
+    conn: &rusqlite::Connection,
+    rows: utils::json::ReplicaJson,
+) -> Result<usize> {
+    R::merge(Tx(conn), rows)
+}
+
+pub fn peer_may_delete_replica<R: Replicated>(conn: &rusqlite::Connection, key: &str) -> bool {
+    R::peer_may_delete(Tx(conn), key)
+}
+
 fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
     if written.is_ok() {
         crate::replicate::announce(R::TABLE);

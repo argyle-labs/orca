@@ -126,15 +126,8 @@ impl Harness {
         let test_db = db::testing::test_db()?;
         let conn = test_db.conn()?;
         ::settings::set(::settings::LOCAL_SYSTEM_ID, LOCAL)?;
-        db::config_store::register_schema(
-            &conn,
-            "service",
-            SERVICE_SCHEMA,
-            &[],
-            RequiredAuthority::Admin,
-        )?;
-        db::config_store::register_schema(
-            &conn,
+        config_store::register_schema("service", SERVICE_SCHEMA, &[], RequiredAuthority::Admin)?;
+        config_store::register_schema(
             "cloud_instance",
             r#"{"type":"object"}"#,
             &[],
@@ -265,8 +258,8 @@ impl Harness {
         Ok(applied)
     }
 
-    fn live(&self, name: &str) -> anyhow::Result<Option<db::config_store::ConfigRow>> {
-        db::config_store::get_owned(&self.conn, LOCAL, "service", name)
+    fn live(name: &str) -> anyhow::Result<Option<config_store::ConfigRow>> {
+        config_store::get_owned(LOCAL, "service", name)
     }
 
     fn bind_super_admin(&self) -> anyhow::Result<()> {
@@ -303,7 +296,7 @@ fn a_merge_is_planned_and_applied_with_its_source_recorded() {
     let first = h.bootstrap().unwrap();
     assert_eq!(first.plan.changes.len(), 2);
     assert_eq!(first.plan.other_systems, 1);
-    let row = h.live("media-1").unwrap().expect("media-1 applied");
+    let row = Harness::live("media-1").unwrap().expect("media-1 applied");
     assert_eq!(
         row.updated_by,
         format!("config.source@{}", first.plan.commit)
@@ -320,7 +313,7 @@ fn a_merge_is_planned_and_applied_with_its_source_recorded() {
     assert_eq!(second.plan.changes[0].action, ChangeAction::Update);
     assert_eq!(second.plan.changes[0].introduced_by, second.plan.commit);
     assert!(
-        h.live("media-1")
+        Harness::live("media-1")
             .unwrap()
             .unwrap()
             .json
@@ -418,7 +411,7 @@ name = "unknown-noun"
     );
     assert!(messages.iter().any(|m| m.contains("declared twice")));
     assert!(messages.iter().any(|m| m.contains("no registered schema")));
-    assert!(h.live("bad-kind").unwrap().is_none());
+    assert!(Harness::live("bad-kind").unwrap().is_none());
     assert_eq!(
         store::refused_commit(&h.conn).unwrap(),
         Some(report.plan.commit.clone())
@@ -445,7 +438,7 @@ fn an_unauthorized_delete_is_held_until_its_exact_commit_is_approved() {
     assert_eq!(held.outcome, RunOutcome::Held, "{held:?}");
     assert_eq!(held.plan.needs, Some(RequiredAuthority::Elevated));
     assert!(
-        h.live("node-1-dns").unwrap().is_some(),
+        Harness::live("node-1-dns").unwrap().is_some(),
         "a held delete must not run"
     );
 
@@ -461,13 +454,13 @@ fn an_unauthorized_delete_is_held_until_its_exact_commit_is_approved() {
         false,
     );
     assert!(wrong.is_err());
-    assert!(h.live("node-1-dns").unwrap().is_some());
+    assert!(Harness::live("node-1-dns").unwrap().is_some());
 
     let approved = h
         .run(Some(super_admin()), Some(&held.plan.commit), false)
         .unwrap();
     assert_eq!(approved.outcome, RunOutcome::Applied);
-    assert!(h.live("node-1-dns").unwrap().is_none());
+    assert!(Harness::live("node-1-dns").unwrap().is_none());
     assert!(store::held(&h.conn).unwrap().is_none());
     assert_eq!(
         store::approved_level(&h.conn, &approved.plan.changes[0].introduced_by).unwrap(),
@@ -517,7 +510,7 @@ fn a_held_change_stays_held_under_a_later_signed_commit() {
         create.authorized,
         "the signed commit authorizes its own change"
     );
-    assert!(h.live("node-1-dns").unwrap().is_some());
+    assert!(Harness::live("node-1-dns").unwrap().is_some());
 }
 
 #[test]
@@ -707,10 +700,9 @@ fn the_plan_reads_the_commit_and_the_checkout_has_no_working_tree() {
 #[test]
 fn a_preexisting_object_is_adopted_explicitly() {
     let h = Harness::new().unwrap();
-    db::config_store::set(
-        &h.conn,
+    config_store::set(
         LOCAL,
-        db::config_store::RowKey {
+        config_store::RowKey {
             host_owner: LOCAL,
             noun: "service",
             name: "media-1",
@@ -729,7 +721,10 @@ fn a_preexisting_object_is_adopted_explicitly() {
     assert_eq!(adopt.action, ChangeAction::Adopt);
     assert_eq!(adopt.authority, RequiredAuthority::Elevated);
     assert_eq!(report.outcome, RunOutcome::Held);
-    assert_eq!(h.live("media-1").unwrap().unwrap().updated_by, "operator");
+    assert_eq!(
+        Harness::live("media-1").unwrap().unwrap().updated_by,
+        "operator"
+    );
 }
 
 #[test]
@@ -770,7 +765,7 @@ fn a_secret_ref_field_must_name_an_existing_secret() {
         "{messages:?}"
     );
     assert!(messages.iter().all(|m| !m.contains("hunter2")));
-    assert!(h.live("leaky").unwrap().is_none());
+    assert!(Harness::live("leaky").unwrap().is_none());
 }
 
 #[test]
@@ -1013,7 +1008,7 @@ fn a_merge_whose_first_parent_skips_the_applied_commit_is_not_attributable() {
     assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
     assert!(report.plan.unattributable.is_some());
     assert_eq!(report.plan.needs, Some(RequiredAuthority::Billable));
-    assert!(h.live("node-1-dns").unwrap().is_some());
+    assert!(Harness::live("node-1-dns").unwrap().is_some());
 }
 
 #[test]
@@ -1037,7 +1032,7 @@ fn a_delete_is_never_blamed_on_a_signed_commit_whose_config_did_not_read() {
         .unwrap();
     assert_eq!(delete.introduced_by, head);
     assert!(!delete.authorized);
-    assert!(h.live("node-1-dns").unwrap().is_some());
+    assert!(Harness::live("node-1-dns").unwrap().is_some());
 }
 
 #[test]
@@ -1163,10 +1158,9 @@ fn an_approval_must_cover_the_held_plan_and_carries_its_level() {
         "an elevated approval does not cover a billable change"
     );
 
-    db::config_store::delete(
-        &h.conn,
+    config_store::delete(
         LOCAL,
-        db::config_store::RowKey {
+        config_store::RowKey {
             host_owner: LOCAL,
             noun: "service",
             name: "node-1-dns",
@@ -1255,7 +1249,7 @@ fn a_broken_commit_never_hands_its_blame_to_the_commit_that_fixes_it() {
     assert!(!delete.attributed);
     assert!(!delete.authorized);
     assert_eq!(report.plan.needs, Some(RequiredAuthority::Billable));
-    assert!(h.live("node-1-dns").unwrap().is_some());
+    assert!(Harness::live("node-1-dns").unwrap().is_some());
 }
 
 #[test]
@@ -1273,19 +1267,19 @@ fn a_clean_change_under_a_later_broken_commit_is_not_blamed_on_the_fix() {
     let report = h.sync().unwrap();
     assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
     assert!(!delete_change(&report).unwrap().attributed);
-    assert!(h.live("node-1-dns").unwrap().is_some());
+    assert!(Harness::live("node-1-dns").unwrap().is_some());
 }
 
 #[test]
 fn a_dropped_object_stops_being_managed_even_when_its_row_is_gone() {
     let h = Harness::new().unwrap();
     h.bootstrap().unwrap();
-    let dns = db::config_store::RowKey {
+    let dns = config_store::RowKey {
         host_owner: LOCAL,
         noun: "service",
         name: "node-1-dns",
     };
-    db::config_store::delete(&h.conn, LOCAL, dns, "operator").unwrap();
+    config_store::delete(LOCAL, dns, "operator").unwrap();
     h.drop_dns().unwrap();
     h.commit("drop node-1-dns", &[]).unwrap();
     assert_eq!(h.sync().unwrap().outcome, RunOutcome::Applied);
@@ -1295,8 +1289,7 @@ fn a_dropped_object_stops_being_managed_even_when_its_row_is_gone() {
             .iter()
             .all(|o| o.key.name != "node-1-dns")
     );
-    db::config_store::set(
-        &h.conn,
+    config_store::set(
         LOCAL,
         dns,
         r#"{"name":"node-1-dns","kind":"vm"}"#,
@@ -1320,7 +1313,7 @@ fn a_dropped_object_stops_being_managed_even_when_its_row_is_gone() {
     );
     assert!(report.plan.unmanaged.iter().any(|k| k.name == "node-1-dns"));
     assert_eq!(
-        h.live("node-1-dns").unwrap().unwrap().updated_by,
+        Harness::live("node-1-dns").unwrap().unwrap().updated_by,
         "operator"
     );
 }
@@ -1344,10 +1337,9 @@ fn reapplying_the_applied_head_never_reverts_a_live_edit_on_its_own() {
     .unwrap();
     h.commit("unsigned, unrelated", &[]).unwrap();
     assert_eq!(h.sync().unwrap().outcome, RunOutcome::Applied);
-    db::config_store::set(
-        &h.conn,
+    config_store::set(
         LOCAL,
-        db::config_store::RowKey {
+        config_store::RowKey {
             host_owner: LOCAL,
             noun: "cloud_instance",
             name: "node-9",
@@ -1363,7 +1355,7 @@ fn reapplying_the_applied_head_never_reverts_a_live_edit_on_its_own() {
     let head = h.git().pull().unwrap();
     let report = h.run(Some(admin), Some(&head), false).unwrap();
     assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
-    let row = db::config_store::get_owned(&h.conn, LOCAL, "cloud_instance", "node-9")
+    let row = config_store::get_owned(LOCAL, "cloud_instance", "node-9")
         .unwrap()
         .unwrap();
     assert_eq!(row.updated_by, "operator");
@@ -1391,9 +1383,9 @@ fn the_first_apply_is_held_for_a_billable_approval_of_the_head() {
             .iter()
             .all(|c| !c.attributed && !c.authorized)
     );
-    assert!(h.live("media-1").unwrap().is_none());
+    assert!(Harness::live("media-1").unwrap().is_none());
     assert_eq!(h.approve().unwrap().outcome, RunOutcome::Applied);
-    assert!(h.live("media-1").unwrap().is_some());
+    assert!(Harness::live("media-1").unwrap().is_some());
 }
 
 #[test]
@@ -1422,7 +1414,7 @@ fn switching_the_branch_holds_its_first_apply() {
     assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
     assert!(report.plan.unattributable.is_some());
     assert_eq!(report.plan.needs, Some(RequiredAuthority::Billable));
-    assert!(h.live("media-9").unwrap().is_none());
+    assert!(Harness::live("media-9").unwrap().is_none());
 }
 
 #[test]
@@ -1583,7 +1575,7 @@ fn a_duplicate_declaration_never_hands_its_change_to_the_commit_that_removes_it(
     assert!(!media.authorized);
     assert_eq!(report.plan.needs, Some(RequiredAuthority::Billable));
     assert!(
-        h.live("media-1")
+        Harness::live("media-1")
             .unwrap()
             .unwrap()
             .json
@@ -1609,8 +1601,7 @@ fn validators_are_built_once_per_registry_and_finish_does_no_schema_work() {
     assert_eq!(report.outcome, RunOutcome::Held);
     assert_eq!(pipeline::schema_checks(), checks, "finish never validates");
     assert_eq!(pipeline::validators_built(), built);
-    db::config_store::register_schema(
-        &h.conn,
+    config_store::register_schema(
         "widget",
         r#"{"type":"object"}"#,
         &[],
@@ -1642,14 +1633,12 @@ fn revoking_a_signer_between_plan_and_apply_moves_the_plan() {
             .is_none(),
         "a verdict read before the revocation is never applied"
     );
-    let node = |h: &Harness| {
-        db::config_store::get_owned(&h.conn, LOCAL, "cloud_instance", "node-9").unwrap()
-    };
-    assert!(node(&h).is_none());
+    let node = || config_store::get_owned(LOCAL, "cloud_instance", "node-9").unwrap();
+    assert!(node().is_none());
     let report = h.sync().unwrap();
     assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
     assert_ne!(report.identities[0].signature, SignatureState::Verified);
-    assert!(node(&h).is_none());
+    assert!(node().is_none());
 }
 
 #[test]
@@ -1666,8 +1655,7 @@ fn a_plan_that_keeps_moving_is_audited_and_retried_below_the_cap() {
     let head = git.pull().unwrap();
     let req = request(&head, false);
     let prepared = pipeline::prepare(&h.conn, &git, &req).unwrap();
-    db::config_store::register_schema(
-        &h.conn,
+    config_store::register_schema(
         "widget",
         r#"{"type":"object"}"#,
         &[],
@@ -1711,7 +1699,7 @@ fn an_approvers_dry_run_reports_the_hold_instead_of_failing() {
     assert_eq!(h.sync().unwrap().outcome, RunOutcome::Held);
     let dry = h.run(Some(super_admin()), None, true).unwrap();
     assert_eq!(dry.outcome, RunOutcome::Held, "{dry:?}");
-    assert!(h.live("node-1-dns").unwrap().is_some());
+    assert!(Harness::live("node-1-dns").unwrap().is_some());
 }
 
 #[test]

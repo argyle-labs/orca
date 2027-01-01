@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use contract::config_format::{
     ConfigFileFormat, DeclaredObject, FormatProblem, FormatRead, ObjectKey,
 };
+use db::table::Tx;
 use jsonschema::{Draft, Validator};
 use rusqlite::Connection;
 use utils::json::ConfigJson;
@@ -81,7 +82,7 @@ pub struct NounRegistry {
     fingerprint: String,
 }
 
-fn registry_fingerprint(schemas: &[db::config_store::ConfigSchema]) -> String {
+fn registry_fingerprint(schemas: &[config_store::ConfigSchema]) -> String {
     let joined = schemas.iter().fold(String::new(), |mut acc, s| {
         for part in [&s.noun, &s.schema_json, &s.sensitive_fields] {
             acc.push_str(part);
@@ -110,8 +111,8 @@ fn compiled(schema: &ConfigJson) -> Option<Arc<Validator>> {
 }
 
 impl NounRegistry {
-    pub fn load(conn: &Connection) -> Result<Arc<Self>> {
-        let schemas = db::config_store::list_schemas(conn)?;
+    pub fn load() -> Result<Arc<Self>> {
+        let schemas = config_store::list_schemas()?;
         let fingerprint = registry_fingerprint(&schemas);
         if let Some(cached) = cached_registry(&fingerprint) {
             return Ok(cached);
@@ -399,7 +400,7 @@ struct Live {
 }
 
 fn live(conn: &Connection, local: &str) -> Result<Live> {
-    let rows = db::config_store::list(conn, None, Some(local))?
+    let rows = config_store::list(None, Some(local))?
         .into_iter()
         .filter(|r| !r.is_replica)
         .map(|r| {
@@ -1073,7 +1074,7 @@ pub fn prepare(conn: &Connection, git: &Git<'_>, req: &RunRequest<'_>) -> Result
     let applied = store::applied_commit(conn)?;
     let trust = Trust::read(git.repo(), req.require_signed)?;
     let tree = git.tree(req.head, CONFIG_DIR)?;
-    let registry = NounRegistry::load(conn)?;
+    let registry = NounRegistry::load()?;
     let validation = Validation::new(&registry);
     let mut declared = Declared::split(validation.read(&tree)?, req.local);
     let head_fleet = fleet_hashes(&tree, req.local);
@@ -1124,7 +1125,7 @@ fn unmoved(conn: &Connection, prepared: &PreparedRun) -> Result<bool> {
     if store::applied_commit(conn)? != prepared.applied {
         return Ok(false);
     }
-    let schemas = db::config_store::list_schemas(conn)?;
+    let schemas = config_store::list_schemas()?;
     if registry_fingerprint(&schemas) != prepared.registry.fingerprint() {
         return Ok(false);
     }
@@ -1308,10 +1309,10 @@ fn apply_or_fail(
     req: &RunRequest<'_>,
     approver: Option<&Approver>,
 ) -> Result<RunOutcome> {
-    match apply(conn, plan, req.local, approver) {
+    match apply(plan, req.local, approver) {
         Ok(()) => {
             if !plan.changes.is_empty() {
-                db::config_store::announce_rows_changed();
+                config_store::announce_rows_changed();
             }
             let by = approver.map_or_else(String::new, |a| format!("; approved by {}", a.username));
             store::record(
@@ -1342,16 +1343,16 @@ fn apply_or_fail(
     }
 }
 
-fn row_key(key: &ObjectKey) -> db::config_store::RowKey<'_> {
-    db::config_store::RowKey {
+fn row_key(key: &ObjectKey) -> config_store::RowKey<'_> {
+    config_store::RowKey {
         host_owner: &key.host_owner,
         noun: &key.noun,
         name: &key.name,
     }
 }
 
-fn unchanged_since_plan(tx: &Connection, change: &ObjectChange) -> Result<()> {
-    let now = db::config_store::get_owned(
+fn unchanged_since_plan(tx: Tx<'_>, change: &ObjectChange) -> Result<()> {
+    let now = config_store::get_owned_in(
         tx,
         &change.key.host_owner,
         &change.key.noun,
@@ -1368,32 +1369,38 @@ fn unchanged_since_plan(tx: &Connection, change: &ObjectChange) -> Result<()> {
     Ok(())
 }
 
-fn apply(
+fn apply(plan: &SourcePlan, local: &str, approver: Option<&Approver>) -> Result<()> {
+    db::table::in_transaction(|tx| {
+        db::pool::with_pooled_or_open(|conn| apply_in(tx, conn, plan, local, approver))
+    })
+}
+
+fn apply_in(
+    tx: Tx<'_>,
     conn: &Connection,
     plan: &SourcePlan,
     local: &str,
     approver: Option<&Approver>,
 ) -> Result<()> {
-    let tx = conn.unchecked_transaction()?;
     for change in plan.changes.iter().filter(|c| !is_fleet(&c.key)) {
-        unchanged_since_plan(&tx, change)?;
+        unchanged_since_plan(tx, change)?;
     }
     if let Some(approver) = approver {
         for (commit, level) in &plan.approvals {
-            store::approve(&tx, commit, approver, *level)?;
+            store::approve(conn, commit, approver, *level)?;
         }
     }
     let updated_by = format!("config.source@{}", plan.commit);
     let changed: BTreeSet<&ObjectKey> = plan.changes.iter().map(|c| &c.key).collect();
-    let sources: BTreeMap<ObjectKey, String> = store::objects(&tx)?
+    let sources: BTreeMap<ObjectKey, String> = store::objects(conn)?
         .into_iter()
         .map(|o| (o.key, o.path))
         .collect();
     for object in &plan.desired {
         let is_changed = changed.contains(&object.key);
         if is_changed {
-            db::config_store::set_unannounced(
-                &tx,
+            config_store::set_unannounced_in(
+                tx,
                 local,
                 row_key(&object.key),
                 &object.body.to_string(),
@@ -1401,7 +1408,7 @@ fn apply(
             )?;
         }
         if is_changed || sources.get(&object.key) != Some(&object.path) {
-            store::set_object(&tx, &object.key, &object.path, &plan.commit)?;
+            store::set_object(conn, &object.key, &object.path, &plan.commit)?;
         }
     }
     for c in plan
@@ -1409,18 +1416,16 @@ fn apply(
         .iter()
         .filter(|c| c.action == ChangeAction::Delete && !is_fleet(&c.key))
     {
-        db::config_store::delete_unannounced(&tx, local, row_key(&c.key), &updated_by)?;
+        config_store::delete_unannounced_in(tx, local, row_key(&c.key), &updated_by)?;
     }
     let declared: BTreeSet<&ObjectKey> = plan.desired.iter().map(|o| &o.key).collect();
     for key in sources
         .keys()
         .filter(|k| k.host_owner == local && !declared.contains(k))
     {
-        store::drop_object(&tx, key)?;
+        store::drop_object(conn, key)?;
     }
-    store::set_applied(&tx, &plan.commit)?;
-    tx.commit()?;
-    Ok(())
+    store::set_applied(conn, &plan.commit)
 }
 
 #[cfg(test)]
@@ -1452,51 +1457,53 @@ mod tests {
 
     #[test]
     fn apply_refuses_a_row_that_changed_after_planning_and_records_nothing() {
-        let conn = db::testing::test_conn().unwrap();
-        db::config_store::set(
-            &conn,
-            LOCAL,
-            row_key(&key()),
-            r#"{"name":"media-1","kind":"vm"}"#,
-            "operator",
-        )
-        .unwrap();
-        let mut plan = SourcePlan {
-            commit: "c-1".to_owned(),
-            ..SourcePlan::default()
-        };
-        plan.changes.push(ObjectChange {
-            key: key(),
-            action: ChangeAction::Create,
-            authority: RequiredAuthority::Admin,
-            path: "config/x/services.toml".to_owned(),
-            introduced_by: "c-1".to_owned(),
-            attributed: true,
-            authorized: true,
-            live_before: None,
-        });
-        plan.desired.push(DeclaredObject {
-            key: key(),
-            body: serde_json::json!({"name": "media-1", "kind": "container"}),
-            path: "config/x/services.toml".to_owned(),
-        });
-        plan.approvals
-            .push(("c-1".to_owned(), RequiredAuthority::Billable));
-        let approver = Approver {
-            user_id: "u".to_owned(),
-            username: "user-1".to_owned(),
-            role: "super-admin".to_owned(),
-        };
-        let err = apply(&conn, &plan, LOCAL, Some(&approver)).unwrap_err();
-        assert!(
-            err.to_string().contains("changed after it was planned"),
-            "{err}"
-        );
-        assert_eq!(store::approved_level(&conn, "c-1").unwrap(), None);
-        let row = db::config_store::get_owned(&conn, LOCAL, "service", "media-1")
-            .unwrap()
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("orca.db"), || {
+            let conn = db::open_default().unwrap();
+            config_store::set(
+                LOCAL,
+                row_key(&key()),
+                r#"{"name":"media-1","kind":"vm"}"#,
+                "operator",
+            )
             .unwrap();
-        assert_eq!(row.updated_by, "operator");
+            let mut plan = SourcePlan {
+                commit: "c-1".to_owned(),
+                ..SourcePlan::default()
+            };
+            plan.changes.push(ObjectChange {
+                key: key(),
+                action: ChangeAction::Create,
+                authority: RequiredAuthority::Admin,
+                path: "config/x/services.toml".to_owned(),
+                introduced_by: "c-1".to_owned(),
+                attributed: true,
+                authorized: true,
+                live_before: None,
+            });
+            plan.desired.push(DeclaredObject {
+                key: key(),
+                body: serde_json::json!({"name": "media-1", "kind": "container"}),
+                path: "config/x/services.toml".to_owned(),
+            });
+            plan.approvals
+                .push(("c-1".to_owned(), RequiredAuthority::Billable));
+            let approver = Approver {
+                user_id: "u".to_owned(),
+                username: "user-1".to_owned(),
+                role: "super-admin".to_owned(),
+            };
+            let err = apply(&plan, LOCAL, Some(&approver)).unwrap_err();
+            assert!(
+                err.to_string().contains("changed after it was planned"),
+                "{err}"
+            );
+            assert_eq!(store::approved_level(&conn, "c-1").unwrap(), None);
+            let row = config_store::get_owned(LOCAL, "service", "media-1")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.updated_by, "operator");
+        });
     }
 
     #[test]

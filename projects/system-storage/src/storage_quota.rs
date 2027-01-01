@@ -1865,18 +1865,11 @@ struct Loaded {
 fn load_config(home: Option<&Path>) -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
     let local = system::host_identity::machine_id().to_owned();
     let classes = member_classes(files::ops::orca_home().as_deref());
-    let (stored, ignored, legacy, runner_dir, runner_cap) =
-        db::pool::with_pooled_or_open(|conn| {
-            let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
-            let (stored, ignored) = trusted_by_name(rows, &local, writer_is_admin);
-            Ok((
-                stored,
-                ignored,
-                ::settings::get(CONFIG_KEY)?,
-                ::settings::get(LEGACY_RUNNER_CACHE_DIR_KEY)?,
-                ::settings::get(LEGACY_RUNNER_CACHE_CAP_KEY)?,
-            ))
-        })?;
+    let rows = config_store::list(Some(CONFIG_NOUN), None)?;
+    let (stored, ignored) = trusted_by_name(rows, &local, writer_is_admin);
+    let legacy = ::settings::get(CONFIG_KEY)?;
+    let runner_dir = ::settings::get(LEGACY_RUNNER_CACHE_DIR_KEY)?;
+    let runner_cap = ::settings::get(LEGACY_RUNNER_CACHE_CAP_KEY)?;
     if !ignored.is_empty() {
         tracing::warn!(
             ?ignored,
@@ -4502,8 +4495,8 @@ mod tests {
         by: &str,
         at: &str,
         json: &str,
-    ) -> db::config_store::ConfigRow {
-        db::config_store::ConfigRow {
+    ) -> config_store::ConfigRow {
+        config_store::ConfigRow {
             id: utils::id::new(),
             host_owner: owner.into(),
             noun: CONFIG_NOUN.into(),
@@ -4512,6 +4505,9 @@ mod tests {
             is_replica: owner != "a",
             updated_at: at.into(),
             updated_by: by.into(),
+            uuidv7: None,
+            version: 0,
+            origin: owner.into(),
         }
     }
 

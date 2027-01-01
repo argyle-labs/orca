@@ -168,7 +168,7 @@ impl Resource for Settings {
 
     fn get(_key: Singleton, ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
         Box::pin(async move {
-            let settings = db::pool::Db::process().read_async(load).await?;
+            let settings = db::pool::Db::process().read_async(|_| load()).await?;
             Ok(settings.for_caller(ctx))
         })
     }
@@ -228,7 +228,7 @@ impl Resource for Settings {
                 })
                 .transpose()?;
             if ctx.dry_run() {
-                let current = db::pool::Db::process().read_async(load).await?;
+                let current = db::pool::Db::process().read_async(|_| load()).await?;
                 let next = current.clone().with(&changes, repo);
                 validate_relying_party(&next)?;
                 let plan = ExecutionPlan::generic(
@@ -259,7 +259,7 @@ async fn apply(
 ) -> Result<Settings> {
     db::pool::Db::process()
         .tx_async(move |conn| {
-            let next = load(conn)?.with(&changes, repo.clone());
+            let next = load()?.with(&changes, repo.clone());
             validate_relying_party(&next)?;
             save(conn, &next, repo.as_ref(), &actor)?;
             Ok(next)
@@ -486,11 +486,11 @@ fn stored<T: serde::de::DeserializeOwned>(key: &str) -> Result<Option<T>> {
         .transpose()
 }
 
-fn load(conn: &Connection) -> Result<Settings> {
+fn load() -> Result<Settings> {
     Ok(Settings {
         timezone: stored::<Option<Tz>>(TIMEZONE)?.flatten(),
         channel: stored(CHANNEL)?.unwrap_or(Channel::Stable),
-        release_sources: release_source::load(conn)?,
+        release_sources: release_source::configured()?,
         auto_update: stored(AUTO_UPDATE)?.unwrap_or(false),
         config_repo: repo::load()?,
         secret_sources: Vec::new(),
@@ -513,7 +513,7 @@ fn load(conn: &Connection) -> Result<Settings> {
 fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &str) -> Result<()> {
     ::settings::set(TIMEZONE, &json(&next.timezone))?;
     ::settings::set(CHANNEL, &json(&next.channel))?;
-    release_source::store(conn, next.release_sources.clone())?;
+    release_source::set(next.release_sources.clone())?;
     ::settings::set(AUTO_UPDATE, &json(&next.auto_update))?;
     next.allowed_refs.iter().try_for_each(|(source, entries)| {
         db::table::in_transaction(|tx| secrets::allowed_refs::store(tx, source, entries))
@@ -639,13 +639,8 @@ mod tests {
     async fn a_lower_case_stored_timezone_loads_as_its_canonical_zone() {
         let tmp = tempfile::tempdir().expect("tempdir");
         db::with_db_path(tmp.path().join("orca.db"), async {
-            let loaded = db::pool::Db::process()
-                .write_async(|c| {
-                    ::settings::set(TIMEZONE, "\"america/chicago\"")?;
-                    load(c)
-                })
-                .await
-                .unwrap();
+            ::settings::set(TIMEZONE, "\"america/chicago\"").unwrap();
+            let loaded = load().unwrap();
             assert_eq!(loaded.timezone, Some(Tz::AmericaChicago));
         })
         .await;
@@ -726,7 +721,10 @@ mod tests {
             );
             first.expect("channel patch");
             second.expect("auto-update patch");
-            let settings = db::pool::Db::process().read_async(load).await.unwrap();
+            let settings = db::pool::Db::process()
+                .read_async(|_| load())
+                .await
+                .unwrap();
             assert!(matches!(settings.channel, Channel::Beta));
             assert!(settings.auto_update);
         })

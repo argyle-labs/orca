@@ -32,11 +32,11 @@ impl Scope {
 }
 
 pub fn trusted_by_name(
-    rows: Vec<db::config_store::ConfigRow>,
+    rows: Vec<config_store::ConfigRow>,
     local: &str,
     is_admin: impl Fn(&str) -> bool,
 ) -> (HashMap<String, String>, Vec<String>) {
-    let mut best: HashMap<String, db::config_store::ConfigRow> = HashMap::new();
+    let mut best: HashMap<String, config_store::ConfigRow> = HashMap::new();
     let mut ignored = Vec::new();
     for r in rows {
         let trusted = !r.is_replica
@@ -117,20 +117,13 @@ impl ScopeWrite {
         })
     }
 
-    pub fn store(
-        &self,
-        conn: &rusqlite::Connection,
-        noun: &str,
-        json: &str,
-        ctx: &contract::ToolCtx,
-    ) -> anyhow::Result<bool> {
+    pub fn store(&self, noun: &str, json: &str, ctx: &contract::ToolCtx) -> anyhow::Result<bool> {
         let updated_by = ctx
             .verified_caller()
             .map_or_else(|| LOCAL_WRITER.to_owned(), |c| c.user_id.clone());
-        db::config_store::set(
-            conn,
+        config_store::set(
             &self.local,
-            db::config_store::RowKey {
+            config_store::RowKey {
                 host_owner: &self.local,
                 noun,
                 name: &self.scope.token(),
@@ -181,10 +174,8 @@ fn pick<T: serde::de::DeserializeOwned + Default>(
 pub fn load_most_specific<T: serde::de::DeserializeOwned + Default>(noun: &str) -> T {
     let local = crate::host_identity::machine_id().to_owned();
     let classes = member_classes(files::ops::orca_home().as_deref());
-    let stored = db::pool::with_pooled_or_open(|conn| {
-        let rows = db::config_store::list(conn, Some(noun), None)?;
-        Ok(trusted_by_name(rows, &local, writer_is_admin).0)
-    });
+    let stored = config_store::list(Some(noun), None)
+        .map(|rows| trusted_by_name(rows, &local, writer_is_admin).0);
     match stored {
         Ok(by_name) => pick(noun, &by_name, &scope_preference(&local, &classes)),
         Err(e) => {

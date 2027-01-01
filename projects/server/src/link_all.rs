@@ -4,6 +4,7 @@ use ::api_docs as _;
 use ::auth as _;
 use ::backup as _;
 use ::config_source as _;
+use ::config_store as _;
 use ::container_runtime as _;
 use ::containers as _;
 use ::contract as _;

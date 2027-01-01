@@ -55,10 +55,8 @@ fn next_run(cron: &str) -> Option<String> {
 }
 
 fn schedules_here() -> Result<Vec<SystemSchedule>> {
-    let conn = db::open_default()?;
-    let rows = db::config_store::list(&conn, Some("schedule"), None)?;
+    let rows = config_store::list(Some("schedule"), None)?;
     let runs = system::scheduler_runs::last_per_job()?;
-    drop(conn);
     Ok(rows
         .into_iter()
         .filter(|row| !row.is_replica)
@@ -120,10 +118,8 @@ pub struct ScheduleRun {
 pub struct SystemRunSchedule;
 
 async fn run_here(name: &str, ctx: &ToolCtx) -> Result<ScheduleRun> {
-    let conn = db::open_default()?;
-    let row = db::config_store::get(&conn, "schedule", name)?
+    let row = config_store::get("schedule", name)?
         .ok_or_else(|| anyhow::anyhow!("no schedule named '{name}'"))?;
-    drop(conn);
     let parsed: ScheduleRow = serde_json::from_str(&row.json)
         .map_err(|e| anyhow::anyhow!("malformed schedule row: {e}"))?;
     anyhow::ensure!(

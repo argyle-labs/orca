@@ -58,6 +58,18 @@ fn pending_key(user_id: &str) -> String {
     format!("auth.totp_pending.{user_id}")
 }
 
+pub(crate) fn stored_totp(name: &str) -> anyhow::Result<Option<String>> {
+    db::table::reading(|tx| ::secrets::read_inline_value(tx, name))
+}
+
+pub(crate) fn store_totp(name: &str, secret: &str) -> anyhow::Result<()> {
+    db::table::in_transaction(|tx| ::secrets::write_inline_value(tx, name, secret))
+}
+
+fn forget_totp(name: &str) -> anyhow::Result<bool> {
+    db::table::in_transaction(|tx| ::secrets::remove_inline_value(tx, name))
+}
+
 fn totp(secret: Vec<u8>, digits: u8) -> Option<Totp> {
     Builder::new()
         .with_algorithm(Algorithm::SHA1)
@@ -144,12 +156,12 @@ fn claim_totp_step(user_id: &str, step_at_millis: i64) -> anyhow::Result<bool> {
 }
 
 pub(crate) fn totp_accepted(user_id: &str, code: &str) -> anyhow::Result<bool> {
-    ::settings::get(&::secrets::inline_key(&active_key(user_id)))?
+    stored_totp(&active_key(user_id))?
         .map_or_else(|| Ok(false), |secret| accept(user_id, &secret, code))
 }
 
-fn totp_enrolled(user_id: &str) -> anyhow::Result<bool> {
-    Ok(::settings::get(&::secrets::inline_key(&active_key(user_id)))?.is_some())
+pub(crate) fn totp_enrolled(user_id: &str) -> anyhow::Result<bool> {
+    Ok(stored_totp(&active_key(user_id))?.is_some())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -162,7 +174,7 @@ impl StepUp for TotpProvider {
 
     fn check(&self, user_id: &str, proof: Option<&str>) -> Result<Factor, StepUpRefusal> {
         let proof = proof.ok_or(StepUpRefusal::ProofRejected)?;
-        let secret = ::settings::get(&::secrets::inline_key(&active_key(user_id)))
+        let secret = stored_totp(&active_key(user_id))
             .map_err(|_| StepUpRefusal::FactorUnavailable)?
             .ok_or(StepUpRefusal::FactorUnavailable)?;
         match accept(user_id, &secret, proof) {
@@ -316,7 +328,7 @@ fn act(key: &UserKey, body: &SecondFactorBody, ctx: &ToolCtx) -> anyhow::Result<
             let mut raw = [0u8; SECRET_BYTES];
             rand::rng().fill_bytes(&mut raw);
             let secret = Secret::from(raw.to_vec()).to_base32();
-            ::settings::set(&::secrets::inline_key(&pending_key(user_id)), &secret)?;
+            store_totp(&pending_key(user_id), &secret)?;
             Ok(UserSecondFactor {
                 enrolled: totp_enrolled(user_id)?,
                 otpauth_uri: Some(otpauth_uri(&caller.username, &secret)),
@@ -325,13 +337,13 @@ fn act(key: &UserKey, body: &SecondFactorBody, ctx: &ToolCtx) -> anyhow::Result<
         }
         SecondFactorAction::Confirm => {
             let code = needs_code(body)?;
-            let pending = ::settings::get(&::secrets::inline_key(&pending_key(user_id)))?
+            let pending = stored_totp(&pending_key(user_id))?
                 .ok_or_else(|| OrcaError::invalid("start with `enroll`"))?;
             if !accept(user_id, &pending, code)? {
                 return Err(OrcaError::forbidden("that code does not match").into());
             }
-            ::settings::set(&::secrets::inline_key(&active_key(user_id)), &pending)?;
-            ::settings::delete(&::secrets::inline_key(&pending_key(user_id)))?;
+            store_totp(&active_key(user_id), &pending)?;
+            forget_totp(&pending_key(user_id))?;
             Ok(UserSecondFactor {
                 enrolled: true,
                 otpauth_uri: None,
@@ -340,12 +352,12 @@ fn act(key: &UserKey, body: &SecondFactorBody, ctx: &ToolCtx) -> anyhow::Result<
         }
         SecondFactorAction::Delete => {
             let code = needs_code(body)?;
-            let active = ::settings::get(&::secrets::inline_key(&active_key(user_id)))?
+            let active = stored_totp(&active_key(user_id))?
                 .ok_or_else(|| OrcaError::not_found("no TOTP factor is enrolled"))?;
             if !accept(user_id, &active, code)? {
                 return Err(OrcaError::forbidden("that code does not match").into());
             }
-            ::settings::delete(&::secrets::inline_key(&active_key(user_id)))?;
+            forget_totp(&active_key(user_id))?;
             factor_removed(user_id)?;
             Ok(UserSecondFactor {
                 enrolled: false,

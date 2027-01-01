@@ -13,6 +13,7 @@ path = "src/lib.rs"
 test-util = ["utils/test-scope"]
 
 [dependencies]
+config-store = { workspace = true }
 clap = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 dispatch = { workspace = true, default-features = true, features = ["core"] }

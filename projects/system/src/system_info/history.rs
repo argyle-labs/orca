@@ -4,15 +4,11 @@ use std::sync::Once;
 
 pub const SERIES: &str = "system";
 
-const FALLBACK_MAX_AGE_SECS: i64 = 24 * 60 * 60;
-
 fn current_max_age_secs() -> i64 {
     if let Ok(Some(ms)) = db::metrics::retention(SERIES) {
         return ms / 1000;
     }
-    db::pool::with_pooled_or_open(|conn| Ok(hosts::host_status::retention_seconds(conn)))
-        .ok()
-        .unwrap_or(FALLBACK_MAX_AGE_SECS)
+    hosts::host_status::retention_seconds()
 }
 
 #[must_use]

@@ -538,10 +538,7 @@ fn set_enrolled(user_id: &str) -> anyhow::Result<()> {
     let enrolled = !store::of_user(user_id)?.is_empty();
     let user_id = user_id.to_owned();
     db::pool::Db::process().write(move |c| {
-        let totp = ::settings::get(&::secrets::inline_key(&crate::second_factor::active_key(
-            &user_id,
-        )))?
-        .is_some();
+        let totp = crate::second_factor::totp_enrolled(&user_id)?;
         let mut setting = db::user_two_factor::get(c, &user_id)?;
         setting.enrolled = enrolled || totp;
         db::user_two_factor::put(c, &user_id, &setting)

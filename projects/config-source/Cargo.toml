@@ -13,6 +13,7 @@ path = "src/lib.rs"
 orca = { workspace = true }
 contract = { workspace = true }
 db = { workspace = true, default-features = true }
+config-store = { workspace = true }
 settings = { workspace = true }
 
 identities = { workspace = true }

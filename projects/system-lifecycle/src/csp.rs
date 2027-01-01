@@ -58,15 +58,15 @@ impl Relaxations {
     }
 
     pub fn load(conn: &db::Conn) -> Self {
-        let row = match db::config_store::get_local(conn, CONFIG_NOUN, CONFIG_NAME) {
-            Ok(Some(row)) => row,
+        let json = match db::config_row(conn, CONFIG_NOUN, CONFIG_NAME) {
+            Ok(Some(json)) => json,
             Ok(None) => return Self::default(),
             Err(e) => {
                 tracing::warn!("csp: config read failed, using strict policy: {e:#}");
                 return Self::default();
             }
         };
-        Self::parse(&row.json).unwrap_or_else(|e| {
+        Self::parse(&json).unwrap_or_else(|e| {
             tracing::warn!("csp: invalid server/csp config, using strict policy: {e:#}");
             Self::default()
         })

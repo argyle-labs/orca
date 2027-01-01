@@ -19,6 +19,7 @@
     ["orca-dispatch", "orca-api-docs", "orca-container-runtime", "orca-acquisition", "orca-service"],
     ["orca-db"],
     ["orca-settings"],
+    ["orca-config-store"],
     ["orca-secrets", "orca-notifications", "orca-hosts", "orca-mcp", "orca-identities", "orca-namespace", "orca-scenes"],
     ["orca-plugin-toolkit", "orca-plugin-toolkit-build"],
     ["orca-agents", "orca-files", "orca-config-source", "orca-model", "orca-spec", "orca-containers", "orca-auth", "orca-plugins", "orca-dev"],

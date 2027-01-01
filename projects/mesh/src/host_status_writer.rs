@@ -64,8 +64,7 @@ async fn persist_local_snapshot() -> Result<()> {
     let peer_id = own_peer_id();
 
     tokio::task::spawn_blocking(move || -> Result<()> {
-        let age_secs =
-            db::pool::with_pooled_or_open(|conn| Ok(hosts::host_status::retention_seconds(conn)))?;
+        let age_secs = hosts::host_status::retention_seconds();
         db::metrics::with_conn(|m| {
             hosts::host_status::insert_status(m, snapshot_at, &payload_for_insert, now, age_secs)?;
             Ok(())

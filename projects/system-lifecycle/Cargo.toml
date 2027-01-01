@@ -10,6 +10,7 @@ name = "system_lifecycle"
 path = "src/lib.rs"
 
 [dependencies]
+config-store = { workspace = true }
 mesh = { workspace = true }
 orca-inventory = { workspace = true }
 containers = { workspace = true }

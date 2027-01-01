@@ -105,7 +105,7 @@ impl BackupProvider for HostBackupProvider {
 }
 
 fn load_config() -> HostBackupConfig {
-    let read = db::pool::with_pooled_or_open(|conn| db::config_store::get_local(conn, NOUN, NAME));
+    let read = config_store::get_local(NOUN, NAME);
     match read {
         Ok(Some(row)) => match serde_json::from_str::<HostBackupConfig>(&row.json) {
             Ok(cfg) => cfg,

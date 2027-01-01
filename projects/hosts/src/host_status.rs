@@ -58,13 +58,8 @@ fn scale_saturating(value: f64, unit: i64) -> i64 {
         .saturating_add(frac_units.saturating_mul(unit) / scale)
 }
 
-fn resolve_global<T>(
-    conn: &Connection,
-    noun: &str,
-    knob: &str,
-    parse: impl Fn(&str) -> Option<T>,
-) -> Option<T> {
-    db::config_store::get(conn, noun, knob)
+fn resolve_global<T>(noun: &str, knob: &str, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
+    config_store::get(noun, knob)
         .ok()
         .flatten()
         .and_then(|row| parse(&row.json))
@@ -81,25 +76,28 @@ fn parse_retention_days(json: &str) -> Option<i64> {
     parse_non_negative(json).map(|days| scale_saturating(days, 86_400))
 }
 
-pub fn retention_seconds(conn: &Connection) -> i64 {
-    resolve_global(conn, "host_status", "retention_days", parse_retention_days)
+#[must_use]
+pub fn retention_seconds() -> i64 {
+    resolve_global("host_status", "retention_days", parse_retention_days)
         .unwrap_or(DEFAULT_RETENTION_SECS)
 }
 
-pub fn retention_max_bytes(conn: &Connection) -> Option<i64> {
-    resolve_global(conn, "host_status", "retention_max_mb", parse_mb_to_bytes).or(DEFAULT_MAX_BYTES)
+#[must_use]
+pub fn retention_max_bytes() -> Option<i64> {
+    resolve_global("host_status", "retention_max_mb", parse_mb_to_bytes).or(DEFAULT_MAX_BYTES)
 }
 
-pub fn retention_max_rows(conn: &Connection) -> i64 {
-    resolve_global(conn, "host_status", "retention_max_rows", parse_i64_json)
-        .unwrap_or(DEFAULT_MAX_ROWS)
+#[must_use]
+pub fn retention_max_rows() -> i64 {
+    resolve_global("host_status", "retention_max_rows", parse_i64_json).unwrap_or(DEFAULT_MAX_ROWS)
 }
 
-pub fn retention_for(conn: &Connection) -> RetentionPolicy {
+#[must_use]
+pub fn retention_for() -> RetentionPolicy {
     RetentionPolicy {
-        age_secs: retention_seconds(conn),
-        max_bytes: retention_max_bytes(conn),
-        max_rows: retention_max_rows(conn),
+        age_secs: retention_seconds(),
+        max_bytes: retention_max_bytes(),
+        max_rows: retention_max_rows(),
     }
 }
 
@@ -196,53 +194,32 @@ pub fn sweep(conn: &Connection, policy: RetentionPolicy, now_unix: i64) -> Resul
     Ok(report)
 }
 
-pub fn set_retention_days(conn: &Connection, local_host: &str, days: Option<f64>) -> Result<()> {
-    write_retention_knob(
-        conn,
-        local_host,
-        "retention_days",
-        days.map(|d| d.to_string()),
-    )
+pub fn set_retention_days(local_host: &str, days: Option<f64>) -> Result<()> {
+    write_retention_knob(local_host, "retention_days", days.map(|d| d.to_string()))
 }
 
-pub fn set_retention_max_mb(
-    conn: &Connection,
-    local_host: &str,
-    max_mb: Option<f64>,
-) -> Result<()> {
+pub fn set_retention_max_mb(local_host: &str, max_mb: Option<f64>) -> Result<()> {
     write_retention_knob(
-        conn,
         local_host,
         "retention_max_mb",
         max_mb.map(|v| v.to_string()),
     )
 }
 
-pub fn set_retention_max_rows(
-    conn: &Connection,
-    local_host: &str,
-    max_rows: Option<i64>,
-) -> Result<()> {
+pub fn set_retention_max_rows(local_host: &str, max_rows: Option<i64>) -> Result<()> {
     write_retention_knob(
-        conn,
         local_host,
         "retention_max_rows",
         max_rows.map(|v| v.to_string()),
     )
 }
 
-fn write_retention_knob(
-    conn: &Connection,
-    local_host: &str,
-    knob: &str,
-    value: Option<String>,
-) -> Result<()> {
+fn write_retention_knob(local_host: &str, knob: &str, value: Option<String>) -> Result<()> {
     match value {
         Some(v) => {
-            db::config_store::set(
-                conn,
+            config_store::set(
                 local_host,
-                db::config_store::RowKey {
+                config_store::RowKey {
                     host_owner: local_host,
                     noun: "host_status",
                     name: knob,
@@ -252,10 +229,9 @@ fn write_retention_knob(
             )?;
         }
         None => {
-            db::config_store::delete(
-                conn,
+            config_store::delete(
                 local_host,
-                db::config_store::RowKey {
+                config_store::RowKey {
                     host_owner: local_host,
                     noun: "host_status",
                     name: knob,
@@ -313,7 +289,6 @@ fn row_to_status(r: &rusqlite::Row<'_>) -> rusqlite::Result<HostStatusRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use db::testing::test_conn as test_db;
 
     fn now() -> i64 {
         utils::time::now().unix_seconds()
@@ -418,40 +393,52 @@ mod tests {
 
     #[test]
     fn retention_defaults_when_unset() {
-        let conn = test_db().unwrap();
-        assert_eq!(retention_seconds(&conn), DEFAULT_RETENTION_SECS);
-        assert_eq!(retention_max_bytes(&conn), DEFAULT_MAX_BYTES);
-        assert_eq!(retention_max_rows(&conn), DEFAULT_MAX_ROWS);
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("orca.db"), || {
+            drop(db::open_default().unwrap());
+            assert_eq!(retention_seconds(), DEFAULT_RETENTION_SECS);
+            assert_eq!(retention_max_bytes(), DEFAULT_MAX_BYTES);
+            assert_eq!(retention_max_rows(), DEFAULT_MAX_ROWS);
+        });
     }
 
     #[test]
     fn set_retention_days_overrides_default() {
-        let conn = test_db().unwrap();
-        set_retention_days(&conn, "host", Some(7.0)).unwrap();
-        assert_eq!(retention_seconds(&conn), 7 * 86_400);
-        set_retention_days(&conn, "host", None).unwrap();
-        assert_eq!(retention_seconds(&conn), DEFAULT_RETENTION_SECS);
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("orca.db"), || {
+            drop(db::open_default().unwrap());
+            set_retention_days("host", Some(7.0)).unwrap();
+            assert_eq!(retention_seconds(), 7 * 86_400);
+            set_retention_days("host", None).unwrap();
+            assert_eq!(retention_seconds(), DEFAULT_RETENTION_SECS);
+        });
     }
 
     #[test]
     fn set_retention_max_mb_and_rows() {
-        let conn = test_db().unwrap();
-        set_retention_max_mb(&conn, "host", Some(3.0)).unwrap();
-        assert_eq!(retention_max_bytes(&conn), Some(3 * 1_048_576));
-        set_retention_max_rows(&conn, "host", Some(50)).unwrap();
-        assert_eq!(retention_max_rows(&conn), 50);
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("orca.db"), || {
+            drop(db::open_default().unwrap());
+            set_retention_max_mb("host", Some(3.0)).unwrap();
+            assert_eq!(retention_max_bytes(), Some(3 * 1_048_576));
+            set_retention_max_rows("host", Some(50)).unwrap();
+            assert_eq!(retention_max_rows(), 50);
+        });
     }
 
     #[test]
     fn retention_for_bundles_three_caps() {
-        let conn = test_db().unwrap();
-        set_retention_days(&conn, "host", Some(2.0)).unwrap();
-        set_retention_max_mb(&conn, "host", Some(1.0)).unwrap();
-        set_retention_max_rows(&conn, "host", Some(99)).unwrap();
-        let p = retention_for(&conn);
-        assert_eq!(p.age_secs, 2 * 86_400);
-        assert_eq!(p.max_bytes, Some(1_048_576));
-        assert_eq!(p.max_rows, 99);
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("orca.db"), || {
+            drop(db::open_default().unwrap());
+            set_retention_days("host", Some(2.0)).unwrap();
+            set_retention_max_mb("host", Some(1.0)).unwrap();
+            set_retention_max_rows("host", Some(99)).unwrap();
+            let p = retention_for();
+            assert_eq!(p.age_secs, 2 * 86_400);
+            assert_eq!(p.max_bytes, Some(1_048_576));
+            assert_eq!(p.max_rows, 99);
+        });
     }
 
     #[test]
