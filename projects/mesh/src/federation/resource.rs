@@ -33,9 +33,9 @@ pub enum LinkHealth {
     filter(name = MeshFilterArgs, description = "Which meshes a list returns."),
     sort(name = MeshSortKey, description = "What a mesh list is ordered by."),
     resource = "meshes",
-    verbs(list, get, create, patch, delete, watch),
+    verbs(list, get, create(step_up), patch(step_up), delete(step_up), watch),
     sublist(grants = GrantView),
-    sub(invite = Invite, approve = Approve),
+    sub(invite = Invite),
 )]
 pub struct MeshView {
     #[orca(search)]
@@ -71,8 +71,18 @@ pub struct MeshLinkDraft {
     pub token: String,
 }
 
-#[orca::object(args, default, description = "The scopes to grant the other mesh.")]
+#[orca::object(
+    args,
+    default,
+    description = "Approve a link, or change the scopes granted to the other mesh."
+)]
 pub struct MeshLinkChanges {
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "`true` approves the link and signs this mesh's grant; read-only scopes when `granted` is absent."
+    )]
+    pub approve: Option<bool>,
     #[arg(long = "scope", value_parser = parse_scope, action = clap::ArgAction::Append)]
     #[orca(
         optional,
@@ -96,20 +106,6 @@ pub struct InviteArgs {
 pub struct InviteToken {
     pub token: String,
     pub expires_at: i64,
-}
-
-#[orca::object(
-    args,
-    default,
-    description = "Approve a link and sign this mesh's grant to the other mesh."
-)]
-pub struct ApproveArgs {
-    #[arg(long = "scope", value_parser = parse_scope, action = clap::ArgAction::Append)]
-    #[orca(
-        optional,
-        description = "Repeatable `verb:resource`; read-only defaults when absent."
-    )]
-    pub scopes: Option<Vec<Scope>>,
 }
 
 #[orca::object(aliases = camel, description = "A scoped grant on a link: who granted it, to whom, and what.")]
@@ -183,6 +179,14 @@ fn link_of(reg: &registry::Registry, mesh_id: &str) -> Result<String> {
     })
 }
 
+fn approved_or_default(link: &Link) -> Vec<Scope> {
+    if link.outbound.is_some() {
+        link.granted().to_vec()
+    } else {
+        DEFAULT_SCOPES.to_vec()
+    }
+}
+
 fn planned<T>(tool: &str, id: &str, summary: String) -> Mutation<T> {
     Mutation::planned(tool, MeshView::NAME, id, summary, "create")
 }
@@ -201,7 +205,7 @@ fn sign_and_send(
         .outbound
         .clone()
         .ok_or_else(|| anyhow::anyhow!("the grant was not signed"))?;
-    Ok((link.remote.clone(), Frame::Grant(grant)))
+    Ok((link.remote.clone(), Frame::Grant(Box::new(grant))))
 }
 
 impl Watchable for MeshView {
@@ -258,7 +262,7 @@ impl Resource for MeshView {
                 reg.insert(link.clone());
                 Ok(())
             })?;
-            wire::send(&invite.anchor, Frame::Handshake(handshake)).await?;
+            wire::send(&invite.anchor, Frame::Handshake(Box::new(handshake))).await?;
             Ok(Mutation::Applied {
                 value: find(&mesh_id)?,
             })
@@ -271,18 +275,28 @@ impl Resource for MeshView {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
-            let Some(scopes) = changes.granted else {
+            let approving = changes.approve == Some(true);
+            if !approving && changes.granted.is_none() {
                 return Ok(Mutation::Applied {
                     value: find(&key.id)?,
                 });
-            };
+            }
             if ctx.dry_run() {
-                let summary = format!("mesh `{}` would be granted {scopes:?}", key.id);
+                let summary = format!("mesh `{}` would be granted {:?}", key.id, changes.granted);
                 return Ok(planned(Self::TOOLS.patch.name, &key.id, summary));
             }
             let (to, frame) = registry::write(|conn, reg| {
-                let approved = reg.get(&link_of(reg, &key.id)?)?.outbound.is_some();
-                anyhow::ensure!(approved, "approve the link before changing its scopes");
+                let link = reg.get(&link_of(reg, &key.id)?)?;
+                if link.outbound.is_none() && !approving {
+                    return Err(OrcaError::invalid_field(
+                        "approve",
+                        "approve the link before changing its scopes",
+                    ));
+                }
+                let scopes = changes
+                    .granted
+                    .clone()
+                    .unwrap_or_else(|| approved_or_default(link));
                 sign_and_send(reg, conn, &key.id, scopes)
             })?;
             wire::send(&to, frame).await?;
@@ -305,7 +319,7 @@ impl Resource for MeshView {
                 rows::revoke(conn, &link.id)?;
                 Ok((link.remote.clone(), link.id.clone()))
             })?;
-            super::forget_remote(&key.id);
+            super::fill::forget(&key.id);
             if let Err(e) = wire::send(&to, Frame::Revoke { link_id }).await {
                 tracing::warn!(mesh = %key.id, error = %e, "the other mesh was not told of the revocation");
             }
@@ -321,7 +335,7 @@ impl SubResource for Invite {
     type Of = MeshView;
     type Body = InviteArgs;
     type Output = InviteToken;
-    const SENSITIVE: bool = true;
+    const STEP_UP: bool = true;
 
     fn post(
         key: MeshKey,
@@ -354,39 +368,6 @@ impl SubResource for Invite {
                     token: invite::seal(&issued, &super::signing_key()?)?,
                     expires_at: issued.expires_at,
                 },
-            })
-        })
-    }
-}
-
-#[derive(Debug)]
-pub struct Approve;
-
-impl SubResource for Approve {
-    type Of = MeshView;
-    type Body = ApproveArgs;
-    type Output = MeshView;
-    const SENSITIVE: bool = true;
-
-    fn post(
-        key: MeshKey,
-        body: ApproveArgs,
-        ctx: &ToolCtx,
-    ) -> BoxFuture<'_, Result<Mutation<MeshView>>> {
-        Box::pin(async move {
-            let scopes = body.scopes.unwrap_or_else(|| DEFAULT_SCOPES.to_vec());
-            if ctx.dry_run() {
-                let summary = format!(
-                    "this mesh would approve the link to `{}` with {scopes:?}",
-                    key.id
-                );
-                return Ok(planned(Self::TOOL.name, &key.id, summary));
-            }
-            let (to, frame) =
-                registry::write(|conn, reg| sign_and_send(reg, conn, &key.id, scopes))?;
-            wire::send(&to, frame).await?;
-            Ok(Mutation::Applied {
-                value: find(&key.id)?,
             })
         })
     }

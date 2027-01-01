@@ -8,14 +8,15 @@ Two meshes link and show up as one combined experience, while each stays its own
 - A link is mutual and explicit:
   1. An admin of mesh A makes an invite with `POST /v1/meshes/{a}/invite` (step-up). The token holds A's trust anchor (CA fingerprint, federation routes, grant-signing key) and a one-time nonce. It expires in 10 minutes.
   2. An admin of mesh B redeems it with `POST /v1/meshes {token}`. B records the link and sends A a handshake with its own anchor. A redeems the nonce once.
-  3. An admin of each side approves it with `POST /v1/meshes/{id}/approve` (step-up). The approval signs that side's grant to the other. The link is `active` only when both signed grants are present.
+  3. An admin of each side approves it with `PATCH /v1/meshes/{id} {approve: true}`. The approval signs that side's grant to the other. The link is `active` only when both signed grants are present.
 - Either side revokes with `DELETE /v1/meshes/{id}`. The local side refuses at once; the other side is told with a `revoke` frame.
 
 ## Grants
 
 - A grant is a list of `verb:resource` scopes: `read`, `use` or `call` on `workloads`, `titles`, `shares`, `systems` or `backups`.
 - The default is `read:workloads` and `read:titles`.
-- `PATCH /v1/meshes/{id}` re-signs the grant with new scopes; the old grant row is revoked.
+- `PATCH /v1/meshes/{id} {granted}` re-signs the grant with new scopes; the old grant row is revoked.
+- `meshes` create, patch and delete and the invite action require step-up: `verbs(create(step_up), patch(step_up), delete(step_up))`. Any resource verb takes `step_up` and `second_factor` the same way.
 - `GET /v1/meshes/{id}/grants` lists both directions.
 
 ## Never federated
@@ -32,7 +33,12 @@ Federated peers use the same hardened mesh transport. The remote CA is an extra 
 
 ## Data
 
-Data stays where it lives. The other mesh reads it through grants, answered from `unified::CACHE`, which watch frames refresh. No request fans out live. List endpoints for grantable resources take an optional `mesh` filter (`unified::MeshFilter`) and return rows tagged with their home mesh; `unified::unify` merges local and cached rows. Writes go to the home mesh only under a `call` grant.
+Data stays where it lives. The other mesh reads it through grants, answered from `unified::CACHE`. No request fans out live.
+
+- **Unified lists.** `#[orca::object(..., federated)]` serves the list as `FederatedListTool`: an optional `mesh` filter, and every row tagged `mesh`. Pages walk this mesh first, then each readable linked mesh, under one cursor. `workloads`, `titles`, `shares` and `systems` are federated.
+- **Cache fill.** Every 20 seconds each active link renews a `watch` frame for each granted `read:` resource. The granting side checks the grant, then snapshots the resource as the federated identity every 5 seconds and sends `change` frames. A lease ends the watch after 60 seconds without renewal; a failed send resyncs.
+- **Bounds.** Each mesh and resource holds at most 10,000 rows. Revoking, or a link leaving `active`, drops that mesh's rows.
+- **Writes.** Rows keep their home mesh. A write runs on the home mesh only, as the federated identity, and only under a `call` grant.
 
 ## Storage
 

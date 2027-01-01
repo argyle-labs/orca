@@ -23,6 +23,8 @@ use crate::cli::{CliOp, CliRunFuture};
 
 mod query;
 
+pub use crate::federation::FederatedListTool;
+
 #[orca_macros::object(
     args,
     description = "The arguments of a PATCH: which rows, and the fields to set on them."
@@ -351,7 +353,10 @@ macro_rules! resource_tool {
                 R::READ_ROLE
             };
             const DRY_RUN_AWARE: bool = Method::$method.writes();
-            const RISK: contract::Risk = if Method::$method.writes() {
+            const REQUIRES_SECOND_FACTOR: bool = Method::$method.within(R::SECOND_FACTOR);
+            const RISK: contract::Risk = if Method::$method.within(R::STEP_UP) {
+                contract::Risk::High
+            } else if Method::$method.writes() {
                 contract::Risk::Medium
             } else {
                 contract::Risk::Low
@@ -413,8 +418,13 @@ impl<S: SubResource> OrcaToolDef for SubPostTool<S> {
     const DESCRIPTION: &'static str = S::TOOL.summary;
     const REQUIRED_ROLE: &'static str = S::REQUIRED_ROLE;
     const SENSITIVE: bool = S::SENSITIVE;
+    const REQUIRES_SECOND_FACTOR: bool = S::SECOND_FACTOR;
     const DRY_RUN_AWARE: bool = true;
-    const RISK: contract::Risk = contract::Risk::Medium;
+    const RISK: contract::Risk = if S::STEP_UP {
+        contract::Risk::High
+    } else {
+        contract::Risk::Medium
+    };
     type Args = PostArgs<<S::Of as Resource>::Key, S::Body>;
     type Output = Mutation<S::Output>;
 }
@@ -1394,6 +1404,12 @@ macro_rules! __orca_resource {
     (@register $kind:ident $ty:ty, $name:literal, list) => {
         $crate::__orca_resource!(@submit $ty, ListTool, concat!("/v1/", $name), false);
     };
+    (@register $kind:ident $ty:ty, $name:literal, federated_list) => {
+        $crate::__orca_resource!(@submit $ty, FederatedListTool, concat!("/v1/", $name), false);
+        $crate::inventory::submit! {
+            $crate::federation::registration::<$ty>()
+        }
+    };
     (@register $kind:ident $ty:ty, $name:literal, create) => {
         $crate::__orca_resource!(@submit $ty, CreateTool, concat!("/v1/", $name), false);
     };
@@ -1422,13 +1438,18 @@ macro_rules! __orca_resource {
         }
     };
     (@method list) => { $crate::contract::resource::Method::List };
+    (@method federated_list) => { $crate::contract::resource::Method::List };
     (@method get) => { $crate::contract::resource::Method::Get };
     (@method create) => { $crate::contract::resource::Method::Create };
     (@method patch) => { $crate::contract::resource::Method::Patch };
     (@method delete) => { $crate::contract::resource::Method::Delete };
-    ($kind:ident $ty:ty = $name:literal, [$($method:ident),+ $(,)?]) => {
+    ($kind:ident $ty:ty = $name:literal, [$($method:ident),+ $(,)?] $(, step_up [$($up:ident),*])? $(, second_factor [$($factor:ident),*])?) => {
         impl $crate::contract::resource::ResourceDecl for $ty {
             const NAME: &'static str = $name;
+            const STEP_UP: &'static [$crate::contract::resource::Method] =
+                &[$($($crate::__orca_resource!(@method $up)),*)?];
+            const SECOND_FACTOR: &'static [$crate::contract::resource::Method] =
+                &[$($($crate::__orca_resource!(@method $factor)),*)?];
             const SINGLETON: bool = !$crate::__orca_resource!(@item $kind);
             const METHODS: &'static [$crate::contract::resource::Method] =
                 &[$($crate::__orca_resource!(@method $method)),+];
@@ -1595,6 +1616,136 @@ mod tests {
     pub(super) struct Lamp {
         pub(super) id: String,
         pub(super) on: bool,
+    }
+
+    #[orca_macros::object(
+        description = "A test bulb, listed across meshes.",
+        resource = "bulb",
+        federated,
+        verbs(list, get, patch(step_up, second_factor))
+    )]
+    pub(super) struct Bulb {
+        pub(super) id: String,
+    }
+
+    impl Resource for Bulb {
+        type Item = Lamp;
+        type Filter = LampFilter;
+        type SortKey = NoSortKey;
+        type Store = contract::resource::NoStore;
+        type Key = LampKey;
+        type Draft = Singleton;
+        type Changes = LampChanges;
+
+        fn list(
+            query: contract::resource::Query<Self>,
+            _ctx: &ToolCtx,
+        ) -> BoxFuture<'_, Result<Page<Lamp>>> {
+            Box::pin(async move {
+                let bulb = Self {
+                    id: "l1".to_owned(),
+                };
+                let local = vec![Lamp {
+                    id: bulb.id,
+                    on: true,
+                }];
+                contract::paging::paged::<Self>(local, &query)
+            })
+        }
+    }
+
+    fn federated_query(
+        mesh: Option<&str>,
+    ) -> crate::federation::FederatedQuery<LampFilter, NoSortKey> {
+        crate::federation::FederatedQuery {
+            query: contract::api::ListQuery {
+                cursor: None,
+                limit: None,
+                q: None,
+                filter: LampFilter::default(),
+                sort: None,
+            },
+            mesh: mesh.map(str::to_owned),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_federated_list_tags_rows_with_their_mesh_and_filters_by_mesh() {
+        crate::federation::set_source(crate::federation::FederationSource {
+            local_mesh: || Some("a".to_owned()),
+            readable: |_| vec!["b".to_owned()],
+            rows: |_, mesh| {
+                if mesh == "b" {
+                    vec![serde_json::json!({ "id": "r1", "on": false, "mesh": "b" })]
+                } else {
+                    Vec::new()
+                }
+            },
+        });
+        let ctx = crate::test_ctx();
+        let all = crate::federation::list::<Bulb>(federated_query(None), &ctx)
+            .await
+            .unwrap();
+        let tagged: Vec<(String, String)> = all
+            .items
+            .iter()
+            .map(|t| (t.mesh.clone(), t.row.id.clone()))
+            .collect();
+        assert_eq!(
+            tagged,
+            [
+                ("a".to_owned(), "l1".to_owned()),
+                ("b".to_owned(), "r1".to_owned())
+            ]
+        );
+        let only_b = crate::federation::list::<Bulb>(federated_query(Some("b")), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(only_b.items.len(), 1);
+        assert_eq!(only_b.items[0].mesh, "b");
+        let mut paged = federated_query(None);
+        paged.query.limit = Some(1);
+        let first = crate::federation::list::<Bulb>(paged.clone(), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(first.items[0].row.id, "l1");
+        paged.query.cursor = first.next_cursor;
+        let second = crate::federation::list::<Bulb>(paged, &ctx).await.unwrap();
+        assert_eq!(second.items[0].row.id, "r1");
+        assert!(rest_routes().any(|r| r.tool == "bulb.list"));
+        let body = serde_json::to_value(&all.items[1]).unwrap();
+        assert_eq!(body["mesh"], "b");
+        assert_eq!(body["id"], "r1");
+    }
+
+    #[test]
+    fn a_verb_declares_step_up_and_a_second_factor() {
+        const {
+            assert!(matches!(
+                <PatchTool<Bulb> as OrcaToolDef>::RISK,
+                contract::Risk::High
+            ))
+        };
+        const { assert!(<PatchTool<Bulb> as OrcaToolDef>::REQUIRES_SECOND_FACTOR) };
+        const {
+            assert!(matches!(
+                <BulkPatchTool<Bulb> as OrcaToolDef>::RISK,
+                contract::Risk::High
+            ))
+        };
+        const {
+            assert!(matches!(
+                <GetTool<Bulb> as OrcaToolDef>::RISK,
+                contract::Risk::Low
+            ))
+        };
+        const { assert!(!<GetTool<Bulb> as OrcaToolDef>::REQUIRES_SECOND_FACTOR) };
+        const {
+            assert!(matches!(
+                <PatchTool<Lamp> as OrcaToolDef>::RISK,
+                contract::Risk::Medium
+            ))
+        };
     }
 
     #[orca_macros::object(args, default, description = "Filter lamps.")]

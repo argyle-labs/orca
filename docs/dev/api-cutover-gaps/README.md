@@ -7,9 +7,9 @@ Per-domain records of legacy tools and their v1 replacements: [auth](auth.md), [
 | Endpoint | Status |
 | --- | --- |
 | `GET /v1/meshes`, `GET /v1/meshes/{id}`, `?watch=true` | built |
-| `POST /v1/meshes` (link with an invite token) | built |
-| `PATCH /v1/meshes/{id}` (change granted scopes) | built |
+| `POST /v1/meshes` (link with an invite token; step-up) | built |
+| `PATCH /v1/meshes/{id}` (approve, change granted scopes; step-up) | built |
 | `DELETE /v1/meshes/{id}` (revoke) | built |
 | `POST /v1/meshes/{id}/invite` | built |
-| `POST /v1/meshes/{id}/approve` | built |
 | `GET /v1/meshes/{id}/grants` | built |
+| `GET /v1/{workloads,titles,shares,systems}?mesh=` (rows tagged `mesh`) | built |

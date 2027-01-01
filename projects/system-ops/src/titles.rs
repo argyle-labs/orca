@@ -27,6 +27,7 @@ static CACHE: LazyLock<Swr<Vec<TitleItem>>> =
     filter(name = TitleFilter, description = "Which titles a list returns."),
     sort(name = TitleSortKey, description = "What a title list is ordered by."),
     resource = "titles",
+    federated,
     verbs(list, get, create, patch, delete),
 )]
 pub struct TitleItem {

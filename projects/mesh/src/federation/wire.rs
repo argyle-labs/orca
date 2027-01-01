@@ -2,11 +2,14 @@ use std::sync::OnceLock;
 
 use anyhow::Result;
 use contract::OrcaError;
+use contract::resource::ChangeOp;
+use serde_json::Value;
 use utils::BoxFuture;
 
 use super::invite::{Handshake, ISSUED};
-use super::link::{Link, SignedGrant, TrustAnchor};
-use super::{registry, rows};
+use super::link::{Link, LinkState, SignedGrant, TrustAnchor};
+use super::scope::{GrantVerb, Grantable, allows};
+use super::{fill, registry, rows};
 
 #[orca::object(
     no_schema,
@@ -14,9 +17,22 @@ use super::{registry, rows};
     description = "A federation frame between two linked meshes."
 )]
 pub enum Frame {
-    Handshake(Handshake),
-    Grant(SignedGrant),
-    Revoke { link_id: String },
+    Handshake(Box<Handshake>),
+    Grant(Box<SignedGrant>),
+    Revoke {
+        link_id: String,
+    },
+    Watch {
+        link_id: String,
+        resource: Grantable,
+    },
+    Change {
+        link_id: String,
+        resource: Grantable,
+        id: String,
+        op: ChangeOp,
+        value: Option<Value>,
+    },
 }
 
 pub type Courier = fn(TrustAnchor, Frame) -> BoxFuture<'static, Result<()>>;
@@ -48,7 +64,49 @@ fn sender_is(link: &Link, ca_fp: &str) -> Result<()> {
     )
 }
 
+fn active_link(link_id: &str, from_ca_fp: &str) -> Result<Link> {
+    let link = registry::read(|reg| reg.get(link_id).cloned())??;
+    sender_is(&link, from_ca_fp)?;
+    anyhow::ensure!(
+        link.state() == LinkState::Active,
+        OrcaError::forbidden(format!("link `{link_id}` is not active"))
+            .with_code("federation.not_active")
+    );
+    Ok(link)
+}
+
 pub fn receive(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> Result<()> {
+    match frame {
+        Frame::Watch { link_id, resource } => {
+            let link = active_link(&link_id, from_ca_fp)?;
+            fill::serve(&link, resource)
+        }
+        Frame::Change {
+            link_id,
+            resource,
+            id,
+            op,
+            value,
+        } => {
+            let link = active_link(&link_id, from_ca_fp)?;
+            anyhow::ensure!(
+                allows(link.received(), resource, GrantVerb::Read),
+                OrcaError::forbidden(format!(
+                    "`{}` is not granted to this mesh",
+                    resource.as_str()
+                ))
+                .with_code("federation.not_granted")
+            );
+            fill::apply(&link.remote.mesh_id, resource, &id, op, value);
+            Ok(())
+        }
+        Frame::Handshake(_) | Frame::Grant(_) | Frame::Revoke { .. } => {
+            receive_link(frame, from_ca_fp, local_mesh, now)
+        }
+    }
+}
+
+fn receive_link(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> Result<()> {
     registry::write(|conn, reg| match frame {
         Frame::Handshake(h) => {
             anyhow::ensure!(
@@ -59,7 +117,10 @@ pub fn receive(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> Re
                 .lock()
                 .map_err(|_| anyhow::anyhow!("invite ledger is poisoned"))?
                 .redeem(&h.nonce, now)?;
-            let link = Link::new(h.link_id, local_mesh.to_owned(), h.anchor);
+            let Handshake {
+                link_id, anchor, ..
+            } = *h;
+            let link = Link::new(link_id, local_mesh.to_owned(), anchor);
             rows::insert_link(conn, &link)?;
             reg.insert(link);
             Ok(())
@@ -67,15 +128,16 @@ pub fn receive(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> Re
         Frame::Grant(grant) => {
             let link = reg.get_mut(&grant.body.link_id)?;
             sender_is(link, from_ca_fp)?;
-            link.accept_inbound(grant)?;
+            link.accept_inbound(*grant)?;
             registry::record_grant(conn, link, true)
         }
         Frame::Revoke { link_id } => {
             let link = reg.get_mut(&link_id)?;
             sender_is(link, from_ca_fp)?;
             link.revoke();
-            super::forget_remote(&link.remote.mesh_id);
+            fill::forget(&link.remote.mesh_id);
             rows::revoke(conn, &link_id)
         }
+        Frame::Watch { .. } | Frame::Change { .. } => Ok(()),
     })
 }

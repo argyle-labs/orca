@@ -1,3 +1,4 @@
+pub mod fill;
 pub mod invite;
 pub mod link;
 pub mod registry;
@@ -62,8 +63,23 @@ pub(crate) fn local_anchor(routes: Vec<String>) -> Result<TrustAnchor> {
     })
 }
 
-pub(crate) fn forget_remote(mesh_id: &str) {
-    if let Ok(mut cache) = unified::CACHE.write() {
-        cache.forget(mesh_id);
+pub fn install() {
+    plugin_toolkit::tool_registry::federation::set_source(
+        plugin_toolkit::tool_registry::federation::FederationSource {
+            local_mesh: || crate::discovery::own_mesh().map(|m| m.mesh_id),
+            readable: |resource| {
+                scope::Grantable::parse(resource)
+                    .map(unified::readable_meshes)
+                    .unwrap_or_default()
+            },
+            rows: |resource, mesh| {
+                scope::Grantable::parse(resource)
+                    .map(|r| unified::remote_values(r, mesh))
+                    .unwrap_or_default()
+            },
+        },
+    );
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(fill::supervise());
     }
 }

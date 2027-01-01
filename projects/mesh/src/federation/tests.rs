@@ -1,10 +1,12 @@
 use contract::resource::{ChangeOp, Method};
 
+use super::fill;
 use super::invite::Issued;
 use super::link::{FEDERATED_ROLE, FederatedIdentity, Link, LinkState, TrustAnchor};
 use super::registry::Registry;
+use super::scope::Grantable;
 use super::scope::{DEFAULT_SCOPES, Scope, parse_scopes};
-use super::unified::{HomeMesh, MeshFilter, RemoteCache, unify};
+use super::unified::RemoteCache;
 
 fn key(seed: u8) -> pki::BootstrapKey {
     pki::BootstrapKey::from_bytes(&[seed; 32])
@@ -170,61 +172,146 @@ fn an_invite_is_one_time_and_short_lived() {
     assert!(issued.redeem(&invite.nonce, 102).is_err());
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-struct Row {
-    id: String,
-    mesh: String,
-}
-
-impl HomeMesh for Row {
-    fn home_mesh(&self) -> &str {
-        &self.mesh
-    }
+fn cached(cache: &RemoteCache, mesh: &str) -> Vec<String> {
+    cache
+        .values(Grantable::Workloads, mesh)
+        .iter()
+        .map(|v| {
+            format!(
+                "{}@{}",
+                v["id"].as_str().unwrap_or_default(),
+                v["mesh"].as_str().unwrap_or_default()
+            )
+        })
+        .collect()
 }
 
 #[test]
-fn rows_carry_their_mesh_and_the_mesh_filter_works() {
+fn cached_rows_carry_their_home_mesh() {
     let mut cache = RemoteCache::default();
-    let resource = super::scope::Grantable::Workloads;
     cache.apply(
         "b",
-        resource,
+        Grantable::Workloads,
         "w2",
         ChangeOp::Upsert,
         Some(serde_json::json!({ "id": "w2" })),
     );
     cache.apply(
         "c",
-        resource,
+        Grantable::Workloads,
         "w3",
         ChangeOp::Upsert,
         Some(serde_json::json!({ "id": "w3" })),
     );
-    let remote: Vec<Row> = cache.rows(resource, &["b".to_owned()]);
+    assert_eq!(cached(&cache, "b"), ["w2@b"]);
+    assert_eq!(cached(&cache, "c"), ["w3@c"]);
+    cache.apply("b", Grantable::Workloads, "w2", ChangeOp::Delete, None);
+    assert!(cached(&cache, "b").is_empty());
+}
+
+#[test]
+fn a_revoke_evicts_the_mesh_from_the_cache() {
+    let mut cache = RemoteCache::default();
+    cache.apply(
+        "b",
+        Grantable::Workloads,
+        "w2",
+        ChangeOp::Upsert,
+        Some(serde_json::json!({ "id": "w2" })),
+    );
+    cache.apply(
+        "c",
+        Grantable::Workloads,
+        "w3",
+        ChangeOp::Upsert,
+        Some(serde_json::json!({ "id": "w3" })),
+    );
+    cache.forget("b");
+    assert!(cached(&cache, "b").is_empty());
+    assert_eq!(cached(&cache, "c"), ["w3@c"]);
+    cache.apply("c", Grantable::Workloads, "", ChangeOp::Resync, None);
+    assert!(cached(&cache, "c").is_empty());
+}
+
+#[test]
+fn watches_are_renewed_only_for_granted_reads_on_active_links() {
+    let mut link = linked();
     assert_eq!(
-        remote,
-        vec![Row {
-            id: "w2".to_owned(),
-            mesh: "b".to_owned()
-        }]
+        fill::wanted(std::slice::from_ref(&link)).len(),
+        DEFAULT_SCOPES.len()
     );
-    let local = vec![Row {
-        id: "w1".to_owned(),
-        mesh: "a".to_owned(),
-    }];
-    let everything = unify(local.clone(), remote.clone(), &MeshFilter::default());
-    assert_eq!(everything.len(), 2);
-    let only_b = unify(
-        local,
-        remote,
-        &MeshFilter {
-            mesh: Some("b".to_owned()),
-        },
-    );
+    link.revoke();
+    assert!(fill::wanted(&[link]).is_empty());
+    assert!(fill::wanted(&[pair().0]).is_empty());
+}
+
+#[test]
+fn a_watch_diff_sends_a_resync_then_only_changes() {
+    let mut seen = std::collections::BTreeMap::new();
+    let rows = |v: u8| vec![("w1".to_owned(), serde_json::json!({ "v": v }))];
+    let first = fill::diff(&mut seen, rows(1), true);
     assert_eq!(
-        only_b.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-        ["w2"]
+        first.iter().map(|c| c.1).collect::<Vec<_>>(),
+        [ChangeOp::Resync, ChangeOp::Upsert]
     );
-    cache.apply("b", resource, "w2", ChangeOp::Delete, None);
-    assert!(cache.rows::<Row>(resource, &["b".to_owned()]).is_empty());
+    assert!(fill::diff(&mut seen, rows(1), false).is_empty());
+    assert_eq!(fill::diff(&mut seen, rows(2), false)[0].1, ChangeOp::Upsert);
+    assert_eq!(
+        fill::diff(&mut seen, Vec::new(), false)[0].1,
+        ChangeOp::Delete
+    );
+}
+
+#[test]
+fn a_watch_of_an_ungranted_resource_is_refused() {
+    let err = fill::serve(&linked(), Grantable::Shares).unwrap_err();
+    assert_eq!(code(&err), "federation.not_granted");
+}
+
+#[test]
+fn the_meshes_writes_require_step_up() {
+    use super::resource::{Invite, MeshView};
+    use contract::resource::ResourceDecl;
+    use plugin_toolkit::tool_registry::resource::{
+        CreateTool, DeleteTool, GetTool, PatchTool, SubPostTool,
+    };
+    for method in [
+        Method::Create,
+        Method::Patch,
+        Method::BulkPatch,
+        Method::Delete,
+    ] {
+        assert!(method.within(MeshView::STEP_UP), "{method:?}");
+    }
+    assert!(!Method::Get.within(MeshView::STEP_UP));
+    const {
+        assert!(matches!(
+            <CreateTool<MeshView> as contract::OrcaToolDef>::RISK,
+            contract::Risk::High
+        ))
+    };
+    const {
+        assert!(matches!(
+            <PatchTool<MeshView> as contract::OrcaToolDef>::RISK,
+            contract::Risk::High
+        ))
+    };
+    const {
+        assert!(matches!(
+            <DeleteTool<MeshView> as contract::OrcaToolDef>::RISK,
+            contract::Risk::High
+        ))
+    };
+    const {
+        assert!(matches!(
+            <GetTool<MeshView> as contract::OrcaToolDef>::RISK,
+            contract::Risk::Low
+        ))
+    };
+    const {
+        assert!(matches!(
+            <SubPostTool<Invite> as contract::OrcaToolDef>::RISK,
+            contract::Risk::High
+        ))
+    };
 }

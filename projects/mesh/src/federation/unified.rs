@@ -2,43 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::{LazyLock, RwLock};
 
 use contract::resource::ChangeOp;
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::scope::{GrantVerb, Grantable, allows};
 
 pub const MAX_ROWS_PER_MESH: usize = 10_000;
-
-pub trait HomeMesh {
-    fn home_mesh(&self) -> &str;
-}
-
-#[orca::object(
-    args,
-    default,
-    description = "Which mesh a list answers from; every mesh the caller can see when absent."
-)]
-pub struct MeshFilter {
-    #[arg(long)]
-    #[orca(optional)]
-    pub mesh: Option<String>,
-}
-
-impl MeshFilter {
-    #[must_use]
-    pub fn admits(&self, mesh: &str) -> bool {
-        self.mesh.as_deref().is_none_or(|wanted| wanted == mesh)
-    }
-}
-
-#[must_use]
-pub fn unify<T: HomeMesh>(local: Vec<T>, remote: Vec<T>, filter: &MeshFilter) -> Vec<T> {
-    local
-        .into_iter()
-        .chain(remote)
-        .filter(|row| filter.admits(row.home_mesh()))
-        .collect()
-}
 
 #[derive(Debug, Default)]
 pub struct RemoteCache {
@@ -75,13 +43,11 @@ impl RemoteCache {
     }
 
     #[must_use]
-    pub fn rows<T: DeserializeOwned>(&self, resource: Grantable, readable: &[String]) -> Vec<T> {
+    pub fn values(&self, resource: Grantable, mesh: &str) -> Vec<Value> {
         self.rows
-            .iter()
-            .filter(|((mesh, r), _)| *r == resource && readable.contains(mesh))
-            .flat_map(|(_, rows)| rows.values())
-            .filter_map(|v| serde_json::from_value(v.clone()).ok())
-            .collect()
+            .get(&(mesh.to_owned(), resource))
+            .map(|rows| rows.values().cloned().collect())
+            .unwrap_or_default()
     }
 }
 
@@ -100,10 +66,12 @@ pub fn readable_meshes(resource: Grantable) -> Vec<String> {
 }
 
 #[must_use]
-pub fn remote_rows<T: DeserializeOwned>(resource: Grantable) -> Vec<T> {
-    let readable = readable_meshes(resource);
+pub fn remote_values(resource: Grantable, mesh: &str) -> Vec<Value> {
+    if !readable_meshes(resource).iter().any(|m| m == mesh) {
+        return Vec::new();
+    }
     CACHE
         .read()
-        .map(|cache| cache.rows(resource, &readable))
+        .map(|cache| cache.values(resource, mesh))
         .unwrap_or_default()
 }

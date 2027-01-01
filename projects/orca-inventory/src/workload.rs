@@ -134,6 +134,7 @@ pub struct WorkloadPassthrough {
     filter(name = WorkloadFilter, description = "Which workloads a list returns."),
     sort(name = WorkloadSortKey, description = "What a workload list is ordered by."),
     resource = "workloads",
+    federated,
     verbs(list, get, watch),
 )]
 pub struct Workload {

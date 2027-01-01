@@ -689,6 +689,7 @@ pub enum SystemState {
     filter(name = SystemFilter, description = "Which systems a list returns."),
     sort(name = SystemSortKey, description = "What a system list is ordered by."),
     resource = "systems",
+    federated,
     verbs(list, get, create, patch, delete, watch),
     sublist(roster = systems::RosterEntry, power = power::actions::PowerReport),
     sub(
