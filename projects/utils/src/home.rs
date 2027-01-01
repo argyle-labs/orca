@@ -82,7 +82,8 @@ pub fn orca_config_path() -> PathBuf {
 
 #[must_use]
 pub fn under_cargo_test(under_cargo: bool) -> bool {
-    under_cargo && std::env::current_exe().is_ok_and(|exe| is_test_binary_path(&exe))
+    crate::TEST_SCOPE
+        || under_cargo && std::env::current_exe().is_ok_and(|exe| is_test_binary_path(&exe))
 }
 
 #[doc(hidden)]
@@ -184,5 +185,22 @@ mod tests {
             "/w/target/debug/build/orca-utils/out/orca_utils-0123abcd"
         )));
         assert!(!is_test_binary_path(Path::new("/usr/local/bin/orca")));
+    }
+
+    #[cfg(feature = "test-scope")]
+    #[test]
+    fn a_test_scope_build_sandboxes_a_non_deps_exe_outside_cargo() {
+        let home = HomeEnv::resolve(
+            Some(PathBuf::from("/Users/someone/.orca")),
+            Some(PathBuf::from("/Users/someone")),
+            false,
+        );
+        assert!(home.cargo_test);
+        let resolved = home.orca_home().expect("sandbox home");
+        assert!(
+            resolved.starts_with(std::env::temp_dir()),
+            "{}",
+            resolved.display()
+        );
     }
 }

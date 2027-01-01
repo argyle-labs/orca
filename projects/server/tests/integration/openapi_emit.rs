@@ -13,6 +13,8 @@ mod openapi_emit_tests {
     fn emit(home: &Path, manifests: &[&Path]) -> Output {
         let mut cmd = utils::command::new(orca_bin());
         cmd.env("HOME", home)
+            .env("ORCA_HOME", home.join(".orca"))
+            .env_remove("ORCA_DB_PATH")
             .env("CARGO_TARGET_TMPDIR", env!("CARGO_TARGET_TMPDIR"))
             .args(["openapi", "emit"]);
         for m in manifests {
