@@ -1,5 +1,6 @@
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use db::schema::{Column, ColumnKind};
+use db::table::Table;
 
 #[orca::object(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum CapabilityState {
@@ -8,8 +9,14 @@ pub enum CapabilityState {
     Disabled,
 }
 
+impl Column for CapabilityState {
+    const KIND: ColumnKind = ColumnKind::Text;
+}
+
+#[orca::object(table = "host_capabilities")]
 #[derive(Debug, Clone)]
 pub struct HostCapability {
+    #[orca(key)]
     pub provider: String,
     pub state: CapabilityState,
     pub last_probed: i64,
@@ -17,169 +24,71 @@ pub struct HostCapability {
     pub detail: Option<String>,
 }
 
-pub fn upsert(conn: &Connection, row: &HostCapability) -> Result<()> {
-    conn.execute(
-        "INSERT INTO host_capabilities (provider, state, last_probed, reason, detail)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(provider) DO UPDATE SET
-            state       = excluded.state,
-            last_probed = excluded.last_probed,
-            reason      = excluded.reason,
-            detail      = excluded.detail",
-        params![
-            row.provider,
-            row.state.as_str(),
-            row.last_probed,
-            row.reason,
-            row.detail,
-        ],
-    )?;
-    Ok(())
+pub fn upsert(row: &HostCapability) -> Result<()> {
+    Table::<HostCapability>::upsert(row)
 }
 
-pub fn get(conn: &Connection, provider: &str) -> Result<Option<HostCapability>> {
-    let row = conn
-        .query_row(
-            "SELECT provider, state, last_probed, reason, detail
-             FROM host_capabilities WHERE provider = ?1",
-            params![provider],
-            row_from,
-        )
-        .optional()?;
-    Ok(row)
+pub fn get(provider: &str) -> Result<Option<HostCapability>> {
+    Table::<HostCapability>::get(provider)
 }
 
-pub fn list_all(conn: &Connection) -> Result<Vec<HostCapability>> {
-    let mut stmt = conn.prepare(
-        "SELECT provider, state, last_probed, reason, detail
-         FROM host_capabilities ORDER BY provider",
-    )?;
-    let rows = stmt
-        .query_map([], row_from)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+pub fn list_all() -> Result<Vec<HostCapability>> {
+    let mut rows = Table::<HostCapability>::all()?;
+    rows.sort_by(|a, b| a.provider.cmp(&b.provider));
     Ok(rows)
 }
 
-pub fn delete(conn: &Connection, provider: &str) -> Result<bool> {
-    let n = conn.execute(
-        "DELETE FROM host_capabilities WHERE provider = ?1",
-        params![provider],
-    )?;
-    Ok(n > 0)
-}
-
-fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<HostCapability> {
-    let state_s: String = r.get(1)?;
-    let state = CapabilityState::parse(&state_s).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(
-            1,
-            rusqlite::types::Type::Text,
-            Box::new(std::io::Error::other(e.to_string())),
-        )
-    })?;
-    Ok(HostCapability {
-        provider: r.get(0)?,
-        state,
-        last_probed: r.get(2)?,
-        reason: r.get(3)?,
-        detail: r.get(4)?,
-    })
+pub fn delete(provider: &str) -> Result<bool> {
+    Table::<HostCapability>::delete(provider)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn mem() -> Connection {
-        db::testing::test_conn().unwrap()
-    }
-
-    #[test]
-    fn upsert_then_get_roundtrips() {
-        let c = mem();
-        let row = HostCapability {
-            provider: "docker".into(),
-            state: CapabilityState::Available,
-            last_probed: 1_700_000_000,
+    fn capability(provider: &str, state: CapabilityState, detail: Option<&str>) -> HostCapability {
+        HostCapability {
+            provider: provider.into(),
+            state,
+            last_probed: 1,
             reason: None,
-            detail: Some("Docker 27.0.3".into()),
-        };
-        upsert(&c, &row).unwrap();
-        let got = get(&c, "docker").unwrap().expect("present");
-        assert_eq!(got.state, CapabilityState::Available);
-        assert_eq!(got.detail.as_deref(), Some("Docker 27.0.3"));
-        assert!(got.reason.is_none());
-    }
-
-    #[test]
-    fn upsert_overwrites_state_and_detail() {
-        let c = mem();
-        upsert(
-            &c,
-            &HostCapability {
-                provider: "docker".into(),
-                state: CapabilityState::Available,
-                last_probed: 1,
-                reason: None,
-                detail: Some("v1".into()),
-            },
-        )
-        .unwrap();
-        upsert(
-            &c,
-            &HostCapability {
-                provider: "docker".into(),
-                state: CapabilityState::Absent,
-                last_probed: 2,
-                reason: Some("binary not in PATH".into()),
-                detail: None,
-            },
-        )
-        .unwrap();
-        let got = get(&c, "docker").unwrap().unwrap();
-        assert_eq!(got.state, CapabilityState::Absent);
-        assert_eq!(got.reason.as_deref(), Some("binary not in PATH"));
-        assert!(got.detail.is_none());
-    }
-
-    #[test]
-    fn list_all_returns_sorted() {
-        let c = mem();
-        for p in ["proxmox", "docker", "unraid"] {
-            upsert(
-                &c,
-                &HostCapability {
-                    provider: p.into(),
-                    state: CapabilityState::Available,
-                    last_probed: 1,
-                    reason: None,
-                    detail: None,
-                },
-            )
-            .unwrap();
+            detail: detail.map(Into::into),
         }
-        let rows = list_all(&c).unwrap();
-        let names: Vec<_> = rows.iter().map(|r| r.provider.as_str()).collect();
-        assert_eq!(names, vec!["docker", "proxmox", "unraid"]);
+    }
+
+    fn in_scratch_db(f: impl FnOnce()) {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("orca.db"), f);
     }
 
     #[test]
-    fn delete_removes_row() {
-        let c = mem();
-        upsert(
-            &c,
-            &HostCapability {
-                provider: "docker".into(),
-                state: CapabilityState::Disabled,
-                last_probed: 1,
-                reason: Some("op".into()),
-                detail: None,
-            },
-        )
-        .unwrap();
-        assert!(delete(&c, "docker").unwrap());
-        assert!(get(&c, "docker").unwrap().is_none());
-        assert!(!delete(&c, "docker").unwrap());
+    fn upsert_get_list_delete() {
+        in_scratch_db(|| {
+            upsert(&capability(
+                "docker",
+                CapabilityState::Available,
+                Some("v1"),
+            ))
+            .unwrap();
+            upsert(&capability("docker", CapabilityState::Absent, None)).unwrap();
+            let got = get("docker").unwrap().unwrap();
+            assert_eq!(got.state, CapabilityState::Absent);
+            assert!(got.detail.is_none());
+
+            for p in ["proxmox", "unraid"] {
+                upsert(&capability(p, CapabilityState::Disabled, None)).unwrap();
+            }
+            let names: Vec<_> = list_all()
+                .unwrap()
+                .into_iter()
+                .map(|r| r.provider)
+                .collect();
+            assert_eq!(names, ["docker", "proxmox", "unraid"]);
+
+            assert!(delete("docker").unwrap());
+            assert!(get("docker").unwrap().is_none());
+            assert!(!delete("docker").unwrap());
+        });
     }
 
     #[test]

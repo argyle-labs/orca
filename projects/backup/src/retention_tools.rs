@@ -26,7 +26,7 @@ pub struct RetentionView {
 
 pub(crate) fn build_view(peer_id: Option<String>) -> anyhow::Result<RetentionView> {
     db::pool::Db::process().read(|conn| {
-        let policy = hosts::host_status::retention_for(conn);
+        let policy = hosts::host_status::retention_for();
         let (scheduler_runs_per_job, session_events_days) = if peer_id.is_none() {
             (
                 Some(db::scheduler_runs::retain_per_job(conn)),
@@ -123,22 +123,22 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
 
     db::pool::Db::process().tx(|conn| {
         if args.unset {
-            hosts::host_status::set_retention_days(conn, &local_host, None)?;
-            hosts::host_status::set_retention_max_mb(conn, &local_host, None)?;
-            hosts::host_status::set_retention_max_rows(conn, &local_host, None)?;
+            hosts::host_status::set_retention_days(&local_host, None)?;
+            hosts::host_status::set_retention_max_mb(&local_host, None)?;
+            hosts::host_status::set_retention_max_rows(&local_host, None)?;
             if args.peer.is_none() {
                 db::settings::delete(conn, db::scheduler_runs::RETAIN_SETTING)?;
                 db::settings::delete(conn, db::maintenance::SESSION_EVENTS_RETENTION_SETTING)?;
             }
         } else {
             if let Some(d) = args.days {
-                hosts::host_status::set_retention_days(conn, &local_host, Some(d))?;
+                hosts::host_status::set_retention_days(&local_host, Some(d))?;
             }
             if let Some(m) = args.max_mb {
-                hosts::host_status::set_retention_max_mb(conn, &local_host, Some(m))?;
+                hosts::host_status::set_retention_max_mb(&local_host, Some(m))?;
             }
             if let Some(r) = args.max_rows {
-                hosts::host_status::set_retention_max_rows(conn, &local_host, Some(r))?;
+                hosts::host_status::set_retention_max_rows(&local_host, Some(r))?;
             }
             if let Some(n) = args.scheduler_runs_per_job {
                 db::settings::set(conn, db::scheduler_runs::RETAIN_SETTING, &n.to_string())?;
