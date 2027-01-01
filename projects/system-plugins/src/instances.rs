@@ -65,19 +65,18 @@ plugin_toolkit::inventory::submit! {
         export: replicate_export,
         merge: replicate_merge,
         keys: &["id"],
-        peer_delete: Some(loses_its_claim),
+        peer_delete: Some(tombstone_is_newer),
         unhashed: &[],
     }
 }
 
-fn loses_its_claim(conn: &Connection, id: &str) -> bool {
+fn tombstone_is_newer(conn: &Connection, id: &str) -> bool {
     conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM instances loser JOIN instances winner
-             ON winner.plugin = loser.plugin AND winner.name = loser.name AND winner.id <> loser.id
-         WHERE loser.id = ?1
-           AND (winner.created_at < loser.created_at
-                OR (winner.created_at = loser.created_at AND winner.id < loser.id)))",
-        params![id],
+        "SELECT NOT EXISTS (SELECT 1 FROM instances WHERE id = ?1)
+             OR EXISTS (SELECT 1 FROM replication_ops o JOIN instances i ON i.id = o.key_val
+                 WHERE o.entity = ?2 AND o.key_val = ?1 AND o.op = 'delete'
+                   AND o.stamp_ms > CAST((julianday(i.updated_at) - 2440587.5) * 86400000 AS INTEGER))",
+        params![id, TABLE],
         |r| r.get(0),
     )
     .unwrap_or(false)
@@ -589,24 +588,40 @@ mod tests {
             assert_eq!(holder(), ["j"], "a tie goes to the lower id");
             merge(vec![claim("l", "2027-01-01T00:00:01Z")]);
             assert_eq!(holder(), ["j"]);
-            db::pool::Db::process()
-                .write(|conn| {
-                    assert!(
-                        !loses_its_claim(conn, "j"),
-                        "the surviving claim cannot be peer-deleted"
-                    );
-                    conn.execute(
-                        "INSERT INTO instances (id, plugin, name, created_at, updated_at)
-                         VALUES ('y', 'alpha', 'other', 'x', 'x')",
-                        [],
-                    )?;
-                    assert!(
-                        !loses_its_claim(conn, "y"),
-                        "an unclaimed name cannot be peer-deleted"
-                    );
-                    Ok(())
-                })
-                .unwrap();
+        });
+    }
+
+    fn peer_tombstone(id: &str, stamp_ms: i64) -> bool {
+        db::pool::Db::process()
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE replication_ops SET op = 'delete', stamp_ms = ?2
+                     WHERE entity = ?3 AND key_val = ?1",
+                    params![id, stamp_ms, TABLE],
+                )?;
+                Ok(tombstone_is_newer(conn, id))
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_peer_delete_applies_only_when_newer_than_the_local_write() {
+        in_db(async || {
+            let kept = created("alpha", "kept").await;
+            let later = utils::time::now_millis_since_epoch() + 60_000;
+            assert!(
+                !peer_tombstone(kept.id.as_str(), 0),
+                "an older delete is refused"
+            );
+            assert!(
+                peer_tombstone(kept.id.as_str(), later),
+                "a newer delete propagates"
+            );
+            assert!(
+                db::pool::Db::process()
+                    .read(|conn| Ok(tombstone_is_newer(conn, "gone")))
+                    .unwrap()
+            );
         });
     }
 }
