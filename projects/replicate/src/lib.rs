@@ -55,8 +55,15 @@ pub fn run_apply_hooks(conn: &::rusqlite::Connection, table: &str) {
 pub type VerifyFn = fn(
     &::rusqlite::Connection,
     Option<&[::rusqlite::types::Value]>,
-    &[::rusqlite::types::Value],
+    Option<&[::rusqlite::types::Value]>,
 ) -> bool;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletePolicy {
+    Verified,
+    AppendOnly,
+    SealedTombstone,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ConsistentTable {
@@ -66,6 +73,8 @@ pub struct ConsistentTable {
     pub mutable: &'static [&'static str],
     pub on_apply: Option<ApplyFn>,
     pub verify: Option<VerifyFn>,
+    pub delete: DeletePolicy,
+    pub expires: Option<&'static str>,
 }
 
 ::inventory::collect!(ConsistentTable);

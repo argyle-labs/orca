@@ -214,12 +214,11 @@ pub enum PasskeyPhase {
     copy,
     eq,
     rename_all = "snake_case",
-    description = "`register` adds a passkey in two phases; `delete` removes one; `confirm` clears a `suspect` passkey after a step-up."
+    description = "`register` adds a passkey in two phases; `delete` removes one; a `suspect` passkey is deleted and registered again."
 )]
 pub enum PasskeyAction {
     Register,
     Delete,
-    Confirm,
 }
 
 #[orca::object(
@@ -393,7 +392,7 @@ pub struct PasskeyBody {
     #[orca(optional, description = "The browser's reply; `finish` only.")]
     pub credential: Option<PasskeyCredential>,
     #[arg(long)]
-    #[orca(optional, description = "The passkey to delete or confirm.")]
+    #[orca(optional, description = "The passkey to delete.")]
     pub passkey_id: Option<String>,
 }
 
@@ -591,6 +590,7 @@ fn finish_register(
         sign_count: i64::from(registration.authenticated.sign_count),
         backup: registration.authenticated.backup,
         suspect: false,
+        version: 0,
         aaguid: utils::encoding::base64url_encode(&registration.credential.aaguid),
         created_at: now.clone(),
         last_used_at: None,
@@ -734,22 +734,6 @@ fn own(passkey_id: Option<&str>, user_id: &str) -> anyhow::Result<StoredPasskey>
         .ok_or_else(|| OrcaError::not_found("no passkey of yours has this id").into())
 }
 
-fn reconfirm(
-    passkey_id: Option<&str>,
-    user_id: &str,
-    stepped_up: bool,
-) -> anyhow::Result<UserPasskey> {
-    if !stepped_up {
-        return Err(OrcaError::forbidden("confirming a passkey needs a fresh step-up").into());
-    }
-    let mut row = own(passkey_id, user_id)?;
-    row.suspect = false;
-    row.updated_at = utils::time::now_rfc3339();
-    store::update(&row)?;
-    tracing::info!(target: "audit", user_id = %user_id, passkey_id = %row.id, "suspect passkey confirmed");
-    Ok(row.into())
-}
-
 fn act(key: &UserKey, body: &PasskeyBody, ctx: &ToolCtx) -> anyhow::Result<PasskeyChange> {
     let caller = owner(key, ctx)?;
     let mut change = PasskeyChange {
@@ -778,13 +762,6 @@ fn act(key: &UserKey, body: &PasskeyBody, ctx: &ToolCtx) -> anyhow::Result<Passk
             let row = own(body.passkey_id.as_deref(), &caller.user_id)?;
             change.deleted = store::delete(&row.id)?;
             set_enrolled(&caller.user_id)?;
-        }
-        (PasskeyAction::Confirm, _) => {
-            change.passkey = Some(reconfirm(
-                body.passkey_id.as_deref(),
-                &caller.user_id,
-                ctx.step_up(),
-            )?);
         }
     }
     Ok(change)

@@ -220,6 +220,11 @@ impl Consensus for ConsistentStore {
         }
         Ok(Reading::Local)
     }
+
+    fn leads(&self) -> bool {
+        let status = self.node.status();
+        status.leader == Some(status.id)
+    }
 }
 
 pub struct RemoteStore {
@@ -275,6 +280,10 @@ impl Consensus for RemoteStore {
         let client = Arc::clone(&self.client);
         let (table, matching) = (table.to_owned(), matching.to_vec());
         self.block(async move { Ok(Reading::Rows(client.rows(&table, matching).await?)) })
+    }
+
+    fn leads(&self) -> bool {
+        false
     }
 }
 

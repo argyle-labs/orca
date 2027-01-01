@@ -2844,6 +2844,7 @@ mod tests {
         ensure_host_identity();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
+            drop(db::open_default().unwrap());
             let callers = (0..8).map(|_| list_lite());
             for roster in futures::future::join_all(callers).await {
                 roster.unwrap();

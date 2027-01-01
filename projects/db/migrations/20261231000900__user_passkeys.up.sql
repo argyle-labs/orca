@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS user_passkeys (
     sign_count      INTEGER NOT NULL DEFAULT 0,
     backup          TEXT NOT NULL DEFAULT 'ineligible',
     suspect         INTEGER NOT NULL DEFAULT 0,
+    version         INTEGER NOT NULL DEFAULT 0,
     aaguid          TEXT NOT NULL,
     created_at      TEXT NOT NULL,
     last_used_at    TEXT,

@@ -318,12 +318,12 @@ Record one of the passkeys of users by `id`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `action` | `PasskeyAction` | yes | `register` adds a passkey in two phases; `delete` removes one; `confirm` clears a `suspect` passkey after a step-up. One of: `register`, `delete`, `confirm`. |
+| `action` | `PasskeyAction` | yes | `register` adds a passkey in two phases; `delete` removes one; a `suspect` passkey is deleted and registered again. One of: `register`, `delete`. |
 | `ceremony` | `string or null` | no | The ceremony `begin` returned; `finish` only. |
 | `credential` | `PasskeyCredential or null` | no | The browser's reply; `finish` only. |
 | `id` | `string (uuid)` | yes |  |
 | `name` | `string or null` | no | At most 64 characters; `register` `begin` only. |
-| `passkeyId` | `string or null` | no | The passkey to delete or confirm. |
+| `passkeyId` | `string or null` | no | The passkey to delete. |
 | `phase` | `PasskeyPhase or null` | no | `register` only. One of: `begin`, `finish`. |
 
 #### Response 200 (`Mutation_for_PasskeyChange`)

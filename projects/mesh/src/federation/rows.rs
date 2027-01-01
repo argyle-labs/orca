@@ -20,6 +20,7 @@ pub const GRANTS: &str = "federation_grants";
     mutable = "revoked_at,updated_at",
     on_apply = links_applied,
     verify = link_sealed,
+    delete = "sealed_tombstone",
 ),
 )]
 #[derive(orca::SqlRow)]
@@ -47,6 +48,7 @@ pub struct LinkRow {
     mutable = "revoked_at,updated_at",
     on_apply = grants_applied,
     verify = grant_sealed,
+    delete = "sealed_tombstone",
 ),
 )]
 #[derive(orca::SqlRow)]

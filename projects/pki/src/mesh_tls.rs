@@ -35,8 +35,61 @@ fn mesh_config(pki_dir: &Path, surface: Surface, alpn: &[&[u8]]) -> Result<Serve
     let mut config = tls::server_config(tls::TlsVersions::Tls13)?
         .with_client_cert_verifier(Arc::new(verifier))
         .with_cert_resolver(Arc::new(HotReloadResolver::new(pki_dir, surface)));
+    config.session_storage = Arc::new(RevocationBoundSessions::new(pki_dir));
     config.alpn_protocols = alpn_list(alpn);
     Ok(config)
+}
+
+const RESUMABLE_SESSIONS: usize = 256;
+
+#[derive(Debug)]
+struct RevocationBoundSessions {
+    revocations: PathBuf,
+    sessions: StdMutex<(FileStamp, Arc<rustls::server::ServerSessionMemoryCache>)>,
+}
+
+impl RevocationBoundSessions {
+    fn new(pki_dir: &Path) -> Self {
+        let revocations = crate::revocation::revocations_path(pki_dir);
+        let stamp = file_stamp(&revocations);
+        Self {
+            revocations,
+            sessions: StdMutex::new((
+                stamp,
+                rustls::server::ServerSessionMemoryCache::new(RESUMABLE_SESSIONS),
+            )),
+        }
+    }
+
+    fn current(&self) -> Arc<rustls::server::ServerSessionMemoryCache> {
+        let stamp = file_stamp(&self.revocations);
+        let mut sessions = self.sessions.locked();
+        if sessions.0 != stamp {
+            *sessions = (
+                stamp,
+                rustls::server::ServerSessionMemoryCache::new(RESUMABLE_SESSIONS),
+            );
+        }
+        Arc::clone(&sessions.1)
+    }
+}
+
+impl rustls::server::StoresServerSessions for RevocationBoundSessions {
+    fn put(&self, key: Vec<u8>, value: Vec<u8>) -> bool {
+        self.current().put(key, value)
+    }
+
+    fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.current().get(key)
+    }
+
+    fn take(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.current().take(key)
+    }
+
+    fn can_cache(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

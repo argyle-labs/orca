@@ -576,4 +576,31 @@ mod tests {
         serving.abort();
         Ok(())
     }
+
+    #[tokio::test]
+    async fn a_revoked_member_cert_is_refused_by_the_raft_server() -> anyhow::Result<()> {
+        let (pki, client, addr, _accepted, serving) = idle_closing_server(IDLE_TIMEOUT).await?;
+        assert!(matches!(
+            client
+                .connect(&addr, None)
+                .call(RaftRequest::Status)
+                .await?,
+            RaftResponse::Done
+        ));
+        let client_pem = std::fs::read_to_string(pki::mesh_client_cert_path(pki.path()))?;
+        let window = pki::leaf::LeafWindow::of_pem(&client_pem)?;
+        pki::revocation::write_revocations(
+            pki.path(),
+            &[pki::revocation::Revocation::of_serial(&window)],
+        )?;
+        assert!(
+            client
+                .connect(&addr, None)
+                .call(RaftRequest::Status)
+                .await
+                .is_err()
+        );
+        serving.abort();
+        Ok(())
+    }
 }

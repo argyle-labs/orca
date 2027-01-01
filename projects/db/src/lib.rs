@@ -13,7 +13,7 @@ pub mod maintenance;
 pub mod mesh;
 pub mod metrics;
 pub mod openapi_specs;
-#[cfg(feature = "http")]
+#[cfg(all(feature = "http", feature = "config"))]
 pub mod openapi_specs_registry;
 #[cfg(feature = "http")]
 pub mod plugin_data;
@@ -24,6 +24,7 @@ pub mod plugin_manifest;
 pub mod plugin_tables;
 pub mod plugin_tools;
 pub mod plugin_types;
+#[cfg(feature = "config")]
 pub mod plugins;
 pub mod pool;
 pub mod reachability;
@@ -106,10 +107,12 @@ pub fn reset_schema_init_cache() {
     *SCHEMA_GUARDS.locked() = None;
 }
 
+#[cfg(feature = "config")]
 pub(crate) fn to_json_arr<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
 }
 
+#[cfg(feature = "config")]
 pub(crate) fn to_json_obj<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "{}".into())
 }

@@ -33,9 +33,10 @@ CREATE INDEX IF NOT EXISTS raft_sessions_touched ON raft_sessions (touched);
 ";
 
 const SESSIONS: &str = "raft_sessions";
-const INTERNAL: [(&str, &[&str]); 2] = [
+const INTERNAL: [(&str, &[&str]); 3] = [
     (SESSIONS, &["client", "serial", "outcome", "touched"]),
     ("raft_imported", &["name"]),
+    ("raft_tombstones", &["name", "key"]),
 ];
 const SESSION_KEY_BYTES: usize = 24;
 const CURRENT_SNAPSHOT: &str = "current-snapshot.json";
@@ -238,6 +239,7 @@ impl StateMachine {
         let reader = open()?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(db::consistent::IMPORTED)?;
+        conn.execute_batch(db::consistent::TOMBSTONES)?;
         let tables = Arc::new(tables);
         let (last_applied, membership) = read_applied(&conn)?;
         let current = read_json(&dir.join(CURRENT_SNAPSHOT))?;
