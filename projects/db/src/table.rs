@@ -724,7 +724,7 @@ mod tests {
         };
         Table::<Row>::insert(&first).unwrap();
         let held = Table::<Row>::held().unwrap();
-        assert_eq!(*held, [first.clone()]);
+        assert_eq!(&*held, std::slice::from_ref(&first));
         assert!(std::sync::Arc::ptr_eq(
             &held,
             &Table::<Row>::held().unwrap()

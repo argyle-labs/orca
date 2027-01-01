@@ -300,6 +300,16 @@ mod tests {
         }
     }
 
+    fn every(sort: Option<Sort<SceneSortKey>>) -> Query<Scene> {
+        Query::<Scene> {
+            cursor: None,
+            limit: None,
+            q: None,
+            filter: SceneFilter::default(),
+            sort,
+        }
+    }
+
     async fn in_db<F: Future<Output = ()>>(f: impl FnOnce() -> F) {
         let tmp = tempfile::TempDir::new().unwrap();
         db::with_db_path(tmp.path().join("scenes.db"), async move { f().await }).await;
@@ -318,17 +328,16 @@ mod tests {
             };
             assert!(Scene::create(dim, &ctx).await.is_err());
 
-            let mut query = Query::<Scene>::default();
+            let mut query = every(None);
             query.filter.area_id = Some("lounge".to_owned());
             let page = Scene::list(query, &ctx).await.unwrap();
             let names: Vec<&str> = page.items.iter().map(|s| s.name.as_str()).collect();
             assert_eq!(names, ["Evening"]);
 
-            let mut newest = Query::<Scene>::default();
-            newest.sort = Some(Sort {
+            let mut newest = every(Some(Sort {
                 key: SceneSortKey::Name,
                 dir: SortDir::Desc,
-            });
+            }));
             newest.limit = Some(1);
             let first = Scene::list(newest.clone(), &ctx).await.unwrap();
             assert_eq!(first.items[0].name, "Morning");
