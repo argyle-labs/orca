@@ -2374,6 +2374,8 @@ use anyhow::{Context, Result};
 use contract::config::{APP_PKI_DIR, APP_STATE_DIR};
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -2469,7 +2471,7 @@ fn classify_leaf(cert_path: &std::path::Path, expected_cn: &str) -> LeafState {
     let cn = std::fs::read_to_string(cert_path)
         .ok()
         .and_then(|pem| {
-            rustls_pemfile::certs(&mut pem.as_bytes())
+            CertificateDer::pem_slice_iter(pem.as_bytes())
                 .next()
                 .and_then(Result::ok)
         })
@@ -3145,7 +3147,7 @@ mod mesh_tests {
         let (csr, _) = pki::build_peer_csr(host_cn, pki::PeerRole::Server).unwrap();
         let (pem, _) =
             pki::sign_peer_csr(dir.path(), &csr, host_cn, pki::PeerRole::Server).unwrap();
-        rustls_pemfile::certs(&mut pem.as_bytes())
+        CertificateDer::pem_slice_iter(pem.as_bytes())
             .next()
             .unwrap()
             .unwrap()
@@ -3181,7 +3183,7 @@ mod mesh_tests {
             .unwrap();
         let (pem, _) =
             pki::sign_peer_csr(dir.path(), &csr, "system-x", pki::PeerRole::Server).unwrap();
-        rustls_pemfile::certs(&mut pem.as_bytes())
+        CertificateDer::pem_slice_iter(pem.as_bytes())
             .next()
             .unwrap()
             .unwrap()

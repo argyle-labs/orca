@@ -1,4 +1,6 @@
 use anyhow::{Context, Result};
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU32, Ordering};
 use x509_cert::Certificate;
@@ -101,7 +103,7 @@ pub struct LeafWindow {
 
 impl LeafWindow {
     pub fn of_pem(cert_pem: &str) -> Result<Self> {
-        let der = rustls_pemfile::certs(&mut cert_pem.as_bytes())
+        let der = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
             .next()
             .context("no certificate in PEM")?
             .context("parse cert DER")?;
