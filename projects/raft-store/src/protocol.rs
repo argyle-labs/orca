@@ -27,6 +27,11 @@ pub(crate) enum RaftRequest {
     Lead(LeaderOp),
     AtLeader(LeaderOp),
     Read(RowKey),
+    ReadLinearizable(RowKey),
+    Rows {
+        table: String,
+        matching: Vec<(String, Cell)>,
+    },
     Initialize(BTreeMap<NodeId, MeshNode>),
     Status,
 }
@@ -34,16 +39,8 @@ pub(crate) enum RaftRequest {
 #[orca_macros::object(no_schema, verbatim)]
 pub(crate) enum LeaderOp {
     Write(StoreCommand),
-    Read(RowKey),
     Barrier,
-    Rows {
-        table: String,
-        matching: Vec<(String, Cell)>,
-    },
-    AddLearner {
-        id: NodeId,
-        node: MeshNode,
-    },
+    AddLearner { id: NodeId, node: MeshNode },
     ChangeMembership(BTreeSet<NodeId>),
 }
 

@@ -552,18 +552,20 @@ mod tests {
     async fn a_peer_whose_cert_names_another_system_is_refused() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
         let (voter, learner) = voter_and_learner(root.path()).await?;
-        let key = RowKey::of::<crate::probe::ProbeEntry, _>(&"k")?;
         assert!(
-            refusal(&voter, "node-3", RaftRequest::Read(key.clone()))
+            refusal(&voter, "node-3", RaftRequest::Lead(LeaderOp::Barrier))
                 .await
                 .contains("lacks Participant")
         );
         assert!(matches!(
             voter
                 .handler
-                .handle(&Caller::Peer("node-2".to_owned()), RaftRequest::Read(key))
+                .handle(
+                    &Caller::Peer("node-2".to_owned()),
+                    RaftRequest::Lead(LeaderOp::Barrier)
+                )
                 .await,
-            RaftResponse::Value(None)
+            RaftResponse::Index(_)
         ));
         learner.shutdown().await?;
         voter.shutdown().await
@@ -771,5 +773,47 @@ mod tests {
             RaftResponse::Status(_)
         ));
         node.shutdown().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn peers_read_nothing_and_auth_tables_stay_with_the_node() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (voter, learner) = voter_and_learner(root.path()).await?;
+        let probe = RowKey::of::<crate::probe::ProbeEntry, _>(&"k")?;
+        let session = RowKey {
+            table: "sessions".to_owned(),
+            key: Cell::Text("s".to_owned()),
+        };
+        let rows = |table: &str| RaftRequest::Rows {
+            table: table.to_owned(),
+            matching: Vec::new(),
+        };
+        for request in [
+            RaftRequest::Read(probe.clone()),
+            RaftRequest::ReadLinearizable(probe.clone()),
+            rows("probe_entries"),
+        ] {
+            assert!(
+                refusal(&voter, "node-2", request)
+                    .await
+                    .contains("lacks Local")
+            );
+        }
+        for request in [RaftRequest::Read(session), rows("user_passkeys")] {
+            assert!(
+                refusal_as(&voter, &Caller::Operator, request)
+                    .await
+                    .contains("lacks Node")
+            );
+        }
+        assert!(matches!(
+            voter
+                .handler
+                .handle(&Caller::Operator, rows("probe_entries"))
+                .await,
+            RaftResponse::Rows(_)
+        ));
+        learner.shutdown().await?;
+        voter.shutdown().await
     }
 }

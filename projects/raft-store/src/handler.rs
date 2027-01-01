@@ -22,6 +22,7 @@ use utils::sync::LockExt;
 const LEADER_ATTEMPTS: u32 = 40;
 const LEADER_BACKOFF: Duration = Duration::from_millis(25);
 const STALE_UPLOAD: Duration = CALL_TIMEOUT;
+const AUTH_TABLES: [&str; 2] = ["sessions", "user_passkeys"];
 const MAX_OPS: usize = 256;
 const MAX_CELLS: usize = 64;
 const MAX_COMMAND_BYTES: usize = 8 << 20;
@@ -101,20 +102,28 @@ enum PeerAccess {
     VoterClaiming(NodeId),
     LeaderClaiming(NodeId),
     Leader,
+    Local,
     Node,
 }
 
 impl PeerAccess {
+    fn reading(table: &str) -> Self {
+        if AUTH_TABLES.contains(&table) {
+            Self::Node
+        } else {
+            Self::Local
+        }
+    }
+
     fn required(request: &RaftRequest) -> Self {
         match request {
             RaftRequest::Status => Self::Anyone,
-            RaftRequest::Read(_)
-            | RaftRequest::Lead(
-                LeaderOp::Write(_) | LeaderOp::Read(_) | LeaderOp::Barrier | LeaderOp::Rows { .. },
-            )
-            | RaftRequest::AtLeader(
-                LeaderOp::Write(_) | LeaderOp::Read(_) | LeaderOp::Barrier | LeaderOp::Rows { .. },
-            ) => Self::Participant,
+            RaftRequest::Read(key) | RaftRequest::ReadLinearizable(key) => {
+                Self::reading(&key.table)
+            }
+            RaftRequest::Rows { table, .. } => Self::reading(table),
+            RaftRequest::Lead(LeaderOp::Write(_) | LeaderOp::Barrier)
+            | RaftRequest::AtLeader(LeaderOp::Write(_) | LeaderOp::Barrier) => Self::Participant,
             RaftRequest::Append(AppendEntriesRequest { vote, .. })
             | RaftRequest::Vote(VoteRequest { vote, .. })
             | RaftRequest::PreVote(VoteRequest { vote, .. }) => {
@@ -195,8 +204,10 @@ impl RaftHandler {
             Caller::Node => return Ok(()),
             Caller::Operator => {
                 anyhow::ensure!(
-                    matches!(access, PeerAccess::Anyone | PeerAccess::Participant)
-                        && !matches!(request, RaftRequest::AtLeader(_)),
+                    matches!(
+                        access,
+                        PeerAccess::Anyone | PeerAccess::Participant | PeerAccess::Local
+                    ) && !matches!(request, RaftRequest::AtLeader(_)),
                     "the operator lacks {access:?} access"
                 );
                 return Ok(());
@@ -215,7 +226,7 @@ impl RaftHandler {
         let expected = |id: &NodeId| expected_voters.get(id) == Some(system);
         let allowed = if membership.nodes().next().is_none() {
             match access {
-                PeerAccess::Node | PeerAccess::Voter => false,
+                PeerAccess::Node | PeerAccess::Local | PeerAccess::Voter => false,
                 PeerAccess::VoterClaiming(claimed) | PeerAccess::LeaderClaiming(claimed) => {
                     expected(&claimed)
                 }
@@ -235,7 +246,7 @@ impl RaftHandler {
                     membership.voter_ids().any(|voter| voter == claimed) && is(&claimed)
                 }
                 PeerAccess::Leader => watched.current_leader.as_ref().is_some_and(is),
-                PeerAccess::Node => false,
+                PeerAccess::Local | PeerAccess::Node => false,
             }
         };
         drop(watched);
@@ -287,6 +298,14 @@ impl RaftHandler {
             }
             RaftRequest::AtLeader(op) => self.at_leader(op).await?,
             RaftRequest::Read(key) => RaftResponse::Value(self.state.read(&key).await?),
+            RaftRequest::ReadLinearizable(key) => {
+                self.caught_up().await?;
+                RaftResponse::Value(self.state.read(&key).await?)
+            }
+            RaftRequest::Rows { table, matching } => {
+                self.caught_up().await?;
+                RaftResponse::Rows(self.state.rows(&table, &matching).await?)
+            }
             RaftRequest::Initialize(members) => {
                 self.initialize(members).await?;
                 RaftResponse::Done
@@ -301,6 +320,18 @@ impl RaftHandler {
             Caller::Operator => 1,
             Caller::Peer(system) => crate::store::node_id(system),
         }
+    }
+
+    async fn caught_up(&self) -> anyhow::Result<()> {
+        let index = self
+            .lead(LeaderOp::Barrier)
+            .await?
+            .expect(crate::protocol::index)?;
+        self.raft
+            .wait(Some(CALL_TIMEOUT))
+            .applied_index_at_least(Some(index), "applied")
+            .await?;
+        Ok(())
     }
 
     fn leader_node(&self) -> anyhow::Result<Option<MeshNode>> {
@@ -365,14 +396,6 @@ impl RaftHandler {
                     .admit((command.request.via, command.request.owner))?;
                 self.state.validate(&command).await?;
                 RaftResponse::Written(self.raft.client_write(command).await?.data)
-            }
-            LeaderOp::Read(key) => {
-                self.raft.ensure_linearizable(ReadPolicy::ReadIndex).await?;
-                RaftResponse::Value(self.state.read(&key).await?)
-            }
-            LeaderOp::Rows { table, matching } => {
-                self.raft.ensure_linearizable(ReadPolicy::ReadIndex).await?;
-                RaftResponse::Rows(self.state.rows(&table, &matching).await?)
             }
             LeaderOp::Barrier => RaftResponse::Index(
                 self.raft

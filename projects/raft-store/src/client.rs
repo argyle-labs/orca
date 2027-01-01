@@ -186,7 +186,7 @@ impl RaftClient {
     }
 
     pub async fn read_linearizable(&self, key: &RowKey) -> anyhow::Result<Option<Vec<Cell>>> {
-        self.call(RaftRequest::Lead(LeaderOp::Read(key.clone())))
+        self.call(RaftRequest::ReadLinearizable(key.clone()))
             .await?
             .expect(value)
     }
@@ -196,10 +196,10 @@ impl RaftClient {
         table: &str,
         matching: Vec<(String, Cell)>,
     ) -> anyhow::Result<Vec<Vec<Cell>>> {
-        self.call(RaftRequest::Lead(LeaderOp::Rows {
+        self.call(RaftRequest::Rows {
             table: table.to_owned(),
             matching,
-        }))
+        })
         .await?
         .expect(rows)
     }
