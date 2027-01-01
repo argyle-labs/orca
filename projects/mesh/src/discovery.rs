@@ -416,9 +416,14 @@ pub fn adopt_mesh_identity(pki_dir: &Path, theirs: &MeshIdentity) -> Result<bool
             .mesh_name
             .as_deref()
             .filter(|n| valid_mesh_name(n))
-            .filter(|_| matches!(db::settings::get(conn, MESH_NAME_SETTING), Ok(None)));
+            .filter(|_| {
+                matches!(
+                    ::settings::get_in(db::table::Tx::on(conn), MESH_NAME_SETTING),
+                    Ok(None)
+                )
+            });
         if let Some(name) = name {
-            db::settings::set(conn, MESH_NAME_SETTING, name)?;
+            ::settings::set_in(db::table::Tx::on(conn), MESH_NAME_SETTING, name)?;
         }
         Ok(adopt_id || name.is_some())
     })?;
@@ -448,7 +453,8 @@ fn local_mesh(
         mesh_fp,
         mesh_name: match document.and_then(|d| d.name.clone()) {
             Some(name) => Some(name),
-            None => db::settings::get(conn, MESH_NAME_SETTING)?.filter(|n| valid_mesh_name(n)),
+            None => ::settings::get_in(db::table::Tx::on(conn), MESH_NAME_SETTING)?
+                .filter(|n| valid_mesh_name(n)),
         },
     }))
 }
@@ -468,7 +474,7 @@ pub fn local_facts(pki_dir: &Path, endpoints: ListenConfig) -> Result<DiscoveryF
             .collect();
         Ok((
             local_mesh(conn, pki_dir, document.as_ref())?,
-            db::settings::get(conn, PUBLIC_URL_SETTING)?,
+            ::settings::get_in(db::table::Tx::on(conn), PUBLIC_URL_SETTING)?,
             routes,
         ))
     })?;

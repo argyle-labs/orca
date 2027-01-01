@@ -157,7 +157,9 @@ pub struct GrantBody {
 }
 
 fn store_remediation(policy: RemediationPolicy) -> Result<()> {
-    db::pool::with_pooled_or_open(|conn| db::settings::set(conn, POLICY_KEY, policy.as_str()))?;
+    db::pool::with_pooled_or_open(|conn| {
+        ::settings::set_in(db::table::Tx::on(conn), POLICY_KEY, policy.as_str())
+    })?;
     crate::roster_facts::refresh();
     Ok(())
 }

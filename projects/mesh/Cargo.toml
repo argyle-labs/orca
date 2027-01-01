@@ -29,6 +29,7 @@ scrub = { workspace = true }
 wol = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
+settings = { workspace = true }
 fleet-config = { workspace = true }
 hosts = { workspace = true }
 identities = { workspace = true }

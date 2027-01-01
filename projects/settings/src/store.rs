@@ -52,7 +52,12 @@ pub fn delete(key: &str) -> Result<bool> {
 }
 
 pub fn list_prefix(prefix: &str) -> Result<Vec<(String, String)>> {
-    let mut found: Vec<(String, String)> = Settings::all()?
+    db::table::reading(|tx| list_prefix_in(tx, prefix))
+}
+
+pub fn list_prefix_in(tx: Tx<'_>, prefix: &str) -> Result<Vec<(String, String)>> {
+    let mut found: Vec<(String, String)> = tx
+        .matching::<SettingRow>(&[])?
         .into_iter()
         .filter(|row| row.key.starts_with(prefix))
         .map(|row| (row.key, row.value))
@@ -75,6 +80,14 @@ pub fn set_in(tx: Tx<'_>, key: &str, value: &str) -> Result<()> {
 pub fn delete_in(tx: Tx<'_>, key: &str) -> Result<bool> {
     tx.delete::<SettingRow, _>(&key)
 }
+
+pub const LOCAL_SYSTEM_ID: &str = "host.system_id";
+
+fn local_system_id(tx: Tx<'_>) -> Option<String> {
+    get_in(tx, LOCAL_SYSTEM_ID).ok().flatten()
+}
+
+inventory::submit! { db::LocalSystemId(local_system_id) }
 
 #[cfg(test)]
 mod tests {
@@ -100,6 +113,41 @@ mod tests {
             );
             assert!(delete("a.one").unwrap());
             assert!(!delete("a.one").unwrap());
+            let conn = db::open_default().unwrap();
+            assert_eq!(db::local_system_id(&conn), "");
+            set(LOCAL_SYSTEM_ID, "me").unwrap();
+            assert_eq!(db::local_system_id(&conn), "me");
         });
+    }
+
+    #[test]
+    fn a_setting_written_inside_an_open_transaction_commits_without_deadlock_or_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            db::with_thread_db_path(&path, || {
+                drop(db::open_default().unwrap());
+                let written = db::table::in_transaction(|tx| {
+                    set_in(tx, "tx.one", "1")?;
+                    set_in(tx, "tx.two", "2")?;
+                    assert_eq!(get_in(tx, "tx.one")?.as_deref(), Some("1"));
+                    Ok(())
+                })
+                .map(|()| list_prefix("tx.").unwrap());
+                done.send(written.map_err(|e| e.to_string())).unwrap();
+            });
+        });
+        let written = finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("a settings write inside a transaction must not deadlock")
+            .expect("a settings write inside a transaction must not hit busy");
+        assert_eq!(
+            written,
+            [
+                ("tx.one".to_owned(), "1".to_owned()),
+                ("tx.two".to_owned(), "2".to_owned())
+            ]
+        );
     }
 }

@@ -483,7 +483,7 @@ fn json<T: serde::Serialize>(value: &T) -> String {
 }
 
 fn stored<T: serde::de::DeserializeOwned>(conn: &Connection, key: &str) -> Result<Option<T>> {
-    db::settings::get(conn, key)?
+    ::settings::get_in(db::table::Tx::on(conn), key)?
         .map(|raw| {
             serde_json::from_str(&raw)
                 .map_err(|e| anyhow::anyhow!("the stored setting `{key}` is invalid: {e}"))
@@ -507,27 +507,40 @@ fn load(conn: &Connection) -> Result<Settings> {
                     .map(|entries| (source, entries))
             })
             .collect::<Result<_>>()?,
-        trusted_proxies: db::settings::get(conn, auth::client_addr::TRUSTED_PROXIES_SETTING)?
-            .unwrap_or_default(),
+        trusted_proxies: ::settings::get_in(
+            db::table::Tx::on(conn),
+            auth::client_addr::TRUSTED_PROXIES_SETTING,
+        )?
+        .unwrap_or_default(),
         second_factor_policy: SecondFactorPolicy::load(conn),
-        webauthn_rp_id: db::settings::get(conn, auth::passkeys::RP_ID_SETTING)?,
-        webauthn_origin: db::settings::get(conn, auth::passkeys::ORIGIN_SETTING)?,
+        webauthn_rp_id: ::settings::get_in(db::table::Tx::on(conn), auth::passkeys::RP_ID_SETTING)?,
+        webauthn_origin: ::settings::get_in(
+            db::table::Tx::on(conn),
+            auth::passkeys::ORIGIN_SETTING,
+        )?,
     })
 }
 
 fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &str) -> Result<()> {
-    db::settings::set(conn, TIMEZONE, &json(&next.timezone))?;
-    db::settings::set(conn, CHANNEL, &json(&next.channel))?;
+    ::settings::set_in(db::table::Tx::on(conn), TIMEZONE, &json(&next.timezone))?;
+    ::settings::set_in(db::table::Tx::on(conn), CHANNEL, &json(&next.channel))?;
     release_source::store(conn, next.release_sources.clone())?;
-    db::settings::set(conn, AUTO_UPDATE, &json(&next.auto_update))?;
+    ::settings::set_in(
+        db::table::Tx::on(conn),
+        AUTO_UPDATE,
+        &json(&next.auto_update),
+    )?;
     next.allowed_refs.iter().try_for_each(|(source, entries)| {
         secrets::allowed_refs::store(db::table::Tx::on(conn), source, entries)
     })?;
-    let old_proxies =
-        db::settings::get(conn, auth::client_addr::TRUSTED_PROXIES_SETTING)?.unwrap_or_default();
+    let old_proxies = ::settings::get_in(
+        db::table::Tx::on(conn),
+        auth::client_addr::TRUSTED_PROXIES_SETTING,
+    )?
+    .unwrap_or_default();
     if old_proxies != next.trusted_proxies {
-        db::settings::set(
-            conn,
+        ::settings::set_in(
+            db::table::Tx::on(conn),
             auth::client_addr::TRUSTED_PROXIES_SETTING,
             &next.trusted_proxies,
         )?;
@@ -535,8 +548,8 @@ fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &s
     }
     let old_policy = SecondFactorPolicy::load(conn);
     if old_policy != next.second_factor_policy {
-        db::settings::set(
-            conn,
+        ::settings::set_in(
+            db::table::Tx::on(conn),
             auth::second_factor::POLICY_SETTING,
             &json(&next.second_factor_policy),
         )?;
@@ -547,9 +560,9 @@ fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &s
         (auth::passkeys::ORIGIN_SETTING, &next.webauthn_origin),
     ] {
         match value {
-            Some(value) => db::settings::set(conn, key, value)?,
+            Some(value) => ::settings::set_in(db::table::Tx::on(conn), key, value)?,
             None => {
-                db::settings::delete(conn, key)?;
+                ::settings::delete_in(db::table::Tx::on(conn), key)?;
             }
         }
     }
@@ -648,7 +661,7 @@ mod tests {
         db::with_db_path(tmp.path().join("orca.db"), async {
             let loaded = db::pool::Db::process()
                 .write_async(|c| {
-                    db::settings::set(c, TIMEZONE, "\"america/chicago\"")?;
+                    ::settings::set_in(db::table::Tx::on(c), TIMEZONE, "\"america/chicago\"")?;
                     load(c)
                 })
                 .await

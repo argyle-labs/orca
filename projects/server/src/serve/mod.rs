@@ -1350,7 +1350,10 @@ fn apply_persisted_web_owners() {
     let Ok(conn) = db::open_default() else {
         return;
     };
-    let Ok(rows) = db::settings::list_prefix(&conn, contract::web::WEB_OWNER_SETTING_PREFIX) else {
+    let Ok(rows) = ::settings::list_prefix_in(
+        db::table::Tx::on(&conn),
+        contract::web::WEB_OWNER_SETTING_PREFIX,
+    ) else {
         return;
     };
     for (key, provider) in rows {
@@ -2980,14 +2983,14 @@ mod tests {
         let cleanup = db_path.clone();
         db::with_db_path(db_path, async move {
             let conn = db::open_default().unwrap();
-            db::settings::set(
-                &conn,
+            ::settings::set_in(
+                db::table::Tx::on(&conn),
                 &format!("{}{path}", contract::web::WEB_OWNER_SETTING_PREFIX),
                 "shrew-con",
             )
             .unwrap();
-            db::settings::set(
-                &conn,
+            ::settings::set_in(
+                db::table::Tx::on(&conn),
                 &format!(
                     "{}/__shrew_owner_absent__",
                     contract::web::WEB_OWNER_SETTING_PREFIX

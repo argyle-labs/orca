@@ -348,7 +348,7 @@ fn wal_blocked_warning() -> Event {
 }
 
 fn threshold(conn: &rusqlite::Connection, key: &str, default: i64) -> i64 {
-    match db::settings::get(conn, key) {
+    match ::settings::get_in(db::table::Tx::on(conn), key) {
         Ok(Some(v)) => v.trim().parse::<i64>().unwrap_or(default),
         _ => default,
     }
@@ -774,9 +774,9 @@ async fn disk_tick() -> anyhow::Result<()> {
         let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", t.sample.mount);
         let r = db::pool::with_pooled_or_open(|conn| {
             if t.sample.level == DiskLevel::Ok {
-                db::settings::delete(conn, &key)?;
+                ::settings::delete_in(db::table::Tx::on(conn), &key)?;
             } else {
-                db::settings::set(conn, &key, t.sample.level.as_token())?;
+                ::settings::set_in(db::table::Tx::on(conn), &key, t.sample.level.as_token())?;
             }
             Ok(())
         });
@@ -948,7 +948,9 @@ fn disk_pass() -> (
         let prev = remembered(&s.mount).unwrap_or_else(|| {
             db::pool::with_pooled_or_open(|conn| {
                 Ok(DiskLevel::parse(
-                    db::settings::get(conn, &key)?.as_deref().unwrap_or(""),
+                    ::settings::get_in(db::table::Tx::on(conn), &key)?
+                        .as_deref()
+                        .unwrap_or(""),
                 ))
             })
             .unwrap_or(DiskLevel::Ok)
@@ -1110,7 +1112,9 @@ async fn alert_guest_disk(vmid: &str, name: &str, usage: &FilesystemUsage, new: 
     let key = guest_disk_key(vmid, &usage.mount);
     let prev = db::pool::with_pooled_or_open(|conn| {
         Ok(DiskLevel::parse(
-            db::settings::get(conn, &key)?.as_deref().unwrap_or(""),
+            ::settings::get_in(db::table::Tx::on(conn), &key)?
+                .as_deref()
+                .unwrap_or(""),
         ))
     })
     .unwrap_or(DiskLevel::Ok);
@@ -1127,9 +1131,9 @@ async fn alert_guest_disk(vmid: &str, name: &str, usage: &FilesystemUsage, new: 
     drop(notifications::emit(&guest_disk_event(vmid, name, usage, new)).await);
     let r = db::pool::with_pooled_or_open(|conn| {
         if new == DiskLevel::Ok {
-            db::settings::delete(conn, &key)?;
+            ::settings::delete_in(db::table::Tx::on(conn), &key)?;
         } else {
-            db::settings::set(conn, &key, new.as_token())?;
+            ::settings::set_in(db::table::Tx::on(conn), &key, new.as_token())?;
         }
         Ok(())
     });
@@ -1301,9 +1305,9 @@ impl WedgeConfig {
 }
 
 fn read_wedge_config(conn: &rusqlite::Connection) -> anyhow::Result<WedgeConfig> {
-    let enabled =
-        db::settings::get(conn, "ci.runner.wedge.enabled")?.is_some_and(|v| is_truthy(&v));
-    let prefix = db::settings::get(conn, "ci.runner.wedge.container_prefix")?
+    let enabled = ::settings::get_in(db::table::Tx::on(conn), "ci.runner.wedge.enabled")?
+        .is_some_and(|v| is_truthy(&v));
+    let prefix = ::settings::get_in(db::table::Tx::on(conn), "ci.runner.wedge.container_prefix")?
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_WEDGE_PREFIX.to_owned());
@@ -1340,19 +1344,19 @@ fn advance_wedge_streaks(
     let mut actions: Vec<WedgeAction> = Vec::new();
     for o in observed {
         let streak_key = format!("{WEDGE_STREAK_PREFIX}{}", o.id);
-        let prev: u32 = db::settings::get(conn, &streak_key)?
+        let prev: u32 = ::settings::get_in(db::table::Tx::on(conn), &streak_key)?
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(0);
         let streak = o
             .cpu_pct
             .map_or(0, |cpu| next_streak(prev, cpu, cfg.min_cpu_pct));
-        db::settings::set(conn, &streak_key, &streak.to_string())?;
+        ::settings::set_in(db::table::Tx::on(conn), &streak_key, &streak.to_string())?;
 
         let age = o.started_unix.map_or(0, |s| age_secs(s, now_unix));
         let wedged =
             o.started_unix.is_some() && is_wedged(age, cfg.max_age_secs, streak, cfg.stall_ticks);
         let alerted_key = format!("{WEDGE_ALERTED_PREFIX}{}", o.id);
-        if wedged && db::settings::get(conn, &alerted_key)?.is_none() {
+        if wedged && ::settings::get_in(db::table::Tx::on(conn), &alerted_key)?.is_none() {
             actions.push(WedgeAction {
                 id: o.id.clone(),
                 name: o.name.clone(),
@@ -1371,10 +1375,10 @@ fn forget_vanished_containers(
 ) -> anyhow::Result<()> {
     let present: std::collections::HashSet<&str> = observed.iter().map(|o| o.id.as_str()).collect();
     for prefix in [WEDGE_STREAK_PREFIX, WEDGE_ALERTED_PREFIX] {
-        for (key, _) in db::settings::list_prefix(conn, prefix)? {
+        for (key, _) in ::settings::list_prefix_in(db::table::Tx::on(conn), prefix)? {
             let id = key.strip_prefix(prefix).unwrap_or(&key);
             if !present.contains(id)
-                && let Err(e) = db::settings::delete(conn, &key)
+                && let Err(e) = ::settings::delete_in(db::table::Tx::on(conn), &key)
             {
                 tracing::debug!("[maintenance] runner_wedge: state cleanup {key}: {e:#}");
             }
@@ -1391,7 +1395,7 @@ async fn remediate_wedge(action: &WedgeAction, policy: &remediation::Remediation
     emit_wedge_event(action, killed).await;
     let alerted_key = format!("{WEDGE_ALERTED_PREFIX}{}", action.id);
     let r = db::pool::with_pooled_or_open(|conn| {
-        db::settings::set(conn, &alerted_key, "1")?;
+        ::settings::set_in(db::table::Tx::on(conn), &alerted_key, "1")?;
         Ok(())
     });
     if let Err(e) = r {
@@ -1531,16 +1535,7 @@ mod tests {
     use super::*;
 
     fn conn_with_settings() -> rusqlite::Connection {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL,
-                updated_at TEXT
-            );",
-        )
-        .unwrap();
-        conn
+        db::testing::test_conn().unwrap()
     }
 
     fn volume(mount: &str, total_gb: u64, avail_gb: u64) -> LocalVolume {
@@ -1659,7 +1654,12 @@ mod tests {
     #[test]
     fn threshold_reads_override_when_present() {
         let conn = conn_with_settings();
-        db::settings::set(&conn, "db.maintenance.max_bytes", "12345").unwrap();
+        ::settings::set_in(
+            db::table::Tx::on(&conn),
+            "db.maintenance.max_bytes",
+            "12345",
+        )
+        .unwrap();
         assert_eq!(
             threshold(&conn, "db.maintenance.max_bytes", DEFAULT_MAX_BYTES),
             12345
@@ -1669,14 +1669,14 @@ mod tests {
     #[test]
     fn threshold_trims_whitespace() {
         let conn = conn_with_settings();
-        db::settings::set(&conn, "k", "  777  ").unwrap();
+        ::settings::set_in(db::table::Tx::on(&conn), "k", "  777  ").unwrap();
         assert_eq!(threshold(&conn, "k", 1), 777);
     }
 
     #[test]
     fn threshold_falls_back_on_unparseable_value() {
         let conn = conn_with_settings();
-        db::settings::set(&conn, "k", "not-a-number").unwrap();
+        ::settings::set_in(db::table::Tx::on(&conn), "k", "not-a-number").unwrap();
         assert_eq!(
             threshold(&conn, "k", DEFAULT_MIN_VACUUM_BYTES),
             DEFAULT_MIN_VACUUM_BYTES
@@ -1686,7 +1686,7 @@ mod tests {
     #[test]
     fn threshold_accepts_negative_override() {
         let conn = conn_with_settings();
-        db::settings::set(&conn, "k", "-5").unwrap();
+        ::settings::set_in(db::table::Tx::on(&conn), "k", "-5").unwrap();
         assert_eq!(threshold(&conn, "k", 100), -5);
     }
 
@@ -1796,7 +1796,8 @@ mod tests {
     fn db_size_pass_warns_when_over_configured_warn_bytes() {
         let pass = with_temp_db(|| {
             db::pool::with_pooled_or_open(|conn| {
-                db::settings::set(conn, "db.maintenance.warn_bytes", "1").unwrap();
+                ::settings::set_in(db::table::Tx::on(conn), "db.maintenance.warn_bytes", "1")
+                    .unwrap();
                 Ok(())
             })
             .unwrap();
@@ -1832,7 +1833,8 @@ mod tests {
     async fn db_size_tick_completes_on_migrated_db() {
         let res = with_temp_db_async(|| async {
             db::pool::with_pooled_or_open(|conn| {
-                db::settings::set(conn, "db.maintenance.warn_bytes", "1").unwrap();
+                ::settings::set_in(db::table::Tx::on(conn), "db.maintenance.warn_bytes", "1")
+                    .unwrap();
                 Ok(())
             })
             .unwrap();

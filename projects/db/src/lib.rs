@@ -32,7 +32,6 @@ mod cron_dow;
 pub mod ports;
 pub mod schedule_owners;
 pub mod schema;
-pub mod settings;
 pub mod snapshot;
 pub mod stable_ids;
 #[cfg(feature = "config")]
@@ -1082,8 +1081,34 @@ pub(crate) fn read_key_file(key_path: &Path) -> Result<Option<String>> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct LocalSystemId(pub fn(table::Tx<'_>) -> Option<String>);
+
+inventory::collect!(LocalSystemId);
+
+#[must_use]
+pub fn local_system_id(conn: &Connection) -> String {
+    inventory::iter::<LocalSystemId>
+        .into_iter()
+        .find_map(|LocalSystemId(id)| id(table::Tx::on(conn)))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_LOCAL_SYSTEM_ID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+inventory::submit! { LocalSystemId(|_| TEST_LOCAL_SYSTEM_ID.with(|id| id.borrow().clone())) }
+
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing {
+    #[cfg(test)]
+    pub fn set_local_system_id(id: &str) {
+        super::TEST_LOCAL_SYSTEM_ID.with(|slot| *slot.borrow_mut() = Some(id.to_owned()));
+    }
+
     use super::{Connection, Result, apply_schema, apply_tuning_pragmas, run_pending_migrations};
     #[cfg(test)]
     use super::{replicate, replication_ops};

@@ -17,6 +17,7 @@ store = ["dep:tls", "dep:db", "dep:mail-send", "dep:smtp-proto", "dep:gethostnam
 [dependencies]
 orca = { workspace = true }
 db = { workspace = true, optional = true }
+settings = { workspace = true }
 contract = { workspace = true }
 utils = { workspace = true, features = ["reactor"] }
 tls = { workspace = true, optional = true }

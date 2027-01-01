@@ -123,7 +123,7 @@ impl Harness {
             require_signed: false,
         };
         let conn = db::testing::test_conn()?;
-        db::settings::set(&conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, LOCAL)?;
+        ::settings::set_in(db::table::Tx::on(&conn), ::settings::LOCAL_SYSTEM_ID, LOCAL)?;
         db::config_store::register_schema(
             &conn,
             "service",
@@ -1862,7 +1862,7 @@ fn a_plan_never_finishes_once_the_repo_setting_is_gone() {
     let h = Harness::new().unwrap();
     h.bootstrap().unwrap();
     let (head, prepared) = prepared_node_9(&h).unwrap();
-    db::settings::delete(&h.conn, config_source::repo::SETTING).unwrap();
+    ::settings::delete_in(db::table::Tx::on(&h.conn), config_source::repo::SETTING).unwrap();
     assert!(
         pipeline::finish(&h.conn, &prepared, &request(&head, true))
             .unwrap()

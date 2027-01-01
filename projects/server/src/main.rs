@@ -724,7 +724,7 @@ fn stamp_system_id_and_reconcile_config(config: &Config) {
         return;
     };
     let id = system::host_identity::machine_id();
-    if let Err(e) = db::settings::set(&conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, id) {
+    if let Err(e) = ::settings::set_in(db::table::Tx::on(&conn), ::settings::LOCAL_SYSTEM_ID, id) {
         tracing::warn!(error = %e, "could not stamp this host's system id");
         return;
     }

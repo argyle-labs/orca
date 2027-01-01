@@ -22,19 +22,19 @@ pub fn set_agent_model(agent: &str, model_id: Option<&str>) -> Result<()> {
     let conn = db::open_default()?;
     let key = agent_pin_key(agent);
     model_id.map_or_else(
-        || db::settings::delete(&conn, &key).map(|_| ()),
-        |id| db::settings::set(&conn, &key, id),
+        || ::settings::delete_in(db::table::Tx::on(&conn), &key).map(|_| ()),
+        |id| ::settings::set_in(db::table::Tx::on(&conn), &key, id),
     )
 }
 
 pub fn get_agent_model(agent: &str) -> Result<Option<String>> {
     let conn = db::open_default()?;
-    db::settings::get(&conn, &agent_pin_key(agent))
+    ::settings::get_in(db::table::Tx::on(&conn), &agent_pin_key(agent))
 }
 
 pub fn lookup_model_for_agent(agent: &str) -> Result<crate::rows::ModelRow> {
     let conn = db::open_default()?;
-    if let Some(pin) = db::settings::get(&conn, &agent_pin_key(agent))? {
+    if let Some(pin) = ::settings::get_in(db::table::Tx::on(&conn), &agent_pin_key(agent))? {
         return crate::rows::named(&pin)?.with_context(|| {
             format!("agent '{agent}' pinned to model '{pin}' but that model does not exist")
         });

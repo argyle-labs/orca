@@ -20,6 +20,7 @@ serde_json = { workspace = true }
 
 utils = { workspace = true, features = ["reactor"] }
 db = { workspace = true, default-features = true }
+settings = { workspace = true }
 secrets = { workspace = true }
 notifications = { workspace = true, default-features = true }
 url = { workspace = true }

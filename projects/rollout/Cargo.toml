@@ -23,6 +23,7 @@ auth = { workspace = true }
 system-lifecycle = { workspace = true }
 contract = { workspace = true }
 db = { workspace = true, default-features = true }
+settings = { workspace = true }
 secrets = { workspace = true }
 utils = { workspace = true }
 net = { workspace = true }

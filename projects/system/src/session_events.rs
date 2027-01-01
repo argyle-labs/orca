@@ -37,11 +37,13 @@ pub struct SessionEventRow {
 
 #[must_use]
 pub fn retention_days() -> u32 {
-    db::pool::with_pooled_or_open(|conn| db::settings::get(conn, RETENTION_SETTING))
-        .ok()
-        .flatten()
-        .and_then(|v| v.trim().parse::<u32>().ok())
-        .unwrap_or(RETENTION_DAYS)
+    db::pool::with_pooled_or_open(|conn| {
+        ::settings::get_in(db::table::Tx::on(conn), RETENTION_SETTING)
+    })
+    .ok()
+    .flatten()
+    .and_then(|v| v.trim().parse::<u32>().ok())
+    .unwrap_or(RETENTION_DAYS)
 }
 
 pub fn sweep(days: u32) -> Result<u64> {

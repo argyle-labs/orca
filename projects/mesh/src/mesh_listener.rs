@@ -138,7 +138,7 @@ pub fn bound_addrs() -> Vec<IpAddr> {
 }
 
 pub fn marked_mesh_routes(conn: &rusqlite::Connection) -> Result<Option<Vec<String>>> {
-    db::settings::get(conn, MESH_ROUTES_SETTING)?
+    ::settings::get_in(db::table::Tx::on(conn), MESH_ROUTES_SETTING)?
         .map(|raw| serde_json::from_str(&raw).context("parse the mesh route ids"))
         .transpose()
 }
@@ -154,7 +154,11 @@ pub fn set_marked_mesh_routes(conn: &rusqlite::Connection, ids: &[String]) -> Re
             format!("`{unknown}` is not a dialable route of this system"),
         ));
     }
-    db::settings::set(conn, MESH_ROUTES_SETTING, &serde_json::to_string(ids)?)
+    ::settings::set_in(
+        db::table::Tx::on(conn),
+        MESH_ROUTES_SETTING,
+        &serde_json::to_string(ids)?,
+    )
 }
 
 #[must_use]

@@ -8,11 +8,15 @@ const SERVICE_TYPE: &str = "_orca._tcp.local.";
 pub const MDNS_SETTING: &str = "mesh.mdns";
 
 pub fn enabled(conn: &rusqlite::Connection) -> Result<bool> {
-    Ok(db::settings::get(conn, MDNS_SETTING)?.as_deref() == Some("true"))
+    Ok(::settings::get_in(db::table::Tx::on(conn), MDNS_SETTING)?.as_deref() == Some("true"))
 }
 
 pub fn set_enabled(conn: &rusqlite::Connection, on: bool) -> Result<()> {
-    db::settings::set(conn, MDNS_SETTING, if on { "true" } else { "false" })
+    ::settings::set_in(
+        db::table::Tx::on(conn),
+        MDNS_SETTING,
+        if on { "true" } else { "false" },
+    )
 }
 
 static PUBLISHED: std::sync::OnceLock<(ServiceDaemon, u16)> = std::sync::OnceLock::new();

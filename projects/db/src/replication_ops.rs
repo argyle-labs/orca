@@ -95,7 +95,7 @@ fn peer_op_allowed(
         if op != "delete" {
             return Err("peers may not clear peer tombstones");
         }
-        if key_val == crate::config_store::local_system_id(conn) {
+        if key_val == crate::local_system_id(conn) {
             return Err("tombstone targets the local host");
         }
         if ::replicate::replicate_table::current_merge_peer().as_deref() != Some(key_val) {
@@ -812,7 +812,7 @@ mod tests {
     #[test]
     fn mesh_peer_tombstone_only_from_the_retiring_peer() {
         let dst = test_conn().unwrap();
-        crate::settings::set(&dst, crate::config_store::LOCAL_SYSTEM_ID_SETTING, "me").unwrap();
+        crate::testing::set_local_system_id("me");
         let merge = |sender: &str, rows: ReplicaJson| {
             ::replicate::replicate_table::with_merge_peer(sender, || {
                 replicate_merge(&dst, rows).unwrap()
