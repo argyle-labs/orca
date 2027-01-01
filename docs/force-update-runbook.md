@@ -22,7 +22,7 @@ Read-only probes:
 - `orca systems update create --id <id> --dry-run`: what an update would do,
   changing nothing.
 - Cert expiry has no v1 operation yet
-  ([system.certs.list](dev/api-cutover-gaps/README.md)).
+  ([system.certs.list](dev/api-cutover-gaps/slices/storage.md#systemcertslist)).
   A leaf at `0` days is the cert-expiry deadlock (mesh handshakes fail; see [self-heal](#appendix-cert-expiry-deadlock)).
 - Log scan on the host (`workloads/{id}/logs` of its workload) for
   `database is locked` (identity convergence failing), `certificate expired`,

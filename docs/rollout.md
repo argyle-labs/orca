@@ -110,7 +110,7 @@ name. The forge's prerelease flag is the channel:
    version of each named plugin, through the registered `release_host` seam
    (the forge plugin). It refuses drafts and releases without assets. Nothing
    rebuilds; `stable` gets the assets `beta` already ran. No `/v1` operation
-   promotes yet; see [`dev/api-cutover-gaps/README.md`](dev/api-cutover-gaps/README.md).
+   promotes yet; see [`dev/api-cutover-gaps/slices/config.md`](dev/api-cutover-gaps/slices/config.md#releasepromote).
 4. A release that is never promoted stays on `beta` and is passed by the next.
 
 Releases tagged `vX.Y.Z-rc.N` resolve on `beta`, never on `stable`.

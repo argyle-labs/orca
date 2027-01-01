@@ -122,6 +122,7 @@ environment = { workspace = true }
 link-all = { workspace = true }
 
 [dev-dependencies]
+include_dir = { workspace = true }
 scrub = { workspace = true, features = ["sink"] }
 tempfile = { workspace = true }
 notify = { workspace = true }
