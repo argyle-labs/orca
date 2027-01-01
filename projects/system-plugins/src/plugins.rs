@@ -14,9 +14,9 @@ use utils::BoxFuture;
 use utils::id::Id;
 
 use crate::plugin_manager::{
-    CatalogInstall, PluginDetailOutput, PluginLoadError, PluginLoadStatus, PluginUpdateArgs,
-    PluginUpdateOutput, catalog_entry, current_plugin_rows, install_from_catalog, plugin_update,
-    uninstall,
+    CatalogInstall, PluginDetailOutput, PluginFile, PluginFileRequest, PluginLoadError,
+    PluginLoadStatus, PluginUpdateArgs, PluginUpdateOutput, catalog_entry, current_plugin_rows,
+    install_from_catalog, plugin_file, plugin_update, uninstall,
 };
 
 #[orca::object(
@@ -25,7 +25,7 @@ use crate::plugin_manager::{
     sort(name = PluginSortKey, description = "What a plugin list is ordered by."),
     resource = "plugins",
     verbs(list, get, create, patch, delete, watch),
-    sub(updates = PluginUpdates),
+    sub(updates = PluginUpdates, files = PluginFiles),
 )]
 pub struct Plugin {
     pub id: Id,
@@ -127,6 +127,9 @@ pub struct PluginChanges {
 
 #[derive(Debug, Clone, Copy)]
 pub struct PluginUpdates;
+
+#[derive(Debug, Clone, Copy)]
+pub struct PluginFiles;
 
 pub const KIND: &str = "plugins";
 
@@ -440,7 +443,27 @@ impl SubResource for PluginUpdates {
     }
 }
 
+impl SubResource for PluginFiles {
+    type Of = Plugin;
+    type Body = PluginFileRequest;
+    type Output = PluginFile;
+    const REVEALS: bool = false;
+
+    fn post(
+        key: PluginKey,
+        body: PluginFileRequest,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<PluginFile>>> {
+        Box::pin(async move {
+            let value = plugin_file(&name_of(&key.id)?, body, ctx).await?;
+            Ok(Mutation::Applied { value })
+        })
+    }
+}
+
 pub type PluginList = orca::tool_registry::resource::ListTool<Plugin>;
+
+pub type PluginFileFetch = orca::tool_registry::resource::SubPostTool<PluginFiles>;
 
 pub type PluginUpdate = orca::tool_registry::resource::SubPostTool<PluginUpdates>;
 

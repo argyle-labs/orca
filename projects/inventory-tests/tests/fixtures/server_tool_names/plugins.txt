@@ -1,6 +1,7 @@
 plugins.bulk_patch
 plugins.create
 plugins.delete
+plugins.files.create
 plugins.get
 plugins.list
 plugins.patch

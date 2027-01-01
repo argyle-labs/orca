@@ -281,7 +281,7 @@ endpoint = "DELETE /v1/plugins/{id}/data/{key}"
 absorbs = ["plugin.data.delete"]
 
 [[target]]
-endpoint = "GET /v1/plugins/{id}/files/{path}"
+endpoint = "POST /v1/plugins/{id}/files"
 absorbs = ["plugin.file_fetch", "plugin.serve_asset"]
 
 [[target]]
@@ -443,11 +443,6 @@ replacement = "`plugins.list`"
 tool = "plugin.update"
 breaks = "self-update per member"
 replacement = "`plugins.patch` (`version`)"
-
-[[blocker]]
-tool = "plugin.serve_asset"
-breaks = "plugin installs without a GitHub token"
-replacement = "`plugins/{id}/files`"
 
 [[blocker]]
 tool = "GET /v1/meshes"

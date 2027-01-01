@@ -20,7 +20,6 @@ pub fn is_read_shaped(verb: &str) -> bool {
             | "entities"
             | "server_info"
             | "diff"
-            | "serve_asset"
             | "serve_release"
             | "render"
             | "get"

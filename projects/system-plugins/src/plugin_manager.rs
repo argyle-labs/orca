@@ -1913,15 +1913,9 @@ async fn update_one(
     args,
     verbatim,
     no_clone,
-    description = "Args for [`plugin_serve_asset`].",
+    description = "Which release asset of a plugin to fetch.",
 )]
-pub struct PluginServeAssetArgs {
-    #[arg(long)]
-    #[orca(description = "Plugin name (also its `target_software` and release-asset prefix).")]
-    pub name: String,
-    #[arg(long)]
-    #[orca(description = "Ignored: the holder resolves the repo from its own catalog by `name`.")]
-    pub repo_url: String,
+pub struct PluginFileRequest {
     #[arg(long)]
     #[orca(
         description = "Rust target triple of the REQUESTER (e.g. `x86_64-unknown-linux-musl`). The holder may be a different arch, so the caller MUST specify the asset it needs."
@@ -1944,48 +1938,79 @@ pub struct PluginServeAssetArgs {
     default,
     verbatim,
     no_clone,
-    description = "Result of [`plugin_serve_asset`]. `asset_b64` is base64-STANDARD of the raw plugin executable; `sha256` is the hex digest the holder verified (callers MUST re-verify after decode before installing).",
+    description = "A plugin release asset fetched by the holder. `asset_b64` is base64-STANDARD of the raw executable; callers MUST re-verify `sha256` after decode before installing.",
 )]
-pub struct PluginServeAssetOutput {
+pub struct PluginFile {
     pub asset_b64: String,
+    pub size: u64,
     pub sha256: String,
     pub version: String,
     #[orca(
         optional,
-        description = "The release's `<asset>.minisig`, unchecked by the holder; the caller verifies it before installing. Absent from older holders."
+        description = "The release's `<asset>.minisig`, unchecked by the holder; the caller verifies it before installing."
     )]
     pub minisig: Option<String>,
 }
 
-#[orca::tool(
-    id = "38b2ecf7-9e53-7898-ba43-32ca7430878b",
-    domain = "plugin",
-    verb = "serve_asset",
-    remote_admin = true,
-    description = "Serve a plugin release asset from GitHub on behalf of a peer that lacks the `github_token` secret. Fetches the asset for the requested `target` using the holder's own token, then returns the verified bytes base64-encoded."
-)]
-async fn plugin_serve_asset(
-    args: PluginServeAssetArgs,
+pub(crate) async fn plugin_file(
+    name: &str,
+    request: PluginFileRequest,
     ctx: &ToolCtx,
-) -> Result<PluginServeAssetOutput> {
-    let repo_url = catalog_repo_url(&catalog_resolved(ctx).await, &args.name)?;
+) -> Result<PluginFile> {
+    let repo_url = catalog_repo_url(&catalog_resolved(ctx).await, name)?;
     let fetched = crate::plugin_fetch::fetch_for_target(
         crate::plugin_fetch::PluginSource {
-            name: &args.name,
+            name,
             repo_url: &repo_url,
-            version: args.version.as_deref(),
-            prereleases: crate::plugin_fetch::Prereleases::included(args.prerelease),
+            version: request.version.as_deref(),
+            prereleases: crate::plugin_fetch::Prereleases::included(request.prerelease),
             env: &ctx.config.env,
         },
-        &args.target,
+        &request.target,
     )
     .await?;
-    Ok(PluginServeAssetOutput {
+    Ok(PluginFile {
         asset_b64: utils::encoding::base64_encode(&fetched.bytes),
+        size: u64::try_from(fetched.bytes.len())?,
         sha256: fetched.sha256,
         version: fetched.version,
         minisig: fetched.minisig,
     })
+}
+
+async fn peer_plugin_file(
+    peer: &str,
+    name: &str,
+    request: PluginFileRequest,
+    ctx: &ToolCtx,
+) -> Result<PluginFile> {
+    let listed = orca::tool_registry::cli::exec_remote::<crate::plugins::PluginList>(
+        peer,
+        crate::plugins::every_plugin(),
+        ctx,
+    )
+    .await?;
+    let id = listed
+        .items
+        .into_iter()
+        .find(|plugin| plugin.name == name)
+        .map(|plugin| plugin.id)
+        .with_context(|| format!("the peer lists no plugin named `{name}`"))?;
+    let fetched = orca::tool_registry::cli::exec_remote::<crate::plugins::PluginFileFetch>(
+        peer,
+        orca::tool_registry::resource::PostArgs {
+            key: crate::plugins::PluginKey { id },
+            body: request,
+        },
+        ctx,
+    )
+    .await?;
+    match fetched {
+        contract::api::Mutation::Applied { value } => Ok(value),
+        contract::api::Mutation::Plan { .. } | contract::api::Mutation::Unknown => {
+            bail!("the peer returned no plugin file")
+        }
+    }
 }
 
 async fn delegate_plugin_fetch(
@@ -2015,15 +2040,13 @@ async fn delegate_plugin_fetch(
 
     let mut errs: Vec<String> = Vec::new();
     for peer in &candidates {
-        let args = PluginServeAssetArgs {
-            name: entry.target_software.clone(),
-            repo_url: entry.repo_url.clone(),
+        let request = PluginFileRequest {
             target: target.clone(),
             version: version.map(str::to_owned),
             prerelease: prereleases == crate::plugin_fetch::Prereleases::Include,
         };
-        let peered = ctx.clone().with_peer(peer.peer_id.clone());
-        let out = match plugin_serve_asset(args, &peered).await {
+        let out = match peer_plugin_file(&peer.peer_id, &entry.target_software, request, ctx).await
+        {
             Ok(o) => o,
             Err(e) => {
                 errs.push(format!("{}: {e}", peer.peer_hostname));
@@ -2903,79 +2926,28 @@ mod tests {
     }
 
     #[test]
-    fn serve_asset_args_omits_absent_version() {
-        let args = PluginServeAssetArgs {
-            name: "sonarr".to_owned(),
-            repo_url: "https://github.com/argyle-labs/sonarr".to_owned(),
-            target: "x86_64-unknown-linux-musl".to_owned(),
-            version: None,
-            prerelease: false,
-        };
-        let json = serde_json::to_string(&args).unwrap();
-        assert!(!json.contains("version"), "absent version omitted: {json}");
-        assert!(json.contains("\"prerelease\":false"), "{json}");
-    }
-
-    #[test]
-    fn serve_asset_args_includes_present_version() {
-        let args = PluginServeAssetArgs {
-            name: "sonarr".to_owned(),
-            repo_url: "https://github.com/argyle-labs/sonarr".to_owned(),
-            target: "aarch64-apple-darwin".to_owned(),
-            version: Some("0.1.1-rc.2".to_owned()),
-            prerelease: true,
-        };
-        let json = serde_json::to_string(&args).unwrap();
-        assert!(json.contains("\"version\":\"0.1.1-rc.2\""), "{json}");
-        assert!(json.contains("\"prerelease\":true"), "{json}");
-    }
-
-    #[test]
-    fn serve_asset_output_default_and_serde() {
-        let def = PluginServeAssetOutput::default();
-        assert!(def.asset_b64.is_empty());
-        assert!(def.sha256.is_empty());
-        assert!(def.version.is_empty());
-
-        let out = PluginServeAssetOutput {
-            minisig: None,
-            asset_b64: "YWJj".to_owned(),
-            sha256: "deadbeef".to_owned(),
-            version: "0.2.0".to_owned(),
-        };
-        let json = serde_json::to_string(&out).unwrap();
-        assert!(json.contains("\"sha256\":\"deadbeef\""), "{json}");
-        assert!(json.contains("\"version\":\"0.2.0\""), "{json}");
-    }
-
-    #[test]
-    fn serve_asset_args_and_output_are_sent_snake_case() {
-        let args = PluginServeAssetArgs {
-            name: "sonarr".into(),
-            repo_url: "https://github.com/argyle-labs/sonarr".into(),
+    fn plugin_file_request_and_file_are_sent_snake_case() {
+        let request = PluginFileRequest {
             target: "x86_64-unknown-linux-musl".into(),
             version: None,
             prerelease: false,
         };
-        let v = serde_json::to_value(&args).unwrap();
-        assert_eq!(
-            v["repo_url"], "https://github.com/argyle-labs/sonarr",
-            "{v}"
-        );
-        let out = PluginServeAssetOutput {
-            minisig: None,
+        let v = serde_json::to_value(&request).unwrap();
+        assert!(v.get("version").is_none(), "{v}");
+        assert_eq!(v["prerelease"], false, "{v}");
+        let file = PluginFile {
             asset_b64: "YWJj".into(),
+            size: 3,
             sha256: "x".into(),
             version: "1".into(),
+            minisig: None,
         };
-        let v = serde_json::to_value(&out).unwrap();
+        let v = serde_json::to_value(&file).unwrap();
         assert_eq!(v["asset_b64"], "YWJj", "{v}");
-        let camel: PluginServeAssetArgs =
-            serde_json::from_str(r#"{"name":"a","repoUrl":"https://github.com/x/a","target":"t"}"#)
+        assert_eq!(v["size"], 3, "{v}");
+        let camel: PluginFile =
+            serde_json::from_str(r#"{"assetB64":"YWJj","size":3,"sha256":"x","version":"1"}"#)
                 .unwrap();
-        assert_eq!(camel.repo_url, "https://github.com/x/a");
-        let camel: PluginServeAssetOutput =
-            serde_json::from_str(r#"{"assetB64":"YWJj","sha256":"x","version":"1"}"#).unwrap();
         assert_eq!(camel.asset_b64, "YWJj");
     }
 
@@ -3075,7 +3047,7 @@ mod tests {
     }
 
     #[test]
-    fn serve_asset_repo_comes_from_the_catalog_by_name() {
+    fn plugin_file_repo_comes_from_the_catalog_by_name() {
         let catalog = vec![entry("sonarr", "available")];
         assert_eq!(
             catalog_repo_url(&catalog, "sonarr").unwrap(),
@@ -3085,14 +3057,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serve_asset_ignores_a_caller_supplied_repo() {
+    async fn plugin_file_refuses_a_plugin_outside_the_catalog() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(&ctx, vec![entry("sonarr", "available")]);
-        let Err(err) = plugin_serve_asset(
-            PluginServeAssetArgs {
-                name: "evil".into(),
-                repo_url: "https://attacker.example/evil".into(),
+        let Err(err) = plugin_file(
+            "evil",
+            PluginFileRequest {
                 target: "x86_64-unknown-linux-musl".into(),
                 version: None,
                 prerelease: false,
@@ -3101,7 +3072,7 @@ mod tests {
         )
         .await
         else {
-            panic!("serve_asset fetched a repo outside the catalog");
+            panic!("plugin_file fetched a plugin outside the catalog");
         };
         assert!(
             err.to_string()
@@ -3293,6 +3264,94 @@ mod tests {
             };
             let msg = format!("{err:#}");
             assert!(msg.contains("no paired mesh member"), "unexpected: {msg}");
+        })
+        .await;
+    }
+
+    struct TokenHolder {
+        asset: Vec<u8>,
+        id: utils::id::Id,
+    }
+
+    #[async_trait::async_trait]
+    impl RemoteExec for TokenHolder {
+        async fn exec(
+            &self,
+            _peer: &str,
+            tool: &str,
+            args: utils::json::JsonRpcValue,
+            _origin: contract::RemoteCallOrigin,
+        ) -> Result<utils::json::JsonRpcValue> {
+            use contract::OrcaToolDef;
+            if tool == <crate::plugins::PluginList as OrcaToolDef>::NAME {
+                let plugin = crate::plugins::Plugin {
+                    id: self.id.clone(),
+                    name: "sonarr".into(),
+                    status: PluginLoadStatus::Manifest,
+                    installed_version: None,
+                    tool_count: 0,
+                    sideloaded: false,
+                    enabled: true,
+                    pin: None,
+                    load_error: None,
+                    remedy: None,
+                    settings: None,
+                };
+                return Ok(serde_json::json!({ "items": [plugin] }));
+            }
+            assert_eq!(tool, <crate::plugins::PluginFileFetch as OrcaToolDef>::NAME);
+            assert_eq!(args["key"]["id"], serde_json::json!(self.id), "{args}");
+            let file = PluginFile {
+                asset_b64: utils::encoding::base64_encode(&self.asset),
+                size: u64::try_from(self.asset.len())?,
+                sha256: utils::hash::sha256_hex(&self.asset),
+                version: "0.1.0".into(),
+                minisig: None,
+            };
+            Ok(serde_json::to_value(contract::api::Mutation::Applied {
+                value: file,
+            })?)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tokenless_member_installs_through_a_peers_plugin_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = guard_ctx(&tmp);
+        let asset = b"plugin-bytes".to_vec();
+        let holder: Arc<dyn RemoteExec> = Arc::new(TokenHolder {
+            asset: asset.clone(),
+            id: utils::id::Id::mint(),
+        });
+        ctx.register_service(holder);
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let peer_id = utils::id::new();
+            {
+                let conn = db::open_default().expect("open pinned orca.db");
+                db::mesh::peerdb::upsert_peer(
+                    &conn,
+                    db::mesh::peerdb::PeerEndpoint {
+                        peer_id: &peer_id,
+                        hostname: "token-holder",
+                        addr: "10.0.0.12",
+                        port: 9443,
+                    },
+                    None,
+                    "",
+                )
+                .expect("upsert peer");
+            }
+            let fetched = delegate_plugin_fetch(
+                &entry("sonarr", "available"),
+                None,
+                crate::plugin_fetch::Prereleases::Exclude,
+                crate::plugin_fetch::Unsigned::Allow,
+                &ctx,
+            )
+            .await
+            .expect("a peer holding the token serves the asset");
+            assert_eq!(fetched.bytes, asset);
+            assert_eq!(fetched.version, "0.1.0");
         })
         .await;
     }
