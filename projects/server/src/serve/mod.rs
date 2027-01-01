@@ -427,6 +427,7 @@ async fn serve_until_parked(
         "[orca] daemon listening on http://localhost:{} + https://localhost:{}",
         listen.port, listen.https_port
     );
+    contract::release_host::set_approval_lookup(release_approval);
     if let Err(e) = utils::state::set_mode(DaemonMode::Daemon) {
         tracing::warn!("failed to set daemon mode: {e}");
     }
@@ -3266,4 +3267,8 @@ mod tests {
         assert!(parsed.is_ok(), "orca spec must be valid JSON at {path:?}");
         assert!(raw.contains("openapi"), "spec must carry the openapi key");
     }
+}
+
+fn release_approval(id: &str) -> Result<Option<contract::approval::ApprovalRequest>> {
+    db::pool::Db::process().read(|conn| db::approvals::get(conn, id))
 }
