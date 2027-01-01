@@ -1,7 +1,8 @@
 use anyhow::Result;
+use db::Conn;
 use db::consistent::{Consistent, WriteOutcome};
 use db::table::TableRow;
-use rusqlite::{Connection, OptionalExtension, params};
+use db::table::{Tx, Where};
 
 #[orca::object(no_schema, eq, verbatim)]
 pub struct User {
@@ -73,7 +74,7 @@ impl std::fmt::Debug for NewUser<'_> {
     }
 }
 
-pub fn insert(conn: &Connection, user: &NewUser<'_>) -> Result<User> {
+pub fn insert(conn: &Conn, user: &NewUser<'_>) -> Result<User> {
     let NewUser {
         id,
         username,
@@ -89,7 +90,9 @@ pub fn insert(conn: &Connection, user: &NewUser<'_>) -> Result<User> {
         find_auth_by_username(conn, username)?.is_none(),
         "a user named `{username}` already exists"
     );
-    let handle: Vec<u8> = conn.query_row("SELECT randomblob(32)", [], |r| r.get(0))?;
+    let handle =
+        utils::hash::sha256(format!("{}{}", utils::id::new(), utils::id::new()).as_bytes())
+            .to_vec();
     let row = ReplicaUser {
         id: id.to_owned(),
         username: username.to_owned(),
@@ -119,19 +122,32 @@ fn public(row: ReplicaUser) -> User {
     }
 }
 
-fn stored(conn: &Connection, id: &str) -> Result<Option<ReplicaUser>> {
-    let sql = format!(
-        "SELECT {} FROM users WHERE id = ?1",
-        ReplicaUser::COLUMNS.join(", ")
-    );
-    Ok(conn
-        .prepare_cached(&sql)?
-        .query_row(params![id], ReplicaUser::read)
-        .optional()?)
+fn stored(conn: &Conn, id: &str) -> Result<Option<ReplicaUser>> {
+    Tx::on(conn).get::<ReplicaUser, _>(id)
+}
+
+fn matching(conn: &Conn, filter: &Where<ReplicaUser>) -> Result<Vec<ReplicaUser>> {
+    let mut rows = Tx::on(conn).matching::<ReplicaUser>(filter)?;
+    rows.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    Ok(rows)
+}
+
+fn counted(conn: &Conn, filter: &Where<ReplicaUser>) -> Result<i64> {
+    Ok(i64::try_from(Tx::on(conn).count::<ReplicaUser>(filter)?)?)
+}
+
+fn auth(row: ReplicaUser) -> UserAuth {
+    UserAuth {
+        id: row.id,
+        username: row.username,
+        role: row.role,
+        password_hash: row.password_hash,
+        disabled: row.disabled,
+    }
 }
 
 fn rewrite(
-    conn: &Connection,
+    conn: &Conn,
     id: &str,
     refused: &str,
     change: impl FnOnce(&mut ReplicaUser),
@@ -150,40 +166,17 @@ fn rewrite(
     }
 }
 
-pub fn find_by_id(conn: &Connection, id: &str) -> Result<Option<User>> {
-    let r = conn
-        .query_row(
-            "SELECT id, username, role, created_at, password_updated_at, email, disabled
-             FROM users WHERE id = ?1",
-            params![id],
-            row_user,
-        )
-        .optional()?;
-    Ok(r)
+pub fn find_by_id(conn: &Conn, id: &str) -> Result<Option<User>> {
+    Ok(stored(conn, id)?.map(public))
 }
 
-pub fn find_auth_by_username(conn: &Connection, username: &str) -> Result<Option<UserAuth>> {
-    let key = username.to_lowercase();
-    let r = conn
-        .query_row(
-            "SELECT id, username, role, password_hash, disabled
-             FROM users WHERE username_lower = ?1",
-            params![key],
-            |r| {
-                Ok(UserAuth {
-                    id: r.get(0)?,
-                    username: r.get(1)?,
-                    role: r.get(2)?,
-                    password_hash: r.get(3)?,
-                    disabled: r.get(4)?,
-                })
-            },
-        )
-        .optional()?;
-    Ok(r)
+pub fn find_auth_by_username(conn: &Conn, username: &str) -> Result<Option<UserAuth>> {
+    let filter = Where::<ReplicaUser>::new()
+        .is(ReplicaUserColumn::UsernameLower, &username.to_lowercase())?;
+    Ok(matching(conn, &filter)?.into_iter().next().map(auth))
 }
 
-pub fn set_password_hash(conn: &Connection, id: &str, new_hash: &str, now: &str) -> Result<bool> {
+pub fn set_password_hash(conn: &Conn, id: &str, new_hash: &str, now: &str) -> Result<bool> {
     rewrite(conn, id, "the password was not changed", |user| {
         new_hash.clone_into(&mut user.password_hash);
         now.clone_into(&mut user.password_updated_at);
@@ -207,7 +200,7 @@ pub fn is_plausible_email(s: &str) -> bool {
     !local.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
 }
 
-pub fn set_email(conn: &Connection, id: &str, email: Option<&str>, now: &str) -> Result<bool> {
+pub fn set_email(conn: &Conn, id: &str, email: Option<&str>, now: &str) -> Result<bool> {
     if let Some(addr) = email
         && !is_plausible_email(addr)
     {
@@ -221,7 +214,7 @@ pub fn set_email(conn: &Connection, id: &str, email: Option<&str>, now: &str) ->
 
 pub const ASSIGNABLE_ROLES: &[&str] = &["read-only", "user", "admin", "super-admin"];
 
-pub fn set_role(conn: &Connection, id: &str, role: &str, now: &str) -> Result<bool> {
+pub fn set_role(conn: &Conn, id: &str, role: &str, now: &str) -> Result<bool> {
     anyhow::ensure!(
         ASSIGNABLE_ROLES.contains(&role),
         "unknown role '{role}': must be one of {}",
@@ -238,7 +231,7 @@ pub fn set_role(conn: &Connection, id: &str, role: &str, now: &str) -> Result<bo
     )
 }
 
-pub fn set_disabled(conn: &Connection, id: &str, disabled: bool, now: &str) -> Result<bool> {
+pub fn set_disabled(conn: &Conn, id: &str, disabled: bool, now: &str) -> Result<bool> {
     rewrite(
         conn,
         id,
@@ -250,27 +243,27 @@ pub fn set_disabled(conn: &Connection, id: &str, disabled: bool, now: &str) -> R
     )
 }
 
-pub fn count(conn: &Connection) -> Result<i64> {
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
-    Ok(n)
+pub fn count(conn: &Conn) -> Result<i64> {
+    counted(conn, &Where::new())
 }
 
-pub fn count_admins(conn: &Connection) -> Result<i64> {
-    let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM users WHERE role IN ('admin','super-admin')",
-        [],
-        |r| r.get(0),
-    )?;
-    Ok(n)
+pub fn count_admins(conn: &Conn) -> Result<i64> {
+    Ok(
+        counted(conn, &Where::new().is(ReplicaUserColumn::Role, "admin")?)?
+            + counted(
+                conn,
+                &Where::new().is(ReplicaUserColumn::Role, "super-admin")?,
+            )?,
+    )
 }
 
-pub fn count_super_admins(conn: &Connection) -> Result<i64> {
-    let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM users WHERE role = 'super-admin' AND disabled = 0",
-        [],
-        |r| r.get(0),
-    )?;
-    Ok(n)
+pub fn count_super_admins(conn: &Conn) -> Result<i64> {
+    counted(
+        conn,
+        &Where::new()
+            .is(ReplicaUserColumn::Role, "super-admin")?
+            .is(ReplicaUserColumn::Disabled, &false)?,
+    )
 }
 
 fn is_admin_tier(user: &ReplicaUser) -> bool {
@@ -281,7 +274,7 @@ fn is_active_super_admin(user: &ReplicaUser) -> bool {
     user.role == "super-admin" && !user.disabled
 }
 
-fn user_holds(conn: &Connection, before: Option<&ReplicaUser>, row: Option<&ReplicaUser>) -> bool {
+fn user_holds(conn: &Conn, before: Option<&ReplicaUser>, row: Option<&ReplicaUser>) -> bool {
     match (before, row) {
         (_, Some(row)) if !username_is_canonical(row) => false,
         (Some(before), Some(row)) => {
@@ -298,14 +291,14 @@ fn username_is_canonical(row: &ReplicaUser) -> bool {
     is_valid_username(&row.username) && row.username_lower == row.username.to_lowercase()
 }
 
-fn is_last_of_a_tier(conn: &Connection, user: &ReplicaUser) -> bool {
+fn is_last_of_a_tier(conn: &Conn, user: &ReplicaUser) -> bool {
     let last_admin = is_admin_tier(user) && count_admins(conn).is_ok_and(|n| n <= 1);
     let last_super_admin =
         is_active_super_admin(user) && count_super_admins(conn).is_ok_and(|n| n <= 1);
     last_admin || last_super_admin
 }
 
-pub fn delete_by_id(conn: &Connection, id: &str) -> Result<bool> {
+pub fn delete_by_id(conn: &Conn, id: &str) -> Result<bool> {
     if stored(conn, id)?.is_none() {
         return Ok(false);
     }
@@ -323,54 +316,34 @@ pub fn delete_by_id(conn: &Connection, id: &str) -> Result<bool> {
 
 pub type UserRow = (String, String, String, String);
 
-pub fn list_full(conn: &Connection) -> Result<Vec<UserRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, username, role, updated_at
-         FROM users ORDER BY created_at ASC",
-    )?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+pub fn list_full(conn: &Conn) -> Result<Vec<UserRow>> {
+    Ok(matching(conn, &Where::new())?
+        .into_iter()
+        .map(|u| (u.id, u.username, u.role, u.updated_at))
+        .collect())
 }
 
-pub fn first_admin(conn: &Connection) -> Result<Option<User>> {
-    let r = conn
-        .query_row(
-            "SELECT id, username, role, created_at, password_updated_at, email, disabled
-             FROM users WHERE role IN ('admin','super-admin') ORDER BY created_at ASC LIMIT 1",
-            [],
-            row_user,
-        )
-        .optional()?;
-    Ok(r)
+pub fn first_admin(conn: &Conn) -> Result<Option<User>> {
+    Ok(matching(conn, &Where::new())?
+        .into_iter()
+        .find(is_admin_tier)
+        .map(public))
 }
 
-pub fn list(conn: &Connection) -> Result<Vec<User>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, username, role, created_at, password_updated_at, email, disabled
-         FROM users ORDER BY created_at ASC",
-    )?;
-    let rows = stmt.query_map([], row_user)?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-}
-
-fn row_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
-    Ok(User {
-        id: r.get(0)?,
-        username: r.get(1)?,
-        role: r.get(2)?,
-        created_at: r.get(3)?,
-        password_updated_at: r.get(4)?,
-        email: r.get(5)?,
-        disabled: r.get(6)?,
-    })
+pub fn list(conn: &Conn) -> Result<Vec<User>> {
+    Ok(matching(conn, &Where::new())?
+        .into_iter()
+        .map(public)
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use db::testing::test_conn;
+    use rusqlite::params;
 
-    fn in_solo_db(test: impl FnOnce(&Connection)) {
+    fn in_solo_db(test: impl FnOnce(&Conn)) {
         db::consistent::testing::solo();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orca.db");
@@ -378,7 +351,7 @@ mod tests {
         db::with_thread_db_path(&path, || test(&db::open_unencrypted(&path).unwrap()));
     }
 
-    fn add(conn: &Connection, id: &str, username: &str, role: &str) -> Result<User> {
+    fn add(conn: &Conn, id: &str, username: &str, role: &str) -> Result<User> {
         insert(
             conn,
             &NewUser {
@@ -391,13 +364,8 @@ mod tests {
         )
     }
 
-    fn handle(conn: &Connection, id: &str) -> Vec<u8> {
-        conn.query_row(
-            "SELECT user_handle FROM users WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
-        .unwrap()
+    fn handle(conn: &Conn, id: &str) -> Vec<u8> {
+        stored(conn, id).unwrap().unwrap().user_handle.unwrap()
     }
 
     #[test]
@@ -632,7 +600,7 @@ mod tests {
         });
     }
 
-    fn seed_credentials(conn: &Connection, uid: &str) {
+    fn seed_credentials(conn: &Conn, uid: &str) {
         conn.execute(
             "INSERT INTO api_tokens (id, name, token_hash, role, created_at, user_id)
              VALUES ('tA', 'admin-tok', 'hA', 'admin', 't0', ?1),
@@ -648,7 +616,7 @@ mod tests {
         .unwrap();
     }
 
-    fn token_roles(conn: &Connection, uid: &str) -> Vec<String> {
+    fn token_roles(conn: &Conn, uid: &str) -> Vec<String> {
         let mut stmt = conn
             .prepare("SELECT role FROM api_tokens WHERE user_id = ?1 ORDER BY role")
             .unwrap();
@@ -658,7 +626,7 @@ mod tests {
             .unwrap()
     }
 
-    fn active_sessions(conn: &Connection, uid: &str) -> i64 {
+    fn active_sessions(conn: &Conn, uid: &str) -> i64 {
         conn.query_row(
             "SELECT COUNT(*) FROM sessions WHERE user_id = ?1 AND revoked_at IS NULL",
             params![uid],
@@ -708,7 +676,7 @@ mod tests {
         });
     }
 
-    fn allowed_roles(conn: &Connection) -> Vec<String> {
+    fn allowed_roles(conn: &Conn) -> Vec<String> {
         let sql: String = conn
             .query_row(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'",

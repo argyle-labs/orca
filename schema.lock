@@ -1107,3 +1107,45 @@ name = "idx_account_rotations_running_secret"
 columns = ["secret_ref"]
 unique = true
 filter = "status = 'running'"
+
+[table.claim_identity]
+triggers = []
+
+[[table.claim_identity.columns]]
+name = "provider"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.claim_identity.columns]]
+name = "provider_instance"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.claim_identity.columns]]
+name = "kind"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.claim_identity.columns]]
+name = "native_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.claim_identity.columns]]
+name = "uuid"
+type = "text"
+nullable = false
+
+[[table.claim_identity.columns]]
+name = "minted_at"
+type = "integer"
+nullable = false
+
+[[table.claim_identity.indexes]]
+name = "idx_claim_identity_uuid"
+columns = ["uuid"]
+unique = false

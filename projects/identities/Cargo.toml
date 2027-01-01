@@ -13,12 +13,11 @@ path = "src/lib.rs"
 orca = { workspace = true }
 db = { workspace = true, default-features = true }
 utils = { workspace = true }
-
 anyhow = { workspace = true }
-rusqlite = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+rusqlite = { workspace = true }
 contract = { workspace = true }
 db = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
