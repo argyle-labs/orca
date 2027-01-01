@@ -15,12 +15,12 @@ pub struct DockgeEndpoint {
 }
 ```
 
-Every row carries a built-in `routes` column; `Routes::resolve_reachable` (prelude)
+Every row carries a built-in `routes` column; `route::resolve_reachable` (prelude)
 picks a live base URL per instance.
 
 - Attribute and `#[secret]`/`table` options:
   [`../../projects/orca-macros-impl/src/endpoint_resource.rs`](../../projects/orca-macros-impl/src/endpoint_resource.rs)
-- Real usage: [`../../projects/system/src/unit_identity.rs:23`](../../projects/system/src/unit_identity.rs)
+- Real usage: [`../../projects/system/src/unit_identity.rs:5`](../../projects/system/src/unit_identity.rs)
 
 ## Generated `endpoint_db` module
 

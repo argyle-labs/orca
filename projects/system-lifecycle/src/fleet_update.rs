@@ -1447,6 +1447,29 @@ mod tests {
     }
 
     #[test]
+    fn systems_update_create_takes_a_one_shot_version() {
+        let matches = dispatch::cli::build_root(clap::Command::new("orca"))
+            .try_get_matches_from([
+                "orca",
+                "systems",
+                "update",
+                "create",
+                "--id",
+                "a",
+                "--version",
+                "1.2.3",
+            ])
+            .unwrap();
+        let (_, systems) = matches.subcommand().unwrap();
+        let (_, update) = systems.subcommand().unwrap();
+        let (_, create) = update.subcommand().unwrap();
+        assert_eq!(
+            create.get_one::<String>("version").map(String::as_str),
+            Some("1.2.3")
+        );
+    }
+
+    #[test]
     fn hook_forwards_to_the_fan_out() {
         fn assert_hook<T: system::fleet::FleetUpdateHook>() {}
         assert_hook::<MeshFleetUpdateHook>();

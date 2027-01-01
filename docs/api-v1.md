@@ -61,9 +61,12 @@ its cause is fixed.
 
 ### Watch
 
-`Change<T>` (`cursor`, `op`: `upsert`/`delete`/`leave`/`resync`, `value`) is the
-message type of a `watch=true` stream. No v1 resource serves a watch stream
-yet; clients re-read the list.
+A resource that declares the `watch` verb streams changes: `GET <list
+path>?watch=true` upgrades to a WebSocket, and the CLI's `orca <resource> watch`
+prints each frame. Each frame is a `Change<T>` (`cursor`, `op`:
+`upsert`/`delete`/`leave`/`resync`, `value`); on `resync` the client re-reads the
+list. `systems`, `meshes`, `workloads`, `routes`, `shares`, `titles` and
+`plugins` serve watch.
 
 ### Roles
 
@@ -93,8 +96,8 @@ Another member's logs are read on that member. Reading logs needs `admin`.
 
 ### Sub-resource lists
 
-`tool_registry::orca_sublist!(T = "<r>" / "<sub>")` with a
-`contract::resource::SubList` impl gives a resource a paged sub-resource list.
+`sublist(<sub> = T)` in the resource's `#[orca::object]`, with a
+`contract::resource::SubList` impl for `T`, gives it a paged sub-resource list.
 
 ## Route
 
@@ -258,7 +261,7 @@ with `#[derive(SqlRow)]`; see [Table-backed resources](#table-backed-resources).
 A row type declares its table once:
 
 ```rust
-#[derive(derive::SqlRow)]
+#[derive(orca::SqlRow)]
 #[sql(table = "models", key = "id")]
 pub struct Model { ... }
 ```

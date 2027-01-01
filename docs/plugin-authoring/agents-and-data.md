@@ -14,7 +14,7 @@ A native plugin registers by calling `plugin_toolkit::agents::register` with an
 use plugin_toolkit::agents::register;
 use plugin_toolkit::abi::AgentRegistration;
 
-register(AgentRegistration {
+register(&AgentRegistration {
     name: "my-plugin".into(),
     agents_json,           // JSON array of agent definitions
     hooks_json,            // JSON array of hooks

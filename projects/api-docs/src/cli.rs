@@ -4,11 +4,14 @@ use crate::render::yes_no;
 use crate::schema::cell;
 use crate::{INDEX_FILE, RenderedDocs, page_name};
 
-const BUILT_IN_ARGS: [&str; 2] = ["help", "version"];
 const HELP_COMMAND: &str = "help";
 
 fn listed(arg: &Arg) -> bool {
-    !arg.is_hide_set() && !BUILT_IN_ARGS.contains(&arg.get_id().as_str())
+    !arg.is_hide_set()
+        && !matches!(
+            arg.get_action(),
+            ArgAction::Help | ArgAction::HelpShort | ArgAction::HelpLong | ArgAction::Version
+        )
 }
 
 fn subcommands(command: &Command) -> Vec<&Command> {
