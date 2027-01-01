@@ -16,14 +16,14 @@ const LEGACY_TOOL_PREFIX: &str = "/api/v1/";
 
 #[orca::object(deserialize_only, no_schema, default, no_clone)]
 #[orca(default)]
-struct Targets {
-    target: Vec<Target>,
-    blocker: Vec<Blocker>,
+struct Cutover {
+    target: Vec<CutoverTarget>,
+    blocker: Vec<CutoverBlocker>,
 }
 
 #[orca::object(deserialize_only, no_schema, default, no_clone)]
 #[orca(default)]
-struct Target {
+struct CutoverTarget {
     endpoint: String,
     section: Option<String>,
     absorbs: Vec<String>,
@@ -31,19 +31,19 @@ struct Target {
 
 #[orca::object(deserialize_only, no_schema, default, no_clone)]
 #[orca(default)]
-struct Blocker {
+struct CutoverBlocker {
     tool: String,
     breaks: String,
     replacement: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Status {
+enum CutoverStatus {
     Built,
     Planned,
 }
 
-impl Status {
+impl CutoverStatus {
     const fn label(self) -> &'static str {
         match self {
             Self::Built => "built",
@@ -52,9 +52,9 @@ impl Status {
     }
 }
 
-struct Row<'a> {
+struct CutoverRow<'a> {
     endpoint: String,
-    status: Status,
+    status: CutoverStatus,
     absorbs: &'a [String],
 }
 
@@ -65,7 +65,7 @@ fn section_of(path: &str) -> &str {
         .unwrap_or_default()
 }
 
-fn status(spec: &SpecDocument, endpoint: &str) -> anyhow::Result<Status> {
+fn status(spec: &SpecDocument, endpoint: &str) -> anyhow::Result<CutoverStatus> {
     let (method, target) = endpoint
         .split_once(' ')
         .with_context(|| format!("cutover endpoint `{endpoint}` is not `METHOD /v1/path`"))?;
@@ -86,9 +86,9 @@ fn status(spec: &SpecDocument, endpoint: &str) -> anyhow::Result<Status> {
             })
         });
     Ok(if served {
-        Status::Built
+        CutoverStatus::Built
     } else {
-        Status::Planned
+        CutoverStatus::Planned
     })
 }
 
@@ -98,14 +98,14 @@ fn absorb_key(absorb: &str) -> &str {
 
 fn sections<'a>(
     spec: &SpecDocument,
-    targets: &'a Targets,
-) -> anyhow::Result<BTreeMap<String, Vec<Row<'a>>>> {
-    let by_endpoint: BTreeMap<&str, &Target> = targets
+    targets: &'a Cutover,
+) -> anyhow::Result<BTreeMap<String, Vec<CutoverRow<'a>>>> {
+    let by_endpoint: BTreeMap<&str, &CutoverTarget> = targets
         .target
         .iter()
         .map(|target| (target.endpoint.as_str(), target))
         .collect();
-    let mut sections: BTreeMap<String, Vec<Row<'a>>> = BTreeMap::new();
+    let mut sections: BTreeMap<String, Vec<CutoverRow<'a>>> = BTreeMap::new();
     let mut served = BTreeSet::new();
     for (path, item) in spec
         .paths
@@ -118,10 +118,10 @@ fn sections<'a>(
             let section = target
                 .and_then(|target| target.section.clone())
                 .unwrap_or_else(|| section_of(path).to_owned());
-            sections.entry(section).or_default().push(Row {
+            sections.entry(section).or_default().push(CutoverRow {
                 absorbs: target.map_or(&[], |target| target.absorbs.as_slice()),
                 endpoint: endpoint.clone(),
-                status: Status::Built,
+                status: CutoverStatus::Built,
             });
             served.insert(endpoint);
         }
@@ -136,7 +136,7 @@ fn sections<'a>(
             .section
             .clone()
             .unwrap_or_else(|| section_of(path).to_owned());
-        sections.entry(section).or_default().push(Row {
+        sections.entry(section).or_default().push(CutoverRow {
             status: status(spec, &target.endpoint)?,
             endpoint: target.endpoint.clone(),
             absorbs: &target.absorbs,
@@ -145,14 +145,14 @@ fn sections<'a>(
     Ok(sections)
 }
 
-fn readme(sections: &BTreeMap<String, Vec<Row<'_>>>, blockers: &[Blocker]) -> String {
+fn readme(sections: &BTreeMap<String, Vec<CutoverRow<'_>>>, blockers: &[CutoverBlocker]) -> String {
     let mut lines = vec![README_HEAD.trim_end().to_owned(), String::new()];
     lines.push("## Endpoints".to_owned());
     lines.push(String::new());
     for (section, rows) in sections {
         lines.push(format!("### {section}"));
         lines.push(String::new());
-        lines.push("| Endpoint | Status | Absorbs |".to_owned());
+        lines.push("| Endpoint | CutoverStatus | Absorbs |".to_owned());
         lines.push("|---|---|---|".to_owned());
         for row in rows {
             lines.push(format!(
@@ -182,8 +182,8 @@ fn readme(sections: &BTreeMap<String, Vec<Row<'_>>>, blockers: &[Blocker]) -> St
 
 fn removed(
     legacy: &SpecDocument,
-    sections: &BTreeMap<String, Vec<Row<'_>>>,
-    blockers: &[Blocker],
+    sections: &BTreeMap<String, Vec<CutoverRow<'_>>>,
+    blockers: &[CutoverBlocker],
 ) -> String {
     let mut absorbed_by: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for row in sections.values().flatten() {
@@ -227,7 +227,7 @@ fn removed(
 }
 
 pub fn render(spec: &SpecDocument, legacy: &SpecDocument) -> anyhow::Result<RenderedDocs> {
-    let targets: Targets = toml::from_str(TARGETS).context("parse cutover.toml")?;
+    let targets: Cutover = toml::from_str(TARGETS).context("parse cutover.toml")?;
     let sections = sections(spec, &targets)?;
     Ok(RenderedDocs::from([
         (README_FILE.to_owned(), readme(&sections, &targets.blocker)),
@@ -252,21 +252,27 @@ mod tests {
     #[test]
     fn a_row_is_built_only_when_the_spec_serves_it() {
         let spec = spec();
-        assert_eq!(status(&spec, "GET /v1/routes").unwrap(), Status::Built);
+        assert_eq!(
+            status(&spec, "GET /v1/routes").unwrap(),
+            CutoverStatus::Built
+        );
         assert_eq!(
             status(&spec, "GET /v1/routes?watch=true").unwrap(),
-            Status::Built
+            CutoverStatus::Built
         );
         assert_eq!(
             status(&spec, "GET /v1/alerts?watch=true").unwrap(),
-            Status::Planned
+            CutoverStatus::Planned
         );
-        assert_eq!(status(&spec, "POST /v1/alerts").unwrap(), Status::Planned);
+        assert_eq!(
+            status(&spec, "POST /v1/alerts").unwrap(),
+            CutoverStatus::Planned
+        );
     }
 
     #[test]
     fn every_target_parses_as_an_endpoint() {
-        let targets: Targets = toml::from_str(TARGETS).unwrap();
+        let targets: Cutover = toml::from_str(TARGETS).unwrap();
         let spec = spec();
         for target in &targets.target {
             status(&spec, &target.endpoint).unwrap();
