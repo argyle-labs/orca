@@ -15,7 +15,7 @@ pub use reenroll::*;
 pub use registry::*;
 
 fn roster() -> anyhow::Result<system::mesh_status::Roster> {
-    let members = peers::peers_with_routes()?
+    let members = peers_with_routes()?
         .into_iter()
         .map(|(p, routes)| {
             let mut addresses: Vec<String> = routes.iter().map(|r| r.value.clone()).collect();
