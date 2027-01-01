@@ -58,10 +58,6 @@ fn pending_key(user_id: &str) -> String {
     format!("auth.totp_pending.{user_id}")
 }
 
-fn last_step_key(user_id: &str) -> String {
-    format!("auth.totp_last_step.{user_id}")
-}
-
 fn totp(secret: Vec<u8>, digits: u8) -> Option<Totp> {
     Builder::new()
         .with_algorithm(Algorithm::SHA1)
@@ -86,12 +82,65 @@ fn accept(user_id: &str, secret: &str, code: &str) -> anyhow::Result<bool> {
     let Some(step) = matching_step(secret, code, now_secs()) else {
         return Ok(false);
     };
-    let last = ::settings::get(&last_step_key(user_id))?.and_then(|s| s.parse::<u64>().ok());
-    if last.is_some_and(|last| step <= last) {
-        return Ok(false);
+    let step_at_millis = i64::try_from(step.saturating_mul(STEP_SECS * 1000))?;
+    claim_totp_step(user_id, step_at_millis)
+}
+
+#[orca::object(table = "user_totp_steps")]
+#[derive(Debug, Clone)]
+pub struct TotpStep {
+    #[orca(key)]
+    pub user_id: String,
+    pub last_step_at: i64,
+}
+
+const TOTP_STEPS: &str = "user_totp_steps";
+const TOTP_STEP_COLUMNS: &[&str] = &["user_id", "last_step_at"];
+
+fn export_totp_steps(conn: &rusqlite::Connection) -> anyhow::Result<utils::json::ReplicaJson> {
+    orca::replicate_table::export_table(conn, TOTP_STEPS, TOTP_STEP_COLUMNS, "user_id")
+}
+
+fn merge_totp_steps(
+    conn: &rusqlite::Connection,
+    rows: utils::json::ReplicaJson,
+) -> anyhow::Result<usize> {
+    orca::replicate_table::merge_table(
+        conn,
+        orca::replicate_table::TableShape {
+            table: TOTP_STEPS,
+            columns: TOTP_STEP_COLUMNS,
+            pk: "user_id",
+            lww: "last_step_at",
+            peer_writable: &[],
+        },
+        rows,
+    )
+}
+
+inventory::submit! {
+    orca::ReplicatedRegistration {
+        name: TOTP_STEPS,
+        export: export_totp_steps,
+        merge: merge_totp_steps,
+        keys: &["user_id"],
+        peer_delete: None,
+        unhashed: &[],
     }
-    ::settings::set(&last_step_key(user_id), &step.to_string())?;
-    Ok(true)
+}
+
+fn claim_totp_step(user_id: &str, step_at_millis: i64) -> anyhow::Result<bool> {
+    db::table::Table::<TotpStep>::writing(|tx| {
+        let seen = tx.get::<TotpStep, _>(&user_id)?;
+        if seen.is_some_and(|seen| seen.last_step_at >= step_at_millis) {
+            return Ok(false);
+        }
+        tx.upsert(&TotpStep {
+            user_id: user_id.to_owned(),
+            last_step_at: step_at_millis,
+        })?;
+        Ok(true)
+    })
 }
 
 pub(crate) fn totp_accepted(user_id: &str, code: &str) -> anyhow::Result<bool> {
@@ -390,6 +439,32 @@ mod tests {
             assert!(accept("u1", &base32_key(), &code).unwrap());
             assert!(!accept("u1", &base32_key(), &code).unwrap());
         });
+    }
+
+    fn accept_at(path: &std::path::Path, code: &str) -> bool {
+        db::with_thread_db_path(path, || accept("u1", &base32_key(), code).unwrap())
+    }
+
+    #[test]
+    fn parallel_accepts_of_one_code_let_exactly_one_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        drop(db::open(&path).unwrap());
+        let code = code_at(now_secs());
+        let accepted = std::thread::scope(|s| {
+            let workers: [_; 8] = std::array::from_fn(|_| {
+                let (path, code) = (&path, &code);
+                s.spawn(move || {
+                    accept_at(path, code)
+                })
+            });
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .filter(|ok| *ok)
+                .count()
+        });
+        assert_eq!(accepted, 1);
     }
 
     #[test]

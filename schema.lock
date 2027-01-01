@@ -1579,6 +1579,21 @@ CREATE TRIGGER credential_generation_user_delete
         UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
     END"""
 
+[table.user_totp_steps]
+indexes = []
+triggers = []
+
+[[table.user_totp_steps.columns]]
+name = "user_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.user_totp_steps.columns]]
+name = "last_step_at"
+type = "integer"
+nullable = false
+
 [table.webauthn_ceremonies]
 triggers = []
 

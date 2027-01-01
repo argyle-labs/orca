@@ -624,7 +624,6 @@ impl<'a> ReplicationAttr<'a> {
         let cfg = &self.cfg;
         if cfg.fixed.is_empty() {
             return Ok(quote! {
-                let __supersedes = false;
                 let __owner: ::std::option::Option<()> = ::std::option::Option::None;
             });
         }
@@ -657,6 +656,7 @@ impl<'a> ReplicationAttr<'a> {
             );
             continue;
         };
+        let owner_tys = self.tys_of(&owner_columns)?;
         let (matching, conflicting) = self.seal_arms(&owner_vars, refuse);
         Ok(quote! {
             let __local = conn
@@ -664,8 +664,8 @@ impl<'a> ReplicationAttr<'a> {
                     ::std::result::Result::Ok(( #( r.get::<_, #tys>(#idx)?, )* ))
                 })
                 .optional()?;
-            let (__supersedes, __owner) = match __local {
-                ::std::option::Option::None => (false, ::std::option::Option::None),
+            let __owner: ::std::option::Option<( #( #owner_tys, )* )> = match __local {
+                ::std::option::Option::None => ::std::option::Option::None,
                 ::std::option::Option::Some(( #( #vars, )* ))
                     if #( row.#fixed_idents == #fixed_vars )&&* => { #matching }
                 ::std::option::Option::Some(( #( #vars, )* )) => { #conflicting }
@@ -682,56 +682,31 @@ impl<'a> ReplicationAttr<'a> {
         let crate_path = &cfg.crate_path;
         let table = &cfg.table;
         let pk_ident = &self.pk_ident;
+        let keep_local_owner = quote! { ::std::option::Option::Some(( #( #owner_vars, )* )) };
         if cfg.is_sealed() {
             (
                 quote! {
-                    if row.sealed_by == __local_sealed_by
-                        && #crate_path::replicate_table::seal_is_earlier(
-                            (&__local_sealed_at, &__local_sealed_by),
-                            (&row.sealed_at, &row.sealed_by),
-                        )
-                    {
-                        (false, ::std::option::Option::None)
-                    } else {
-                        (false, ::std::option::Option::Some(( #( #owner_vars, )* )))
-                    }
-                },
-                quote! {
-                    if #crate_path::replicate_table::seal_is_earlier(
-                        (&row.sealed_at, &row.sealed_by),
-                        (&__local_sealed_at, &__local_sealed_by),
-                    ) {
+                    if row.sealed_by != __local_sealed_by {
                         #crate_path::replicate_table::audit_reject(
                             #table,
                             &row.#pk_ident,
-                            "an earlier sealed row replaces a conflicting local row",
+                            "re-seal by a member other than the original sealer refused",
                         );
-                        (true, ::std::option::Option::None)
+                        continue;
+                    }
+                    if #crate_path::replicate_table::seal_is_earlier(
+                        (&__local_sealed_at, &__local_sealed_by),
+                        (&row.sealed_at, &row.sealed_by),
+                    ) {
+                        ::std::option::Option::None
                     } else {
-                        #refuse
+                        #keep_local_owner
                     }
                 },
-            )
-        } else {
-            (
-                quote! { (false, ::std::option::Option::Some(( #( #owner_vars, )* ))) },
                 refuse,
             )
-        }
-    }
-
-    fn superseded_delete(&self) -> TokenStream2 {
-        let cfg = &self.cfg;
-        if cfg.fixed.is_empty() {
-            return quote! {};
-        }
-        let crate_path = &cfg.crate_path;
-        let pk_ident = &self.pk_ident;
-        let delete_sql = format!("DELETE FROM {} WHERE {} = ?1", cfg.table, cfg.pk);
-        quote! {
-            if __supersedes {
-                conn.execute(#delete_sql, #crate_path::rusqlite::params![row.#pk_ident])?;
-            }
+        } else {
+            (keep_local_owner, refuse)
         }
     }
 
@@ -812,7 +787,6 @@ impl<'a> ReplicationAttr<'a> {
         let seal_guard = self.seal_guard();
         let ca_signature_guard = self.ca_signature_guard();
         let fixed_guard = self.fixed_guard()?;
-        let superseded_delete = self.superseded_delete();
         let max_on_skip = self.max_on_skip();
         Ok(quote! {
             fn __replicate_merge(
@@ -836,8 +810,7 @@ impl<'a> ReplicationAttr<'a> {
                     let existing: ::std::option::Option<::std::string::String> = conn
                         .query_row(#lww_select_sql, #lww_lookup_params, |r| r.get(0))
                         .optional()?;
-                    if !__supersedes
-                        && let ::std::option::Option::Some(local) = &existing
+                    if let ::std::option::Option::Some(local) = &existing
                         && !#crate_path::replicate_table::lww_str_is_newer(&row.#lww_ident, local)
                     {
                         #max_on_skip
@@ -845,7 +818,6 @@ impl<'a> ReplicationAttr<'a> {
                     }
                     #poison_guard
                     #protected_guard
-                    #superseded_delete
                     match conn.execute(
                         #insert_sql,
                         #crate_path::rusqlite::params![ #( #param_exprs, )* ],

@@ -126,10 +126,11 @@ impl std::fmt::Debug for UserInvite {
         second_factor = crate::second_factor::UserSecondFactor,
         recovery_codes = crate::recovery_codes::UserRecoveryCodes,
         passkeys = crate::passkeys::UserPasskeys,
+        bootstrap = UserBootstrap,
     ),
     sublist(passkeys = crate::passkeys::UserPasskeyList),
-    step_up(credentials, second_factor, recovery_codes, passkeys),
-    second_factor(credentials),
+    step_up(tokens, credentials, second_factor, recovery_codes, passkeys),
+    second_factor(tokens, credentials, passkeys),
 )]
 pub struct OrcaUser {
     pub id: Id,
@@ -569,6 +570,32 @@ fn invite(draft: UserDraft, caller: &CallerIdentity) -> anyhow::Result<OrcaUser>
 }
 
 fn sign_up(draft: &UserDraft) -> anyhow::Result<OrcaUser> {
+    sign_up_when(&utils::id::new(), draft, || Ok(()))
+}
+
+pub fn bootstrap(id: &Id, draft: UserDraft) -> anyhow::Result<OrcaUser> {
+    sign_up_when(
+        id.as_str(),
+        &UserDraft {
+            role: RoleName::SuperAdmin,
+            state: Some(UserState::Active),
+            ..draft
+        },
+        || {
+            if identities::users::count()? == 0 {
+                Ok(())
+            } else {
+                Err(OrcaError::forbidden("orca already has a user").into())
+            }
+        },
+    )
+}
+
+fn sign_up_when(
+    id: &str,
+    draft: &UserDraft,
+    claim: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<OrcaUser> {
     let username = draft
         .username
         .as_deref()
@@ -586,7 +613,6 @@ fn sign_up(draft: &UserDraft) -> anyhow::Result<OrcaUser> {
         .filter(|p| !p.is_empty())
         .ok_or_else(|| OrcaError::invalid_field("password", "an active user needs a password"))?;
     let hash = crate::password::hash_password(password)?;
-    let id = utils::id::new();
     let now = utils::time::now_rfc3339();
     let email = draft
         .email
@@ -594,19 +620,20 @@ fn sign_up(draft: &UserDraft) -> anyhow::Result<OrcaUser> {
         .map(str::trim)
         .filter(|e| !e.is_empty());
     db::pool::Db::process().tx(|tx| {
+        claim()?;
         if identities::users::find_auth_by_username(username)?.is_some() {
             return Err(
                 OrcaError::conflict(format!("a user named `{username}` already exists")).into(),
             );
         }
         identities::users::insert(&identities::users::NewUser {
-            id: &id,
+            id,
             username,
             password_hash: &hash,
             role: identities::users::UserRole::parse(draft.role.as_str())?,
             now: &now,
         })?;
-        identities::users::set_email(&id, email, &now)?;
+        identities::users::set_email(id, email, &now)?;
         one_in(tx, &id.parse()?)
     })
 }
@@ -724,7 +751,7 @@ fn insecure_signup(ctx: &ToolCtx) -> bool {
         .is_some_and(|t| crate::signin::insecure_transport(t.peer, t.tls))
 }
 
-async fn signup(draft: UserDraft, ctx: &ToolCtx) -> anyhow::Result<Mutation<OrcaUser>> {
+async fn signup(id: &Id, draft: UserDraft, ctx: &ToolCtx) -> anyhow::Result<Mutation<OrcaUser>> {
     let username = signup_username(&draft)?;
     if let Some(invite) = draft.invite.as_deref() {
         if draft.password.is_some() {
@@ -765,12 +792,17 @@ async fn signup(draft: UserDraft, ctx: &ToolCtx) -> anyhow::Result<Mutation<Orca
             vec![PlannedChange::new("users", "create")],
         ));
     }
-    let value = sign_up(&UserDraft {
+    let draft = UserDraft {
         role,
         state: Some(UserState::Active),
         username: Some(username),
         ..draft
-    })?;
+    };
+    let value = if first_user {
+        bootstrap(id, draft)?
+    } else {
+        sign_up(&draft)?
+    };
     crate::signin::start_web_session(ctx, session_user(&value), insecure_signup(ctx))?;
     tracing::info!(target: "audit", user_id = %value.id.as_str(), role = %value.role.as_str(), first_user, "user signed up");
     Ok(Mutation::Applied { value })
@@ -916,9 +948,6 @@ impl Resource for OrcaUser {
 
     fn create(draft: UserDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
-            if ctx.relay_caller().is_none() && ctx.transport().is_some() {
-                return signup(draft, ctx).await;
-            }
             let caller = caller_of(ctx)?;
             within(Self::TOOLS.create.name, draft.role, &caller.role)?;
             let state = draft.state.unwrap_or(UserState::Invited);
@@ -1021,6 +1050,24 @@ impl Resource for OrcaUser {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct UserBootstrap;
+
+impl SubResource for UserBootstrap {
+    type Of = OrcaUser;
+    type Body = UserDraft;
+    type Output = OrcaUser;
+    const REQUIRED_ROLE: &'static str = "any";
+
+    fn post(
+        key: UserKey,
+        draft: UserDraft,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<OrcaUser>>> {
+        Box::pin(async move { signup(&key.id, draft, ctx).await })
+    }
+}
+
 impl SubResource for UserTokenSecret {
     type Of = OrcaUser;
     type Body = UserTokenBody;
@@ -1097,6 +1144,14 @@ impl SubResource for UserTokenSecret {
 mod tests {
     use super::*;
     use contract::resource::Query;
+
+    #[test]
+    fn minting_a_token_needs_step_up_and_a_fresh_second_factor() {
+        use contract::OrcaToolDef;
+        use tool_registry::resource::SubPostTool;
+        const { assert!(<SubPostTool<UserTokenSecret> as OrcaToolDef>::REQUIRES_STEP_UP) };
+        const { assert!(<SubPostTool<UserTokenSecret> as OrcaToolDef>::REQUIRES_SECOND_FACTOR) };
+    }
 
     fn ctx_as(user_id: &str, role: &str) -> ToolCtx {
         let mut ctx = ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(

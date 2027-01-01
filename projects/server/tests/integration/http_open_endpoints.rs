@@ -49,7 +49,7 @@ async fn signup_is_open_to_the_first_user_who_becomes_super_admin() -> anyhow::R
     let (status, body) = oneshot_json(
         router.clone(),
         "POST",
-        "/v1/users",
+        "/v1/users/01936f5e-0000-7000-8000-000000000001/bootstrap",
         None,
         Some(serde_json::json!({
             "role": "super-admin",
@@ -332,7 +332,7 @@ async fn invite_sign_ups_share_one_invite_throttle() -> anyhow::Result<()> {
     let (status, body) = oneshot_json(
         router.clone(),
         "POST",
-        "/v1/users",
+        "/v1/users/01936f5e-0000-7000-8000-000000000001/bootstrap",
         None,
         Some(serde_json::json!({ "role": "user", "username": "pat", "invite": "tok-bogus" })),
     )

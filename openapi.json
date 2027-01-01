@@ -5,8 +5,7 @@
         "description": "A login on a unit, backed by an orca secret no other account uses. A credential value is never returned.",
         "properties": {
           "createdAt": {
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -83,8 +82,7 @@
             "x-orca-since": "0.2.28"
           },
           "updatedAt": {
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           }
@@ -250,8 +248,7 @@
             "x-orca-since": "0.2.28"
           },
           "createdAt": {
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -659,8 +656,7 @@
             "x-orca-since": "0.2.27"
           },
           "createdAt": {
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.27"
           },
@@ -670,12 +666,15 @@
             "x-orca-since": "0.2.27"
           },
           "expiresAt": {
-            "description": "When a plan expires, in Unix milliseconds.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When a plan expires.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.27"
           },
@@ -759,8 +758,7 @@
             "x-orca-since": "0.2.27"
           },
           "updatedAt": {
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.27"
           }
@@ -8706,13 +8704,16 @@
             "x-orca-sensitive": false,
             "x-orca-since": "v1"
           },
-          "expiresAtMs": {
-            "description": "Unix milliseconds after which `activities.patch` answers `plan_expired`.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+          "expiresAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When `activities.patch` starts answering `plan_expired`.",
             "x-orca-sensitive": false,
             "x-orca-since": "v1"
           },
@@ -9584,8 +9585,7 @@
             "x-orca-since": "0.2.28"
           },
           "issuedAt": {
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -10651,8 +10651,7 @@
             "x-orca-since": "0.2.28"
           },
           "last_seen_at": {
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -10679,8 +10678,15 @@
         "description": "A one-time link invite. Hand it to an admin of the other mesh.",
         "properties": {
           "expiresAt": {
-            "format": "int64",
-            "type": "integer",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent on a revoked invite.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -10703,7 +10709,6 @@
         "required": [
           "nonce",
           "token",
-          "expiresAt",
           "revoked"
         ],
         "type": "object"
@@ -10747,11 +10752,15 @@
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
-          "realtimeUsec": {
-            "description": "Microseconds since the Unix epoch.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer",
+          "realtime": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -10766,7 +10775,6 @@
           }
         },
         "required": [
-          "realtimeUsec",
           "message"
         ],
         "type": "object"
@@ -10800,16 +10808,14 @@
         "description": "This system's mesh leaf certificate: which one it is and when it renews.",
         "properties": {
           "next_renewal_at": {
-            "description": "Unix seconds this system next asks a CA holder to renew it.",
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When this system next asks a CA holder to renew it.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
           "not_after": {
-            "description": "Unix seconds the certificate expires.",
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the certificate expires.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -12309,11 +12315,16 @@
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
-          "idleSinceHintUsec": {
-            "description": "Microseconds since the Unix epoch; 0 when never idle.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer",
+          "idleSinceHint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent when never idle.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -12331,7 +12342,6 @@
           "blockInhibited",
           "delayInhibited",
           "idleHint",
-          "idleSinceHintUsec",
           "idleAction",
           "idleActionUsec"
         ],
@@ -12713,12 +12723,15 @@
             "x-orca-since": "0.2.28"
           },
           "asleep_since": {
-            "description": "Unix seconds this system announced sleep; `null` while awake.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When this system announced sleep; `null` while awake.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -12789,12 +12802,15 @@
             "x-orca-since": "0.2.28"
           },
           "last_checked": {
-            "description": "Unix seconds when this row was assembled, the unit every other `system.list` timestamp uses.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When this row was assembled.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -12812,12 +12828,15 @@
             "x-orca-since": "0.2.28"
           },
           "last_seen_at": {
-            "description": "Unix seconds this system was last seen. Set when `state` is `stale`.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When this system was last seen. Set when `state` is `stale`.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -12952,12 +12971,14 @@
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
-          "update_checked_secs": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
+          "update_checked_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
@@ -13042,8 +13063,7 @@
       "MeshJoinTokenOutput": {
         "properties": {
           "expiresAt": {
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -13272,8 +13292,7 @@
             "x-orca-since": "0.2.28"
           },
           "last_seen_at": {
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -13413,14 +13432,16 @@
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
-          "update_checked_secs": {
-            "description": "Age in seconds of the last successful `systems.update.create` dry-run probe against this peer. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row).",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
+          "update_checked_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When the last successful `systems.update.create` dry-run probe against this peer ran. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row).",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -13483,12 +13504,15 @@
             "x-orca-since": "0.2.28"
           },
           "lastSeenAt": {
-            "description": "Epoch-millis this route was last observed reachable, when tracked.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When this route was last observed reachable, when tracked.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -26878,6 +26902,120 @@
         ],
         "type": "object"
       },
+      "PostArgs_for_UserKey_and_UserDraft": {
+        "description": "The arguments of a POST to a sub-resource: which row, and the body to record under it.",
+        "properties": {
+          "deviceAccess": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceAccess"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Device access an invitee is meant to get.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "email": {
+            "description": "The user's email; on an invite, an email or E.164 phone number to deliver the link to.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "expiresIn": {
+            "description": "An invite's lifetime as `<n>h` or `<n>d`, at most 30d; 7d when omitted.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "invite": {
+            "description": "Sign up with this invite token instead of a password; needs no caller.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-secret": true,
+            "x-orca-sensitive": true,
+            "x-orca-since": "0.2.28"
+          },
+          "maxUses": {
+            "description": "How many accounts an invite can create, 1 to 100; 1 when omitted.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "note": {
+            "description": "An invite's private note for admins.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "password": {
+            "description": "Required for an `active` user. Write-only: it is never returned.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-secret": true,
+            "x-orca-sensitive": true,
+            "x-orca-since": "0.2.28"
+          },
+          "role": {
+            "$ref": "#/components/schemas/RoleName",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`invited` when omitted, or `active`.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "username": {
+            "description": "Required for an `active` user.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id",
+          "role"
+        ],
+        "type": "object"
+      },
       "PostArgs_for_UserKey_and_UserTokenBody": {
         "description": "The arguments of a POST to a sub-resource: which row, and the body to record under it.",
         "properties": {
@@ -27524,14 +27662,12 @@
         "description": "Single-use promotion grant signed by the mesh CA over `<target>:<issued_at>:<expires_at>:<nonce>`.",
         "properties": {
           "expiresAt": {
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
           "issuedAt": {
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -28599,8 +28735,7 @@
             "x-orca-since": "0.2.28"
           },
           "startedAt": {
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -28615,8 +28750,7 @@
             "x-orca-since": "0.2.28"
           },
           "updatedAt": {
-            "format": "int64",
-            "type": "integer",
+            "$ref": "#/components/schemas/Timestamp",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           }
@@ -28658,12 +28792,15 @@
             "x-orca-since": "0.2.25"
           },
           "lastSeenAt": {
-            "description": "Epoch-millis this route was last observed reachable, when tracked.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When this route was last observed reachable, when tracked.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.25"
           },
@@ -31257,12 +31394,15 @@
             "x-orca-since": "0.2.28"
           },
           "last_retention_sweep_at": {
-            "description": "UNIX epoch seconds of the last retention sweep. `None` until the sweep job lands.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When the last retention sweep ran. `None` until the sweep job lands.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -32324,12 +32464,15 @@
             "x-orca-since": "0.2.28"
           },
           "asleep_since": {
-            "description": "Unix seconds this system announced sleep; `null` while awake.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When this system announced sleep; `null` while awake.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -32400,12 +32543,15 @@
             "x-orca-since": "0.2.28"
           },
           "last_checked": {
-            "description": "Unix seconds when this row was assembled, the unit every other `system.list` timestamp uses.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When this row was assembled.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -32423,12 +32569,15 @@
             "x-orca-since": "0.2.28"
           },
           "last_seen_at": {
-            "description": "Unix seconds this system was last seen. Set when `state` is `stale`.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When this system was last seen. Set when `state` is `stale`.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -32569,12 +32718,14 @@
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
-          "update_checked_secs": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
+          "update_checked_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
@@ -33055,12 +33206,15 @@
             "x-orca-since": "0.2.28"
           },
           "updatedAt": {
-            "description": "Unix seconds this workload was last observed.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When this workload was last observed.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -35592,12 +35746,15 @@
             "x-orca-since": "0.2.25"
           },
           "updatedAt": {
-            "description": "Unix seconds this workload was last observed.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When this workload was last observed.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.25"
           },
@@ -50789,6 +50946,84 @@
         ]
       }
     },
+    "/v1/users/{id}/bootstrap": {
+      "post": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "users_bootstrap_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostArgs_for_UserKey_and_UserDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_OrcaUser"
+                }
+              }
+            },
+            "description": "Record one of the bootstrap of users by `id`."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Record one of the bootstrap of users by `id`.",
+        "tags": [
+          "users"
+        ]
+      }
+    },
     "/v1/users/{id}/credentials": {
       "post": {
         "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
@@ -51046,6 +51281,7 @@
         "tags": [
           "users"
         ],
+        "x-orca-second-factor": true,
         "x-orca-step-up": true
       }
     },
@@ -51283,7 +51519,9 @@
         "tags": [
           "users"
         ],
-        "x-orca-sensitive": true
+        "x-orca-second-factor": true,
+        "x-orca-sensitive": true,
+        "x-orca-step-up": true
       }
     },
     "/v1/workloads": {

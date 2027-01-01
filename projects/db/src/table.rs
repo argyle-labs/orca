@@ -288,19 +288,8 @@ impl<R: TableRow> Table<R> {
         announced::<R, _>(in_transaction(|tx| tx.delete::<R, K>(key)))
     }
 
-    pub fn take<K: TableKey + ?Sized>(key: &K) -> Result<Option<R>> {
-        let sql = format!(
-            "DELETE FROM {} WHERE {} RETURNING {}",
-            R::TABLE,
-            keyed::<R>(1),
-            R::COLUMNS.join(", ")
-        );
-        let key = key_values::<R, K>(key)?;
-        announced::<R, _>(Db::process().write(|conn| {
-            Ok(conn
-                .query_row(&sql, params_from_iter(key), |r| R::read(r))
-                .optional()?)
-        }))
+    pub fn take_matching(columns: &[(&str, Value)]) -> Result<Option<R>> {
+        announced::<R, _>(in_transaction(|tx| tx.take_matching::<R>(columns)))
     }
 
     pub fn delete_below(column: &str, bound: Value) -> Result<usize> {
@@ -499,6 +488,23 @@ impl Tx<'_> {
         Ok(self
             .0
             .query_row(&sql, params_from_iter(row.written()?), |r| R::read(r))?)
+    }
+
+    pub fn take_matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<Option<R>> {
+        if columns.is_empty() {
+            anyhow::bail!("take_matching on {} needs at least one column", R::TABLE);
+        }
+        let mut values = Vec::new();
+        let sql = format!(
+            "DELETE FROM {}{} RETURNING {}",
+            R::TABLE,
+            where_clause::<R>(columns, &mut values)?,
+            R::COLUMNS.join(", ")
+        );
+        Ok(self
+            .0
+            .query_row(&sql, params_from_iter(values), |r| R::read(r))
+            .optional()?)
     }
 
     pub fn delete_matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<usize> {

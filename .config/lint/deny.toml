@@ -1,4 +1,19 @@
+[graph]
+all-features = true
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
 [advisories]
+version = 2
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
 ignore = [
     { id = "RUSTSEC-2025-0141", reason = "bincode via syntect, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2024-0320", reason = "yaml-rust via syntect, unmaintained with no known vulnerability; cleared by #1402" },
@@ -10,7 +25,37 @@ ignore = [
     { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml via serde_yaml, unmaintained with no known vulnerability; replaced in #1402" },
 ]
 
+[licenses]
+version = 2
+confidence-threshold = 0.93
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+exceptions = [{ crate = "sqlcipher-src", allow = ["blessing", "WTFPL"] }]
+
+[licenses.private]
+ignore = true
+
 [bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+workspace-default-features = "allow"
+external-default-features = "allow"
 skip = [
     { crate = "base64@0.22.1", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "bitflags@1.3.2", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
@@ -61,3 +106,10 @@ skip = [
     { crate = "zune-core@0.4.12", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "zune-jpeg@0.4.21", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
 ]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+unused-allowed-source = "allow"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/argyle-labs/orca"]

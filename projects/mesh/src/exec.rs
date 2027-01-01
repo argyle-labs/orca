@@ -8,6 +8,7 @@ use db::ports::mesh_port;
 use std::time::Instant;
 use system::update_state::read_channel_marker;
 use utils::sync::{LockExt, RwLockExt};
+use utils::time::Timestamp;
 
 use crate::cli::dial_bootstrap_pub;
 use crate::pki_dir;
@@ -363,7 +364,7 @@ pub fn issue_join_token() -> Result<MeshJoinTokenOutput> {
     crate::join_listener::wake();
     Ok(MeshJoinTokenOutput {
         token: format!("{secret}.{ca_pin}"),
-        expires_at,
+        expires_at: Timestamp::at_unix_seconds(expires_at),
     })
 }
 
@@ -816,7 +817,9 @@ pub(crate) const PROMOTION_CLOCK_SKEW_SECS: i64 = 30;
 fn promotion_message(target: &str, g: &crate::PromotionGrant) -> Vec<u8> {
     format!(
         "orca-mesh-promote:{target}:{}:{}:{}",
-        g.issued_at, g.expires_at, g.nonce
+        g.issued_at.unix_seconds(),
+        g.expires_at.unix_seconds(),
+        g.nonce
     )
     .into_bytes()
 }
@@ -875,8 +878,8 @@ pub fn accept_promotion(
         pdb::NewPromotionGrant {
             issuer: relaying_peer.unwrap_or_default(),
             nonce: &grant.nonce,
-            issued_at: grant.issued_at,
-            expires_at: grant.expires_at,
+            issued_at: grant.issued_at.unix_seconds(),
+            expires_at: grant.expires_at.unix_seconds(),
         },
         now,
     )?;
@@ -913,8 +916,8 @@ pub(crate) fn issue_promotion_grant(
     }
     let mut grant = crate::PromotionGrant {
         signature: String::new(),
-        issued_at: now,
-        expires_at: now + PROMOTION_GRANT_TTL_SECS,
+        issued_at: Timestamp::at_unix_seconds(now),
+        expires_at: Timestamp::at_unix_seconds(now + PROMOTION_GRANT_TTL_SECS),
         nonce: utils::id::new(),
     };
     grant.signature = pki::sign_with_mesh_ca(pki, &promotion_message(target, &grant))?;
@@ -941,9 +944,13 @@ pub(crate) fn verify_promotion_grant<'a>(
     let Some(grant) = grant else {
         return Err(promotion_refused("no promotion credential"));
     };
-    if grant.issued_at > now + PROMOTION_CLOCK_SKEW_SECS
-        || grant.expires_at <= now
-        || grant.expires_at != grant.issued_at + PROMOTION_GRANT_TTL_SECS
+    let (issued_at, expires_at) = (
+        grant.issued_at.unix_seconds(),
+        grant.expires_at.unix_seconds(),
+    );
+    if issued_at > now + PROMOTION_CLOCK_SKEW_SECS
+        || expires_at <= now
+        || expires_at != issued_at + PROMOTION_GRANT_TTL_SECS
         || grant.nonce.is_empty()
     {
         return Err(promotion_refused("expired or not yet valid"));
@@ -981,7 +988,7 @@ fn local_peer_row() -> MeshPeerDto {
         hostname: system::host_identity::display_hostname().to_owned(),
         addr,
         port: mesh_port(),
-        last_seen_at: utils::time::now().unix_seconds(),
+        last_seen_at: Timestamp::now(),
         trust_wire: None,
         status: "active".into(),
         routes,
@@ -997,7 +1004,7 @@ fn local_peer_row() -> MeshPeerDto {
         pinned_to,
         update_latest: None,
         update_available: None,
-        update_checked_secs: None,
+        update_checked_at: None,
         asleep: false,
         system: system::system_info::current()
             .map(|snap| system::system_info_types::TopologyFacts::from(&*snap)),
@@ -1180,7 +1187,7 @@ pub async fn list_lite() -> Result<ListedRoster> {
         p.system = None;
         p.update_latest = None;
         p.update_available = None;
-        p.update_checked_secs = None;
+        p.update_checked_at = None;
         if let Some(live) = crate::peer_info::liveness_if_fresh(&p.peer_id) {
             p.reachable = Some(live.reachable);
             p.version = live.version;
@@ -1329,7 +1336,7 @@ async fn enrich_remote(mut p: MeshPeerDto) -> MeshPeerDto {
     p.system = None;
     p.update_latest = None;
     p.update_available = None;
-    p.update_checked_secs = None;
+    p.update_checked_at = None;
     let (detail, update) = tokio::join!(
         crate::peer_info::detail_as_node(&peer_id, false),
         crate::peer_info::update_as_node(&peer_id, false),
@@ -1365,8 +1372,7 @@ async fn enrich_remote(mut p: MeshPeerDto) -> MeshPeerDto {
         p.pinned_to.clone_from(&u.pinned_to);
         p.update_latest.clone_from(&u.latest);
         p.update_available = Some(u.update_available);
-        let now = utils::time::now().unix_seconds();
-        p.update_checked_secs = Some(u64::try_from(now - u.checked_at).unwrap_or(0));
+        p.update_checked_at = Some(Timestamp::at_unix_seconds(u.checked_at));
     }
     p
 }
@@ -2513,7 +2519,7 @@ mod tests {
             hostname: format!("host-{n}"),
             addr: "10.0.0.1".into(),
             port: 12002,
-            last_seen_at: 0,
+            last_seen_at: Timestamp::at_unix_seconds(0),
             trust_wire: None,
             status: "active".into(),
             routes: Routes::new(),
@@ -2529,7 +2535,7 @@ mod tests {
             pinned_to: None,
             update_latest: Some("v2".into()),
             update_available: Some(true),
-            update_checked_secs: Some(1),
+            update_checked_at: Some(Timestamp::at_unix_seconds(1)),
             asleep: false,
             system: Some(system::system_info_types::TopologyFacts::default()),
             pubkey_fp: None,

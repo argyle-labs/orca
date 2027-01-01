@@ -5,6 +5,7 @@ use utils::sync::RwLockExt;
 static ROLES: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
 static MUTATIONS: OnceLock<HashSet<&'static str>> = OnceLock::new();
 static SECOND_FACTOR: OnceLock<HashSet<&'static str>> = OnceLock::new();
+static STEP_UP: OnceLock<HashSet<&'static str>> = OnceLock::new();
 static PLUGIN_TOOLS: RwLock<Option<HashMap<String, PluginToolPolicy>>> = RwLock::new(None);
 
 pub use plugin_abi::{ToolFlag, ToolRole};
@@ -236,6 +237,15 @@ pub fn requires_fresh_second_factor(tool: &str) -> bool {
     SECOND_FACTOR.get().is_some_and(|s| s.contains(tool))
 }
 
+pub fn install_step_up(names: impl IntoIterator<Item = &'static str>) {
+    let set: HashSet<&'static str> = names.into_iter().collect();
+    STEP_UP.set(set).ok();
+}
+
+pub fn requires_fresh_step_up(tool: &str) -> bool {
+    STEP_UP.get().is_some_and(|s| s.contains(tool))
+}
+
 #[must_use]
 pub fn required_role(tool: &str) -> &'static str {
     known_role(tool).unwrap_or("any")
@@ -280,7 +290,9 @@ pub fn is_custody(tool: &str) -> bool {
 
 pub use contract::roles::{effective_role, role_rank, satisfies};
 
-pub use tool_registry::{CallerGrant, ToolRequirement, authorize, missing_factor};
+pub use tool_registry::{
+    CallNeeds, CallerGrant, CallerView, ToolRequirement, authorize, authorize_call, missing_factor,
+};
 
 #[cfg(test)]
 mod tests {

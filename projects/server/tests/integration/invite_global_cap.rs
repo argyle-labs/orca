@@ -1,8 +1,8 @@
 use std::net::SocketAddr;
 
-use auth::users::{OrcaUser, SignupKey, SignupStatus, UserDraft};
+use auth::users::{SignupKey, SignupStatus, UserBootstrap, UserDraft, UserKey};
 use contract::ToolCtx;
-use contract::resource::Resource;
+use contract::resource::{Resource, SubResource};
 use contract::roles::RoleName;
 use contract::transport::{CallerTransport, ReplyHeaders};
 
@@ -84,7 +84,10 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
         )
         .await
         .map(|s| s.allowed);
-        let ok = OrcaUser::create(
+        let ok = UserBootstrap::post(
+            UserKey {
+                id: "01936f5e-0000-7000-8000-000000000002".parse().unwrap(),
+            },
             UserDraft {
                 role: RoleName::User,
                 state: None,

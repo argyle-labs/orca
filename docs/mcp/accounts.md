@@ -90,7 +90,7 @@ REST: `GET /v1/accounts/{id}` (`accounts_get`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `createdAt` | `integer (int64)` | yes |  |
+| `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `enabled` | `boolean` | yes |  |
 | `id` | `string (uuid)` | yes |  |
 | `kind` | `AccountKind` | yes | One of: `os_user`, `app_user`, `api_key`, `service_token`, `ssh_key`, `unknown`. |
@@ -103,7 +103,7 @@ REST: `GET /v1/accounts/{id}` (`accounts_get`)
 | `state` | `AccountState` | yes | One of: `pending`, `active`. |
 | `tags` | `string[]` | yes |  |
 | `unitId` | `string (uuid)` | yes |  |
-| `updatedAt` | `integer (int64)` | yes |  |
+| `updatedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 
 ## `accounts_holders_create`
 

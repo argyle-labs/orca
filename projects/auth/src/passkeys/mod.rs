@@ -701,7 +701,7 @@ fn asserted(
             challenge: &challenge,
         },
         &key,
-        u32::try_from(row.sign_count).unwrap_or(u32::MAX),
+        u32::try_from(row.sign_count)?,
         Assertion {
             client_data_json: &client_data_json,
             authenticator_data: &authenticator_data,
@@ -734,14 +734,7 @@ fn own(passkey_id: Option<&str>, user_id: &str) -> anyhow::Result<StoredPasskey>
         .ok_or_else(|| OrcaError::not_found("no passkey of yours has this id").into())
 }
 
-fn reconfirm(
-    passkey_id: Option<&str>,
-    user_id: &str,
-    stepped_up: bool,
-) -> anyhow::Result<UserPasskey> {
-    if !stepped_up {
-        return Err(OrcaError::forbidden("confirming a passkey needs a fresh step-up").into());
-    }
+fn reconfirm(passkey_id: Option<&str>, user_id: &str) -> anyhow::Result<UserPasskey> {
     let mut row = own(passkey_id, user_id)?;
     row.suspect = false;
     row.updated_at = utils::time::now_rfc3339();
@@ -780,11 +773,7 @@ fn act(key: &UserKey, body: &PasskeyBody, ctx: &ToolCtx) -> anyhow::Result<Passk
             set_enrolled(&caller.user_id)?;
         }
         (PasskeyAction::Confirm, _) => {
-            change.passkey = Some(reconfirm(
-                body.passkey_id.as_deref(),
-                &caller.user_id,
-                ctx.step_up(),
-            )?);
+            change.passkey = Some(reconfirm(body.passkey_id.as_deref(), &caller.user_id)?);
         }
     }
     Ok(change)

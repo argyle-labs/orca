@@ -6,6 +6,7 @@ use contract::{ActionItem, ActionState, OrcaError, ToolCtx};
 use dispatch::plan_store::RecordedPlanView;
 use utils::BoxFuture;
 use utils::id::Id;
+use utils::time::Timestamp;
 
 #[orca::object(
     args,
@@ -71,11 +72,11 @@ pub struct ActivityItem {
     #[orca(optional)]
     pub outcome: Option<String>,
     #[orca(sort)]
-    pub created_at: i64,
+    pub created_at: Timestamp,
     #[orca(sort(default))]
-    pub updated_at: i64,
-    #[orca(optional, description = "When a plan expires, in Unix milliseconds.")]
-    pub expires_at: Option<i64>,
+    pub updated_at: Timestamp,
+    #[orca(optional, description = "When a plan expires.")]
+    pub expires_at: Option<Timestamp>,
     #[orca(
         optional,
         description = "The output of the call a completing patch ran; only on that patch's reply."
@@ -170,8 +171,8 @@ fn of_action(item: ActionItem) -> anyhow::Result<ActivityItem> {
         confirmation: None,
         principal: item.principal,
         outcome: item.outcome,
-        created_at: item.created_at,
-        updated_at: item.updated_at,
+        created_at: Timestamp::at_unix_millis(item.created_at),
+        updated_at: Timestamp::at_unix_millis(item.updated_at),
         expires_at: None,
         result: None,
         health,
@@ -179,9 +180,8 @@ fn of_action(item: ActionItem) -> anyhow::Result<ActivityItem> {
 }
 
 fn of_plan(plan: RecordedPlanView) -> ActivityItem {
-    let created = plan
-        .expires_at_ms
-        .saturating_sub(i64::try_from(dispatch::plan_store::PLAN_TTL.as_millis()).unwrap_or(0));
+    let expires = Timestamp::at_unix_millis(plan.expires_at_ms);
+    let created = expires.minus(dispatch::plan_store::PLAN_TTL);
     ActivityItem {
         id: plan.plan_id,
         kind: ActivityKind::Plan,
@@ -197,7 +197,7 @@ fn of_plan(plan: RecordedPlanView) -> ActivityItem {
         outcome: None,
         created_at: created,
         updated_at: created,
-        expires_at: Some(plan.expires_at_ms),
+        expires_at: Some(expires),
         result: None,
         health: calm(),
     }

@@ -238,7 +238,7 @@ fn bulk_plan<R: Resource>(
         planned,
     );
     plan.plan_id = Some(plan_id);
-    plan.expires_at_ms = Some(record.expires_at_ms);
+    plan.expires_at = Some(utils::time::Timestamp::at_unix_millis(record.expires_at_ms));
     plan.how_to_execute = format!("send `{{\"planId\"}}` to {}", R::TOOLS.bulk_patch.name);
     Mutation::Plan {
         plan: Box::new(plan),
@@ -873,9 +873,13 @@ pub fn mcp_name(tool: &str) -> String {
 
 #[must_use]
 pub fn from_mcp_name(name: &str) -> Option<&'static str> {
-    rest_routes()
-        .map(|route| route.tool)
-        .find(|tool| mcp_name(tool) == name)
+    static BY_MCP_NAME: std::sync::LazyLock<std::collections::HashMap<String, &'static str>> =
+        std::sync::LazyLock::new(|| {
+            rest_routes()
+                .map(|route| (mcp_name(route.tool), route.tool))
+                .collect()
+        });
+    BY_MCP_NAME.get(name).copied()
 }
 
 fn route_schemas<T: ResourceTool>(generator: &mut SchemaGenerator) -> (Schema, Schema) {
@@ -2314,6 +2318,7 @@ mod tests {
 
     fn caller(user: Option<&str>) -> ToolCtx {
         let mut ctx = crate::test_ctx();
+        ctx.set_caller(None);
         ctx.set_verified_caller(user.map(|user| contract::CallerIdentity {
             user_id: user.to_owned(),
             username: user.to_owned(),
@@ -2383,7 +2388,7 @@ mod tests {
     async fn the_plan_freezes_the_matched_ids() {
         let plan = planned(args(Some(changes(false, None)), true)).await;
         assert!(plan.plan_id.is_some());
-        assert!(plan.expires_at_ms.is_some());
+        assert!(plan.expires_at.is_some());
         let targets: Vec<_> = plan.changes.iter().map(|c| c.target.as_str()).collect();
         assert_eq!(targets, ["lamp/a", "lamp/b", "lamp/c", "lamp/d"]);
     }

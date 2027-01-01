@@ -3,6 +3,7 @@ use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU32, Ordering};
+use utils::time::Timestamp;
 use x509_cert::Certificate;
 use x509_cert::der::Decode;
 
@@ -174,22 +175,21 @@ fn jitter(serial: &str, spread: i64) -> i64 {
 #[orca_macros::object(
     aliases = camel,
     verbatim,
-    default,
     description = "This system's mesh leaf certificate: which one it is and when it renews."
 )]
 pub struct LeafCertState {
     pub serial: String,
-    #[orca(description = "Unix seconds the certificate expires.")]
-    pub not_after: i64,
-    #[orca(description = "Unix seconds this system next asks a CA holder to renew it.")]
-    pub next_renewal_at: i64,
+    #[orca(description = "When the certificate expires.")]
+    pub not_after: Timestamp,
+    #[orca(description = "When this system next asks a CA holder to renew it.")]
+    pub next_renewal_at: Timestamp,
 }
 
 pub fn leaf_state(cert_pem: &str) -> Result<LeafCertState> {
     let window = LeafWindow::of_pem(cert_pem)?;
     Ok(LeafCertState {
-        next_renewal_at: window.renew_at(),
-        not_after: window.not_after,
+        next_renewal_at: Timestamp::at_unix_seconds(window.renew_at()),
+        not_after: Timestamp::at_unix_seconds(window.not_after),
         serial: window.serial,
     })
 }

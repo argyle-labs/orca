@@ -820,9 +820,8 @@ async fn a_counter_that_does_not_grow_marks_the_passkey_suspect_until_confirmed(
         let id = utils::encoding::base64url_encode(CRED_ID);
         assert!(store::get(&id).unwrap().unwrap().suspect);
         assert!(finish(CRED_ID, 6).is_err());
-        assert!(super::reconfirm(Some(&id), OWNER, false).is_err());
-        assert!(super::reconfirm(Some(&id), "u2", true).is_err());
-        assert!(!super::reconfirm(Some(&id), OWNER, true).unwrap().suspect);
+        assert!(super::reconfirm(Some(&id), "u2").is_err());
+        assert!(!super::reconfirm(Some(&id), OWNER).unwrap().suspect);
         assert_eq!(finish(CRED_ID, 6).unwrap().sign_count, 6);
     })
     .await;
@@ -838,6 +837,30 @@ fn member_pki() -> std::path::PathBuf {
         pki
     })
     .clone()
+}
+
+fn other_member_pki(member: &str) -> tempfile::TempDir {
+    let shared = member_pki();
+    let other = tempfile::tempdir().unwrap();
+    for path in [pki::mesh_ca_cert_path, pki::mesh_ca_key_path] {
+        let to = path(other.path());
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(path(&shared), to).unwrap();
+    }
+    std::fs::create_dir_all(pki::mesh_server_cert_path(other.path()).parent().unwrap()).unwrap();
+    pki::reissue_mesh_server_cert(other.path(), member).unwrap();
+    let now = utils::time::now_millis_since_epoch();
+    let ca_cert_pem = pki::read_pki_file(pki::mesh_ca_cert_path(&shared)).unwrap();
+    db::pool::Db::process()
+        .write(|c| {
+            c.execute(
+                "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at) VALUES (?1, ?1, ?2, ?3, ?3)",
+                rusqlite::params![member, ca_cert_pem, now],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    other
 }
 
 async fn in_db<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
@@ -927,9 +950,10 @@ async fn a_ceremony_is_taken_once_by_the_user_who_began_it() {
         assert!(store::take(&id, CeremonyKind::Assert, "u1").is_err());
         let other = begin("u1");
         assert!(store::take(&other, CeremonyKind::Assert, "u2").is_err());
-        assert!(store::take(&other, CeremonyKind::Assert, "u1").is_err());
+        assert!(store::take(&other, CeremonyKind::Assert, "u1").is_ok());
         let kind = begin("u1");
         assert!(store::take(&kind, CeremonyKind::Register, "u1").is_err());
+        assert!(store::take(&kind, CeremonyKind::Assert, "u1").is_ok());
     })
     .await;
 }
@@ -1080,17 +1104,58 @@ async fn an_immutable_field_change_is_refused() {
 }
 
 #[tokio::test]
-async fn a_duplicate_credential_id_across_members_keeps_the_earlier_seal() {
+async fn a_backdated_conflicting_passkey_is_refused() {
     in_db(|| async {
         let alice = new_user("alice");
-        let bob = new_user("bob");
-        let earlier = sealed(passkey("cred", &alice), 2_000);
-        let later = sealed(passkey("cred", &bob), 1_000);
-        replicate(std::slice::from_ref(&later));
-        replicate(std::slice::from_ref(&earlier));
-        assert_eq!(store::get("cred").unwrap(), Some(earlier.clone()));
-        replicate(std::slice::from_ref(&later));
-        assert_eq!(store::get("cred").unwrap(), Some(earlier));
+        let original = sealed(passkey("cred", &alice), 1_000);
+        replicate(std::slice::from_ref(&original));
+        let mut forged = passkey("cred", &alice);
+        forged.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
+        forged.updated_at = at(0);
+        replicate(&[sealed(forged, 60_000)]);
+        assert_eq!(store::get("cred").unwrap(), Some(original));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_re_seal_by_a_different_member_is_refused() {
+    in_db(|| async {
+        let alice = new_user("alice");
+        let original = sealed(passkey("cred", &alice), 1_000);
+        replicate(std::slice::from_ref(&original));
+        let other = other_member_pki("member-z");
+        let mut resealed = original.clone();
+        resealed.suspect = true;
+        resealed.updated_at = at(0);
+        let resealed = store::sealed_by(
+            &store::PkiSealer(Some(other.path().to_owned())),
+            resealed,
+            at(0),
+        )
+        .unwrap();
+        assert_eq!(resealed.sealed_by, "member-z");
+        replicate(&[resealed]);
+        assert_eq!(store::get("cred").unwrap(), Some(original));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_oversized_sign_count_is_refused() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let mut row = sealed(passkey("cred", &user), 0);
+        row.sign_count = 5;
+        row.updated_at = at(2_000);
+        replicate(std::slice::from_ref(&row));
+        row.sign_count = i64::MAX;
+        row.updated_at = at(1_000);
+        replicate(std::slice::from_ref(&row));
+        row.sign_count = 5 + 1_000_001;
+        row.updated_at = at(500);
+        replicate(std::slice::from_ref(&row));
+        assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 5);
     })
     .await;
 }

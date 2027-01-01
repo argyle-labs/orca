@@ -99,9 +99,9 @@ pub struct ExecutionPlan {
     pub confirmation: Confirmation,
     #[orca(
         optional,
-        description = "Unix milliseconds after which `activities.patch` answers `plan_expired`."
+        description = "When `activities.patch` starts answering `plan_expired`."
     )]
-    pub expires_at_ms: Option<i64>,
+    pub expires_at: Option<utils::time::Timestamp>,
     #[orca(default)]
     pub refusals: Vec<PlanRefusal>,
     #[orca(
@@ -132,7 +132,7 @@ impl ExecutionPlan {
             plan_id: None,
             risk: Risk::default(),
             confirmation: Confirmation::default(),
-            expires_at_ms: None,
+            expires_at: None,
             refusals: Vec::new(),
             reaches: Vec::new(),
             replay: None,

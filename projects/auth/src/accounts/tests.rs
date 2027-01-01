@@ -273,8 +273,8 @@ fn account(unit: &Id, name: &str, provider: &str, secret: &str) -> Account {
         enabled: true,
         state: AccountState::Active,
         tags: Vec::new(),
-        created_at: 0,
-        updated_at: 0,
+        created_at: utils::time::Timestamp::at_unix_millis(0),
+        updated_at: utils::time::Timestamp::at_unix_millis(0),
         owner_user_id: None,
     }
 }
@@ -314,7 +314,7 @@ fn fixture(tag: &str) -> Fixture {
             consumer_unit_id: consumer_unit,
             provider: consumer.name().to_owned(),
             setting: SETTING.to_owned(),
-            created_at: 0,
+            created_at: utils::time::Timestamp::at_unix_millis(0),
         },
     )
     .unwrap();
