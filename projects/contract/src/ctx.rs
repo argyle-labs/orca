@@ -54,7 +54,6 @@ impl CallFlags {
     }
 }
 
-/// The plugin a call runs as, set by the host that dispatches it; never taken from the plugin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginPrincipal(pub String);
 

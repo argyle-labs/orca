@@ -67,12 +67,22 @@ impl ReleaseState {
     }
 }
 
-pub type ApprovalLookup = fn(&str) -> Result<Option<ApprovalRequest>>;
+#[derive(Clone, Copy)]
+pub struct ApprovalFlow {
+    pub lookup: fn(&str) -> Result<Option<ApprovalRequest>>,
+    pub consume: fn(&str, &str) -> Result<ApprovalRequest>,
+}
 
-static APPROVALS: OnceLock<ApprovalLookup> = OnceLock::new();
+static APPROVALS: OnceLock<ApprovalFlow> = OnceLock::new();
 
-pub fn set_approval_lookup(lookup: ApprovalLookup) {
-    APPROVALS.get_or_init(|| lookup);
+pub fn set_approval_flow(flow: ApprovalFlow) {
+    APPROVALS.get_or_init(|| flow);
+}
+
+#[must_use]
+pub fn promotion_args_hash(host: &str, release: &ForgeRelease) -> String {
+    let bound = serde_json::json!([host, release.repo_url, release.tag]);
+    utils::hash::sha256_hex(bound.to_string().as_bytes())
 }
 
 fn promotion_refusal(current: ReleaseStage, promotion: &ReleasePromotion) -> Option<String> {
@@ -90,31 +100,45 @@ fn promotion_refusal(current: ReleaseStage, promotion: &ReleasePromotion) -> Opt
     })
 }
 
-fn approval_refusal(promotion: &ReleasePromotion) -> Option<String> {
+fn approval_refusal(host: &str, promotion: &ReleasePromotion) -> Option<String> {
     if promotion.to != ReleaseStage::Stable {
         return None;
     }
     let tag = &promotion.release.tag;
     let Some(id) = promotion.approval_id.as_deref() else {
-        return Some(format!("publishing release {tag} as stable needs an approval"));
+        return Some(format!(
+            "publishing release {tag} as stable needs an approval"
+        ));
     };
-    let Some(lookup) = APPROVALS.get() else {
+    let Some(flow) = APPROVALS.get() else {
         return Some(format!(
             "publishing release {tag} as stable needs the approval flow, which is not running here"
         ));
     };
-    match lookup(id) {
+    let args_hash = promotion_args_hash(host, &promotion.release);
+    let refusal = match (flow.lookup)(id) {
         Err(e) => Some(format!("approval {id} could not be read: {e:#}")),
         Ok(None) => Some(format!("approval {id} does not exist")),
-        Ok(Some(approval)) => granted_refusal(&approval, tag),
-    }
+        Ok(Some(approval)) => granted_refusal(&approval, tag, &args_hash),
+    };
+    refusal.or_else(|| {
+        (flow.consume)(id, &args_hash)
+            .err()
+            .map(|e| format!("approval {id} could not be used for release {tag}: {e:#}"))
+    })
 }
 
-fn granted_refusal(approval: &ApprovalRequest, tag: &str) -> Option<String> {
+fn granted_refusal(approval: &ApprovalRequest, tag: &str, args_hash: &str) -> Option<String> {
     if approval.tool != ReleaseHostSeam::PROMOTE {
         return Some(format!(
             "approval {} authorises `{}`, not a release promotion",
             approval.id, approval.tool
+        ));
+    }
+    if approval.args_hash != args_hash {
+        return Some(format!(
+            "approval {} authorises a different release than {tag}",
+            approval.id
         ));
     }
     if approval.state != ApprovalState::Approved {
@@ -128,16 +152,18 @@ fn granted_refusal(approval: &ApprovalRequest, tag: &str) -> Option<String> {
         .then(|| format!("approval {} has expired", approval.id))
 }
 
-/// Core's entry to a promotion: on top of the host's own checks, `stable` needs an approval
-/// granted through the approval flow, read from core's store rather than trusted from the host.
 pub async fn promote(host: &dyn ReleaseHost, promotion: ReleasePromotion) -> Result<ReleaseState> {
     let current = host.release(promotion.release.clone()).await?;
     if let Some(refusal) = promotion_refusal(current.stage(), &promotion)
-        .or_else(|| approval_refusal(&promotion))
+        .or_else(|| approval_refusal(host.name(), &promotion))
     {
         return Err(crate::OrcaError::forbidden(refusal).into());
     }
     host.promote(promotion).await
+}
+
+pub async fn promote_on(host: Option<&str>, promotion: ReleasePromotion) -> Result<ReleaseState> {
+    promote(&*select_host(host)?, promotion).await
 }
 
 #[orca_macros::seam(
@@ -253,13 +279,27 @@ mod tests {
         }
     }
 
+    const HOST: &str = "rh-granted";
+
+    fn release(tag: &str) -> ForgeRelease {
+        ForgeRelease {
+            repo_url: "https://g/o/r".to_owned(),
+            tag: tag.to_owned(),
+        }
+    }
+
     fn approval(id: &str, tool: &str, state: ApprovalState, expires_at: i64) -> ApprovalRequest {
+        let tag = if id == "other-tag" {
+            "v9.9.9"
+        } else {
+            "v1.2.3"
+        };
         ApprovalRequest {
             id: id.to_owned(),
             correlation_id: String::new(),
             tool: tool.to_owned(),
             action: None,
-            args_hash: String::new(),
+            args_hash: promotion_args_hash(HOST, &release(tag)),
             risk: crate::risk::Risk::High,
             requester_user_id: "u1".to_owned(),
             target_summary: String::new(),
@@ -273,25 +313,72 @@ mod tests {
         }
     }
 
+    static CONSUMED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
     fn approvals(id: &str) -> Result<Option<ApprovalRequest>> {
         let later = i64::MAX;
+        let consumed = CONSUMED.lock().unwrap().iter().any(|c| c == id);
         Ok(match id {
-            "granted" => Some(approval(id, ReleaseHostSeam::PROMOTE, ApprovalState::Approved, later)),
-            "pending" => Some(approval(id, ReleaseHostSeam::PROMOTE, ApprovalState::Pending, later)),
-            "denied" => Some(approval(id, ReleaseHostSeam::PROMOTE, ApprovalState::Denied, later)),
-            "used" => Some(approval(id, ReleaseHostSeam::PROMOTE, ApprovalState::Executed, later)),
-            "expired" => Some(approval(id, ReleaseHostSeam::PROMOTE, ApprovalState::Approved, 1)),
-            "elsewhere" => Some(approval(id, "system.reboot", ApprovalState::Approved, later)),
+            "granted" if consumed => Some(approval(
+                id,
+                ReleaseHostSeam::PROMOTE,
+                ApprovalState::Executed,
+                later,
+            )),
+            "granted" | "other-tag" => Some(approval(
+                id,
+                ReleaseHostSeam::PROMOTE,
+                ApprovalState::Approved,
+                later,
+            )),
+            "pending" => Some(approval(
+                id,
+                ReleaseHostSeam::PROMOTE,
+                ApprovalState::Pending,
+                later,
+            )),
+            "denied" => Some(approval(
+                id,
+                ReleaseHostSeam::PROMOTE,
+                ApprovalState::Denied,
+                later,
+            )),
+            "used" => Some(approval(
+                id,
+                ReleaseHostSeam::PROMOTE,
+                ApprovalState::Executed,
+                later,
+            )),
+            "expired" => Some(approval(
+                id,
+                ReleaseHostSeam::PROMOTE,
+                ApprovalState::Approved,
+                1,
+            )),
+            "elsewhere" => Some(approval(
+                id,
+                "system.reboot",
+                ApprovalState::Approved,
+                later,
+            )),
             _ => None,
         })
     }
 
+    fn consume(id: &str, args_hash: &str) -> Result<ApprovalRequest> {
+        let granted = approvals(id)?.ok_or_else(|| anyhow::anyhow!("no approval {id}"))?;
+        let state = crate::approval::transition(
+            &granted,
+            &crate::approval::ApprovalEvent::Execute { args_hash },
+            0,
+        )?;
+        CONSUMED.lock().unwrap().push(id.to_owned());
+        Ok(ApprovalRequest { state, ..granted })
+    }
+
     fn to_stable(approval_id: Option<&str>) -> ReleasePromotion {
         ReleasePromotion {
-            release: ForgeRelease {
-                repo_url: "https://g/o/r".to_owned(),
-                tag: "v1.2.3".to_owned(),
-            },
+            release: release("v1.2.3"),
             to: ReleaseStage::Stable,
             approval_id: approval_id.map(str::to_owned),
         }
@@ -299,17 +386,38 @@ mod tests {
 
     #[tokio::test]
     async fn core_publishes_stable_only_on_an_approval_granted_through_the_approval_flow() {
-        set_approval_lookup(approvals);
-        let host = Fixed("rh-granted");
+        set_approval_flow(ApprovalFlow {
+            lookup: approvals,
+            consume,
+        });
+        let host = Fixed(HOST);
         assert!(promote(&host, to_stable(None)).await.is_err());
-        for refused in ["missing", "pending", "denied", "used", "expired", "elsewhere"] {
+        for refused in [
+            "missing",
+            "pending",
+            "denied",
+            "used",
+            "expired",
+            "elsewhere",
+            "other-tag",
+        ] {
             assert!(
                 promote(&host, to_stable(Some(refused))).await.is_err(),
                 "{refused} must not publish"
             );
         }
+        assert!(
+            promote(&Fixed("rh-elsewhere"), to_stable(Some("granted")))
+                .await
+                .is_err(),
+            "an approval for another host must not publish"
+        );
         let promoted = promote(&host, to_stable(Some("granted"))).await.unwrap();
         assert_eq!(promoted.stage(), ReleaseStage::Stable);
+        assert!(
+            promote(&host, to_stable(Some("granted"))).await.is_err(),
+            "a used approval must not publish again"
+        );
     }
 
     #[tokio::test]
