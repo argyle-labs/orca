@@ -167,6 +167,7 @@ Per-slice detail (source, args, callers of every removed tool):
 | `PATCH /v1/users` | built |  |
 | `DELETE /v1/users/{id}` | built |  |
 | `POST /v1/users/{id}/tokens` | built |  |
+| `POST /v1/users/{id}/bootstrap` | built |  |
 | `GET /v1/users/{id}/credentials` | planned | account.credential.overview |
 | `POST /v1/users/{id}/credentials/{credential}/reveal` | planned | account.credential.reveal |
 | `POST /v1/users/{id}/credentials/{credential}/rotate` | planned | account.credential.rotate |

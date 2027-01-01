@@ -228,6 +228,52 @@ Delete users; `dryRun` returns the plan.
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
+### `users_bootstrap_create`
+
+Record one of the bootstrap of users by `id`.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/users/{id}/bootstrap` | `users_bootstrap_create` | — |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`PostArgs_for_UserKey_and_UserDraft`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `deviceAccess` | `DeviceAccess or null` | no | Device access an invitee is meant to get. |
+| `email` | `string or null` | no | The user's email; on an invite, an email or E.164 phone number to deliver the link to. |
+| `expiresIn` | `string or null` | no | An invite's lifetime as `<n>h` or `<n>d`, at most 30d; 7d when omitted. |
+| `id` | `string (uuid)` | yes |  |
+| `invite` | `string or null` | no | Sign up with this invite token instead of a password; needs no caller. |
+| `maxUses` | `integer or null` | no | How many accounts an invite can create, 1 to 100; 1 when omitted. |
+| `note` | `string or null` | no | An invite's private note for admins. |
+| `password` | `string or null` | no | Required for an `active` user. Write-only: it is never returned. |
+| `role` | `RoleName` | yes | One of: `any`, `read`, `read-only`, `member`, `user`, `admin`, `super-admin`. |
+| `state` | `UserState or null` | no | `invited` when omitted, or `active`. One of: `invited`, `active`, `disabled`, `unknown`. |
+| `username` | `string or null` | no | Required for an `active` user. |
+
+#### Response 200 (`Mutation_for_OrcaUser`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `OrcaUser` | no | A person who signs in to orca: their role, state, tokens and profiles. An invite is a user in the `invited` state. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
 ### `users_credentials_create`
 
 Record one of the credentials of users by `id`.
@@ -305,7 +351,7 @@ Record one of the passkeys of users by `id`.
 
 | Method | Path | Operation | Needs |
 |---|---|---|---|
-| `POST` | `/v1/users/{id}/passkeys` | `users_passkeys_create` | step-up |
+| `POST` | `/v1/users/{id}/passkeys` | `users_passkeys_create` | step-up and second factor |
 
 #### Parameters
 
@@ -421,7 +467,7 @@ Record one of the tokens of users by `id`.
 
 | Method | Path | Operation | Needs |
 |---|---|---|---|
-| `POST` | `/v1/users/{id}/tokens` | `users_tokens_create` | — |
+| `POST` | `/v1/users/{id}/tokens` | `users_tokens_create` | step-up and second factor |
 
 #### Parameters
 

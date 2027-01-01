@@ -27,6 +27,7 @@ impl Channels {
         let config = Config::sandboxed();
         let pool = ::mcp::client::McpPool::new_with_db(config.db_path.clone(), &config.env);
         let mut ctx = build_tool_ctx(Arc::new(config));
+        ctx.set_owner_cli(true);
         ctx.register_service(DaemonEndpoint::at("http://127.0.0.1:1"));
         Self { ctx, pool }
     }

@@ -248,11 +248,19 @@ const OPTIONAL_AUTH_REQUESTS: &[(&str, &str)] = &[
     ("POST", "/v1/sessions"),
     ("DELETE", "/v1/sessions/current"),
     ("GET", "/v1/signup"),
-    ("POST", "/v1/users"),
 ];
+
+fn is_bootstrap_request(method: &axum::http::Method, path: &str) -> bool {
+    method == axum::http::Method::POST
+        && path
+            .strip_prefix("/v1/users/")
+            .and_then(|rest| rest.strip_suffix("/bootstrap"))
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
 
 fn optional_auth(method: &axum::http::Method, path: &str) -> bool {
     OPTIONAL_AUTH_PATHS.contains(&path)
+        || is_bootstrap_request(method, path)
         || OPTIONAL_AUTH_REQUESTS
             .iter()
             .any(|(verb, open)| *open == path && method.as_str() == *verb)
@@ -639,7 +647,7 @@ async fn authenticate_bearer(req: &mut Request) -> bool {
             token.as_bytes(),
         ))
     {
-        req.extensions_mut().insert(AuthIdentity {
+        let ident = AuthIdentity {
             kind: AuthKind::Token {
                 id: "tok_loopback".into(),
                 name: "loopback".into(),
@@ -647,7 +655,14 @@ async fn authenticate_bearer(req: &mut Request) -> bool {
             },
             role: "admin".into(),
             can_mutate: true,
+        };
+        req.extensions_mut().insert(contract::CallerIdentity {
+            user_id: String::new(),
+            username: "loopback".into(),
+            role: ident.role.clone(),
+            can_mutate: ident.can_mutate,
         });
+        req.extensions_mut().insert(ident);
         return true;
     }
     let Some(resolved) = try_token_auth(&token).await else {
@@ -705,18 +720,17 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
     let Some(required) = extra_path_role(req.uri().path()) else {
         return next.run(req).await;
     };
+    let path = req.uri().path().to_owned();
     let (caller_role, can_mutate) = req
         .extensions()
         .get::<AuthIdentity>()
-        .map(|i| (i.role.clone(), i.can_mutate))
+        .map(|i| (i.role.as_str(), i.can_mutate))
         .unzip();
-    let path = req.uri().path().to_owned();
-    if role_allows(
-        &path,
+    let requirement = dispatch::tool_roles::ToolRequirement::new(
         required,
-        caller_role.as_deref(),
-        can_mutate.unwrap_or(false),
-    ) {
+        dispatch::tool_roles::is_data_mutation(&path),
+    );
+    if requirement_allows(Some(requirement), caller_role, can_mutate.unwrap_or(false)) {
         return next.run(req).await;
     }
     (
@@ -745,22 +759,6 @@ pub(crate) fn extra_path_role(path: &str) -> Option<&'static str> {
         RouteAuth::Role(role) => Some(role.as_str()),
         RouteAuth::Public | RouteAuth::Session => None,
     }
-}
-
-fn role_allows(
-    tool: &str,
-    required: &'static str,
-    caller_role: Option<&str>,
-    can_mutate: bool,
-) -> bool {
-    required == "any"
-        || dispatch::tool_roles::authorize(
-            dispatch::tool_roles::CallerGrant::new(caller_role.unwrap_or(""), can_mutate),
-            dispatch::tool_roles::ToolRequirement::new(
-                required,
-                dispatch::tool_roles::is_data_mutation(tool),
-            ),
-        )
 }
 
 pub(crate) fn below_admin(caller_role: Option<&str>) -> bool {
@@ -797,10 +795,12 @@ pub(crate) fn requirement_allows(
     can_mutate: bool,
 ) -> bool {
     requirement.is_none_or(|required| {
-        dispatch::tool_roles::authorize(
-            dispatch::tool_roles::CallerGrant::new(caller_role.unwrap_or(""), can_mutate),
-            required,
+        dispatch::tool_roles::authorize_call(
+            "",
+            dispatch::tool_roles::CallNeeds::role(required.role, required.data_mutation),
+            &dispatch::tool_roles::CallerView::with_role(caller_role, can_mutate),
         )
+        .is_ok()
     })
 }
 
@@ -1134,6 +1134,10 @@ mod tests {
                 axum::routing::post(|| async { StatusCode::OK }).get(|| async { StatusCode::OK }),
             )
             .route(
+                "/v1/users/{id}/bootstrap",
+                axum::routing::post(|| async { StatusCode::OK }),
+            )
+            .route(
                 "/v1/sessions",
                 axum::routing::post(|| async { StatusCode::OK }),
             )
@@ -1150,8 +1154,18 @@ mod tests {
             router.clone().oneshot(req)
         };
         assert_eq!(
-            send("POST", "/v1/users").await.unwrap().status(),
+            send(
+                "POST",
+                "/v1/users/01936f5e-0000-7000-8000-000000000001/bootstrap"
+            )
+            .await
+            .unwrap()
+            .status(),
             StatusCode::OK
+        );
+        assert_eq!(
+            send("POST", "/v1/users").await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
         );
         assert_eq!(
             send("POST", "/v1/sessions").await.unwrap().status(),
@@ -1169,7 +1183,12 @@ mod tests {
         assert!(optional_auth(&Method::POST, "/v1/sessions"));
         assert!(optional_auth(&Method::DELETE, "/v1/sessions/current"));
         assert!(optional_auth(&Method::GET, "/v1/signup"));
-        assert!(optional_auth(&Method::POST, "/v1/users"));
+        assert!(optional_auth(
+            &Method::POST,
+            "/v1/users/01936f5e-0000-7000-8000-000000000001/bootstrap"
+        ));
+        assert!(!optional_auth(&Method::POST, "/v1/users"));
+        assert!(!optional_auth(&Method::POST, "/v1/users/a/b/bootstrap"));
         assert!(!optional_auth(&Method::GET, "/v1/users"));
         assert!(!optional_auth(&Method::GET, "/v1/sessions/current"));
         assert!(!optional_auth(&Method::PATCH, "/v1/sessions/current"));
