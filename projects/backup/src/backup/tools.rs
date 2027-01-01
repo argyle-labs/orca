@@ -315,7 +315,7 @@ pub(crate) async fn open_targets(
     opened
 }
 
-async fn open_targets_reporting(
+pub(crate) async fn open_targets_reporting(
     refs: &[BackupTargetRef],
     ctx: &ToolCtx,
     refresh: bool,

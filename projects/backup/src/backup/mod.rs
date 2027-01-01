@@ -7,6 +7,7 @@ pub mod safety;
 pub mod service_kind;
 pub mod store;
 pub mod target;
+pub mod resource;
 pub mod tools;
 
 pub use local::LocalTarget;
