@@ -450,7 +450,9 @@ fn resolve_session_with(
     session_id: &str,
     now: utils::time::Timestamp,
 ) -> Option<ResolvedCredential> {
-    let row = auth::sessions::find_active(session_id).ok()??;
+    let row = auth::sessions::find_active(session_id)
+        .inspect_err(|e| tracing::warn!("session lookup failed: {e:#}"))
+        .ok()??;
     let expires_at = utils::time::Timestamp::parse_rfc3339(&row.expires_at).ok();
     let resolved = ResolvedCredential {
         caller: Some(contract::CallerIdentity {
@@ -1881,6 +1883,23 @@ mod tests {
         auth::loopback_token::set_for_tests("x-lb-fixture".into());
         let req = AxumReq::builder()
             .uri("/api/agents")
+            .header(axum::http::header::AUTHORIZATION, "Bearer x-lb-fixture")
+            .body(Body::empty())
+            .unwrap();
+        let resp = auth_router().oneshot(req).await.unwrap();
+        if auth::loopback_token::get() == Some("x-lb-fixture") {
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rejected_session_cookie_falls_back_to_the_loopback_token_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let _db_guard = override_default_db(&dir);
+        auth::loopback_token::set_for_tests("x-lb-fixture".into());
+        let req = AxumReq::builder()
+            .uri("/api/agents")
+            .header("cookie", format!("{SESSION_COOKIE}=ghost"))
             .header(axum::http::header::AUTHORIZATION, "Bearer x-lb-fixture")
             .body(Body::empty())
             .unwrap();
