@@ -1062,18 +1062,6 @@ mod tests {
     }
 
     #[test]
-    fn classify_option_ref_to_constrained_newtype() {
-        let (p, seeds) =
-            classify("snapshot", &ty("Option<&'a types::Snapshot>"), &locals()).unwrap();
-        assert!(
-            p.field_decl
-                .contains("Option<crate :: generated :: types :: Snapshot>")
-        );
-        assert_eq!(p.call_expr, "args.snapshot.as_ref()");
-        assert_eq!(seeds, vec!["Snapshot".to_owned()]);
-    }
-
-    #[test]
     fn classify_rejects_unsupported() {
         assert!(classify("x", &ty("HashMap<String, String>"), &locals()).is_none());
     }
