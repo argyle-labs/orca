@@ -58,6 +58,12 @@ pub struct SystemChanges {
         description = "Whether this system's repairs ask first (`notify`, the default) or run on their own (`auto_fix`, `auto_fix_notify`)."
     )]
     pub remediation: Option<RemediationPolicy>,
+    #[arg(long, value_parser = contract::api::parse_json::<crate::power::policy::PowerConfig>)]
+    #[orca(
+        optional,
+        description = "This system's power policy: idle sleep and wake-on-LAN. It layers over the mesh-wide policy."
+    )]
+    pub power: Option<crate::power::policy::PowerConfig>,
 }
 
 #[orca::object(
@@ -250,6 +256,26 @@ impl Resource for MeshInstance {
         })
     }
 
+    fn delete(key: SystemKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let current = system(key.id.as_str(), ctx).await?;
+            let summary = if is_local(&key.id) {
+                "this system would leave the mesh".to_owned()
+            } else {
+                format!("`{}` would be removed from the mesh", current.label)
+            };
+            applied(Self::TOOLS.delete.name, &key.id, summary, ctx, async {
+                if is_local(&key.id) {
+                    crate::exec::leave_self().await?;
+                } else {
+                    crate::exec::leave_peer(key.id.as_str()).await?;
+                }
+                Ok(current)
+            })
+            .await
+        })
+    }
+
     fn patch(
         key: SystemKey,
         changes: SystemChanges,
@@ -270,6 +296,14 @@ impl Resource for MeshInstance {
                 })
                 .await;
             }
+            if let Some(power) = changes.power {
+                let summary = format!("system `{}` would follow a new power policy", key.id);
+                return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
+                    crate::power::policy::set(&key.id, &power, ctx)?;
+                    system(key.id.as_str(), ctx).await
+                })
+                .await;
+            }
             let Some(tier) = changes.tier else {
                 return Ok(Mutation::Applied {
                     value: system(key.id.as_str(), ctx).await?,
@@ -284,6 +318,102 @@ impl Resource for MeshInstance {
                 let id = (tier == SystemTier::Secure || !is_local(&key.id)).then(|| key.id.clone());
                 crate::mesh_tier_update(MeshTierArgs { action, id }, ctx).await?;
                 system(key.id.as_str(), ctx).await
+            })
+            .await
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Forget;
+
+impl SubResource for Forget {
+    type Of = MeshInstance;
+    type Body = Singleton;
+    type Output = crate::MeshForgetOutput;
+
+    fn post(
+        key: SystemKey,
+        _body: Singleton,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<crate::MeshForgetOutput>>> {
+        Box::pin(async move {
+            let summary = format!("`{}` would be forgotten on every member", key.id);
+            let id = key.id.to_string();
+            applied(Self::TOOL.name, &key.id, summary, ctx, async move {
+                crate::exec::forget(&id).await
+            })
+            .await
+        })
+    }
+}
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Restart a service this system's init system manages."
+)]
+pub struct RestartBody {
+    #[arg(long)]
+    #[orca(description = "The service as the init system spells it, e.g. `act_runner`.")]
+    pub service: String,
+}
+
+#[orca::object(description = "What a service restart ran and whether it worked.")]
+pub struct ServiceRestart {
+    pub service: String,
+    #[orca(description = "The service manager that ran it.")]
+    pub init: String,
+    #[orca(description = "The commands run, in order.")]
+    pub steps: Vec<String>,
+    pub restarted: bool,
+    #[orca(optional, description = "Why not, when `restarted` is false.")]
+    pub error: Option<String>,
+}
+
+fn restart_here(service: &str) -> Result<ServiceRestart> {
+    let service = service.trim();
+    anyhow::ensure!(!service.is_empty(), "a service name is required");
+    let init = system::supervisor::detect_init();
+    let plan = system::supervisor::restart_plan(init, service);
+    anyhow::ensure!(!plan.is_empty(), "cannot restart services under {init:?}");
+    let mut steps = Vec::with_capacity(plan.len());
+    let mut error = None;
+    for (i, argv) in plan.iter().enumerate() {
+        steps.push(argv.join(" "));
+        if let Some(e) = system::supervisor::run_step(argv)
+            && i + 1 == plan.len()
+        {
+            error = Some(e);
+        }
+    }
+    Ok(ServiceRestart {
+        service: service.to_owned(),
+        init: format!("{init:?}"),
+        steps,
+        restarted: error.is_none(),
+        error,
+    })
+}
+
+#[derive(Debug)]
+pub struct Restart;
+
+impl SubResource for Restart {
+    type Of = MeshInstance;
+    type Body = RestartBody;
+    type Output = ServiceRestart;
+
+    fn post(
+        key: SystemKey,
+        body: RestartBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<ServiceRestart>>> {
+        Box::pin(async move {
+            let summary = format!("`{}` would be restarted on {}", body.service, key.id);
+            let service = body.service.clone();
+            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
+                restart_here(&service)
             })
             .await
         })

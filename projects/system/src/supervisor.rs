@@ -152,6 +152,24 @@ fn run(argv: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+#[must_use]
+pub fn run_step(argv: &[String]) -> Option<String> {
+    let (program, rest) = argv.split_first()?;
+    match utils::command::new(program).args(rest).output() {
+        Ok(out) if out.status.success() => None,
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let err = err.trim();
+            Some(if err.is_empty() {
+                format!("`{}` exited {}", argv.join(" "), out.status)
+            } else {
+                format!("`{}`: {err}", argv.join(" "))
+            })
+        }
+        Err(e) => Some(format!("`{}`: {e}", argv.join(" "))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -136,6 +136,18 @@ pub fn resolve() -> Result<ResolvedPolicy> {
     })
 }
 
+pub fn set(
+    id: &system::system_id::SystemId,
+    config: &PowerConfig,
+    ctx: &contract::ToolCtx,
+) -> Result<()> {
+    config.validate()?;
+    let write = system::policy_scope::ScopeWrite::resolve(Some(&format!("member:{id}")))?;
+    let json = serde_json::to_string(config)?;
+    db::pool::with_pooled_or_open(|conn| write.store(conn, CONFIG_NOUN, &json, ctx))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
