@@ -43,7 +43,10 @@ impl DbTarget {
                 &crate::db_key_path(live),
                 crate::legacy_key_path().as_deref(),
             ),
-            Self::Plain(_) => Ok(Connection::open(peer)?),
+            Self::Plain(_) => {
+                crate::refuse_live_db(peer, crate::live_db_allowed())?;
+                Ok(Connection::open(peer)?)
+            }
         }
     }
 }

@@ -221,6 +221,7 @@ pub(crate) fn connect_keyed(
     key_path: &Path,
     legacy_key: Option<&Path>,
 ) -> Result<Connection> {
+    refuse_live_db(path, live_db_allowed())?;
     count_open();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -426,15 +427,15 @@ pub fn allow_live_db() {
     LIVE_DB_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn live_db_allowed() -> bool {
+pub(crate) fn live_db_allowed() -> bool {
     LIVE_DB_ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn refuse_live_db(path: &Path, live_allowed: bool) -> Result<()> {
+pub(crate) fn refuse_live_db(path: &Path, live_allowed: bool) -> Result<()> {
     if !live_allowed && !is_under_temp_dir(path) {
         anyhow::bail!(
-            "db::open_default resolved {} outside the temp dir in a process that never called \
-             db::allow_live_db: refusing a live orca.db — a shipped binary that opens the db \
+            "db resolved {} outside the temp dir in a process that never called \
+             db::allow_live_db: refusing a live database — a shipped binary that opens the db \
              must call db::allow_live_db at startup; tests use db::with_db_path / \
              with_thread_db_path, or a temp ORCA_HOME / ORCA_DB_PATH",
             path.display()
@@ -487,6 +488,7 @@ pub fn open_unencrypted(path: &Path) -> Result<Connection> {
 }
 
 fn connect_unencrypted(path: &Path) -> Result<Connection> {
+    refuse_live_db(path, live_db_allowed())?;
     count_open();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
