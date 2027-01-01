@@ -59,14 +59,14 @@ fn within_caps(command: &StoreCommand) -> anyhow::Result<()> {
     Ok(())
 }
 
-type Writer = (u64, u64);
-type Bucket = (u64, Instant);
+type WriteSource = (u64, u64);
+type WriteBucket = (u64, Instant);
 
 #[derive(Debug, Default)]
-struct WriteLimiter(std::sync::Mutex<HashMap<Writer, Bucket>>);
+struct WriteLimiter(std::sync::Mutex<HashMap<WriteSource, WriteBucket>>);
 
 impl WriteLimiter {
-    fn admit(&self, writer: Writer) -> Result<(), Unavailable> {
+    fn admit(&self, writer: WriteSource) -> Result<(), Unavailable> {
         let mut buckets = self.0.locked();
         let now = Instant::now();
         if buckets.len() >= WRITERS_TRACKED {

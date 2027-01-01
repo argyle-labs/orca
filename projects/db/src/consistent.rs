@@ -427,13 +427,13 @@ impl Affinity {
     }
 }
 
-struct Declared {
+struct DeclaredColumn {
     name: String,
     affinity: Affinity,
     not_null: bool,
 }
 
-impl Declared {
+impl DeclaredColumn {
     fn of(conn: &Connection, table: &str) -> rusqlite::Result<Vec<Self>> {
         conn.prepare_cached(&format!("PRAGMA table_info({table})"))?
             .query_map([], |row| {
@@ -467,7 +467,7 @@ impl ConsistentTables {
             .specs
             .get_key_value(op.table.as_str())
             .ok_or_else(|| anyhow::anyhow!("`{}` is not a consistent table", op.table))?;
-        let declared = Declared::of(conn, table)?;
+        let declared = DeclaredColumn::of(conn, table)?;
         let column = |name: &str| {
             declared
                 .iter()
