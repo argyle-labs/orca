@@ -1038,6 +1038,14 @@
         ],
         "type": "string"
       },
+      "Allowance": {
+        "enum": [
+          "host-network",
+          "host-pid",
+          "root-user"
+        ],
+        "type": "string"
+      },
       "AnnounceResult": {
         "properties": {
           "error": {
@@ -8299,6 +8307,129 @@
           }
         ]
       },
+      "CiRunnerFilter": {
+        "additionalProperties": false,
+        "description": "Which CI runners a list returns.",
+        "properties": {
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "type": "object"
+      },
+      "CiRunnerKey": {
+        "additionalProperties": false,
+        "description": "Address a CI runner by name.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "CiRunnerSortKey": {
+        "description": "What a CI runner list is ordered by.",
+        "enum": [
+          "id"
+        ],
+        "type": "string"
+      },
+      "CiRunnerWorkload": {
+        "additionalProperties": false,
+        "description": "An act_runner declared as a rootless Podman workload. Jobs run in a nested rootless Podman inside the container; the host socket is never mounted and the cache lives on one declared path under a budget that the disk guard prunes.",
+        "properties": {
+          "cacheBudgetGb": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "cacheRoot": {
+            "description": "Absolute cache path, bind-mounted as the runner's cache and work root.",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "extraMounts": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "host": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "id": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "image": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "labels": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "privileged": {
+            "default": false,
+            "type": "boolean",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "rootJustification": {
+            "default": null,
+            "description": "Required when `runAs` is root; names why root is unavoidable.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "runAs": {
+            "description": "Unprivileged host account that owns the rootless Podman store.",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id",
+          "host",
+          "runAs",
+          "cacheRoot",
+          "cacheBudgetGb"
+        ],
+        "type": "object"
+      },
       "ClaimEndpoint": {
         "description": "A network endpoint a claimed workload listens on. Enables service-identity correlation: a runtime [`crate::service_identity::ServiceRegistration`] keyed by `(host, port)` joins to the claim whose `endpoints` contain that port on a matching host.",
         "properties": {
@@ -9039,6 +9170,34 @@
         ],
         "type": "object"
       },
+      "DeleteArgs_for_CiRunnerKey_and_Singleton": {
+        "description": "The arguments of a DELETE: which row, and how to remove it.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "DeleteArgs_for_HardeningPolicyKey_and_Singleton": {
+        "description": "The arguments of a DELETE: which row, and how to remove it.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "DeleteArgs_for_InstanceKey_and_Singleton": {
         "description": "The arguments of a DELETE: which row, and how to remove it.",
         "properties": {
@@ -9148,6 +9307,20 @@
         "properties": {
           "id": {
             "format": "uuid",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "DeleteArgs_for_SecretHolderKey_and_Singleton": {
+        "description": "The arguments of a DELETE: which row, and how to remove it.",
+        "properties": {
+          "id": {
             "type": "string",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
@@ -9525,6 +9698,517 @@
           "items",
           "freedBytes"
         ],
+        "type": "object"
+      },
+      "DiskGuard": {
+        "description": "The disk guard settings in effect on this system: free-space thresholds, cleanup, log rotation and the CI cache roots, budget and prune.",
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/DiskGuardConfig",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "scope": {
+            "description": "The scope an upsert wrote; absent on a read, which answers the most specific scope in effect.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "warning": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "config"
+        ],
+        "type": "object"
+      },
+      "DiskGuardConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "actCacheMaxAgeHours": {
+            "description": "act_runner cache entries older than this many hours are pruned. Default 24.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "appLogMaxMb": {
+            "description": "A plugin-declared app log location larger than this many MB is reported. Default 1024.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "autoCleanup": {
+            "description": "Apply the safe cleanup classes on its own when a volume turns critical. Default false: the cleanup is offered and an operator approves it.",
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "autoLogRepair": {
+            "description": "Apply the non-disruptive log repairs on their own (truncate, engine defaults, journald cap and vacuum, logrotate, act cache, idle runner restart). Default false: repairs are planned and an operator approves them. Engine restarts and container recreates always ask.",
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "ciCache": {
+            "description": "CI slot cache root. Default `~/Library/Caches/orca-ci` on macOS, `~/.cache/orca-ci` elsewhere.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "ciCacheAutoPrune": {
+            "description": "Prune the `ci-cache` class to its budget every hour, skipping locked slots, and notify what it freed. Default false.",
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "ciCacheBudgetGb": {
+            "description": "Size budget of the CI slot cache in GB; slots beyond it go oldest first. Default 40.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "ciCacheRoots": {
+            "description": "Extra CI slot cache roots, absolute paths that may lie outside the home directory (e.g. a runner's dedicated cache volume). Used by the `ci-cache` class only; system directories are refused.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "containerLogMaxMb": {
+            "description": "A container log larger than this many MB is truncated in place. Default 200.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "critFreeGb": {
+            "description": "Critical when a volume has less than this many GB free. Default 10.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "critFreePct": {
+            "description": "Critical when a volume has less than this percent free. Default 5.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "devRoots": {
+            "description": "Directories searched for Rust `target/` dirs and git worktrees. Default `~/code`. Each must lie strictly inside the home directory.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "fillHorizonHours": {
+            "description": "Flag a volume whose growth rate fills it within this many hours. Default 24.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "idleDays": {
+            "description": "A `target/` build untouched this many days is removable. Default 7.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "journalMaxMb": {
+            "description": "journald SystemMaxUse and vacuum target in MB. Default 1024.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "logMaxFiles": {
+            "description": "Rotated log files kept. Default 3.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "logMaxSizeMb": {
+            "description": "Engine and logrotate rotation size in MB. Default 50.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "sccacheBudgetGb": {
+            "description": "sccache is trimmed oldest first down to this many GB. Default 20.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "sccacheDir": {
+            "description": "sccache directory. Default sccache's own per-OS location.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "unrotatedMinMb": {
+            "description": "A `/var/log` file no logrotate rule covers is reported above this many MB. Default 100.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "warnFreeGb": {
+            "description": "Warn when a volume has less than this many GB free. Default 30.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "warnFreePct": {
+            "description": "Warn when a volume has less than this percent free. Default 15.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "type": "object"
+      },
+      "DiskGuardConfigUpsertArgs": {
+        "properties": {
+          "actCacheMaxAgeHours": {
+            "description": "act_runner cache entries older than this many hours are pruned. Default 24.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "appLogMaxMb": {
+            "description": "A plugin-declared app log location larger than this many MB is reported. Default 1024.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "autoCleanup": {
+            "description": "Apply the safe cleanup classes on its own when a volume turns critical. Default false: the cleanup is offered and an operator approves it.",
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "autoLogRepair": {
+            "description": "Apply the non-disruptive log repairs on their own (truncate, engine defaults, journald cap and vacuum, logrotate, act cache, idle runner restart). Default false: repairs are planned and an operator approves them. Engine restarts and container recreates always ask.",
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "ciCache": {
+            "description": "CI slot cache root. Default `~/Library/Caches/orca-ci` on macOS, `~/.cache/orca-ci` elsewhere.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "ciCacheAutoPrune": {
+            "description": "Prune the `ci-cache` class to its budget every hour, skipping locked slots, and notify what it freed. Default false.",
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "ciCacheBudgetGb": {
+            "description": "Size budget of the CI slot cache in GB; slots beyond it go oldest first. Default 40.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "ciCacheRoots": {
+            "description": "Extra CI slot cache roots, absolute paths that may lie outside the home directory (e.g. a runner's dedicated cache volume). Used by the `ci-cache` class only; system directories are refused.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "containerLogMaxMb": {
+            "description": "A container log larger than this many MB is truncated in place. Default 200.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "critFreeGb": {
+            "description": "Critical when a volume has less than this many GB free. Default 10.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "critFreePct": {
+            "description": "Critical when a volume has less than this percent free. Default 5.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "devRoots": {
+            "description": "Directories searched for Rust `target/` dirs and git worktrees. Default `~/code`. Each must lie strictly inside the home directory.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "fillHorizonHours": {
+            "description": "Flag a volume whose growth rate fills it within this many hours. Default 24.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "idleDays": {
+            "description": "A `target/` build untouched this many days is removable. Default 7.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "journalMaxMb": {
+            "description": "journald SystemMaxUse and vacuum target in MB. Default 1024.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "logMaxFiles": {
+            "description": "Rotated log files kept. Default 3.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "logMaxSizeMb": {
+            "description": "Engine and logrotate rotation size in MB. Default 50.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "sccacheBudgetGb": {
+            "description": "sccache is trimmed oldest first down to this many GB. Default 20.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "sccacheDir": {
+            "description": "sccache directory. Default sccache's own per-OS location.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "scope": {
+            "description": "`fleet`, `class:<name>` or `member:<id>`; the most specific scope's row applies whole. Defaults to this member.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "unrotatedMinMb": {
+            "description": "A `/var/log` file no logrotate rule covers is reported above this many MB. Default 100.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "warnFreeGb": {
+            "description": "Warn when a volume has less than this many GB free. Default 30.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "warnFreePct": {
+            "description": "Warn when a volume has less than this percent free. Default 15.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
         "type": "object"
       },
       "DiskPressure": {
@@ -10706,6 +11390,206 @@
           "truncated"
         ],
         "type": "object"
+      },
+      "HardenOutcome": {
+        "properties": {
+          "changed": {
+            "type": "boolean",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "detail": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "changed",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "HardeningApplied": {
+        "description": "What an approved hardening change did on each step.",
+        "properties": {
+          "steps": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/HardenOutcome"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "type": "object"
+      },
+      "HardeningChange": {
+        "description": "One hardening change a runtime adapter applies to a workload or its engine.",
+        "enum": [
+          "convert-to-rootless-podman",
+          "drop-socket-mount",
+          "drop-privileged",
+          "drop-host-network",
+          "drop-host-pid",
+          "set-non-root-user",
+          "drop-capability",
+          "make-mount-read-only",
+          "stop-root-daemon"
+        ],
+        "type": "string"
+      },
+      "HardeningPolicy": {
+        "properties": {
+          "extraCapabilities": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "justifications": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Justification"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "requiredRuntime": {
+            "$ref": "#/components/schemas/RequiredRuntime",
+            "default": "rootless-podman",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "writableHostPaths": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "type": "object"
+      },
+      "HardeningPolicyDraft": {
+        "additionalProperties": false,
+        "description": "A hardening policy for one scope; replaces any policy already declared there.",
+        "properties": {
+          "level": {
+            "$ref": "#/components/schemas/ScopeLevel",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "name": {
+            "description": "The class or member name; absent for `fleet`.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/HardeningPolicy",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "level",
+          "policy"
+        ],
+        "type": "object"
+      },
+      "HardeningPolicyFilter": {
+        "additionalProperties": false,
+        "description": "Which hardening policies a list returns.",
+        "properties": {
+          "level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScopeLevel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "type": "object"
+      },
+      "HardeningPolicyItem": {
+        "description": "A container hardening policy for the fleet, a class of systems or one member; the narrowest scope wins.",
+        "properties": {
+          "id": {
+            "description": "`fleet`, `class:<name>` or `member:<name>`.",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "level": {
+            "$ref": "#/components/schemas/ScopeLevel",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/HardeningPolicy",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "updatedAt": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id",
+          "level",
+          "policy",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "HardeningPolicyKey": {
+        "additionalProperties": false,
+        "description": "Address a hardening policy: `fleet`, `class:<name>` or `member:<name>`.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "HardeningPolicySortKey": {
+        "description": "What a hardening policy list is ordered by.",
+        "enum": [
+          "id",
+          "updatedAt"
+        ],
+        "type": "string"
       },
       "Health": {
         "description": "The health carried by every resource: its state and its findings.",
@@ -12036,6 +12920,31 @@
       "JsonAny": {
         "description": "Opaque JSON passthrough wrapper for genuinely free-form upstream payloads (e.g. Home Assistant entity dumps, Proxmox cluster listings, MCP structuredContent). Using `Value` here is intentional — the upstream schema is not owned by orca."
       },
+      "Justification": {
+        "properties": {
+          "allowance": {
+            "$ref": "#/components/schemas/Allowance",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "reason": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "workload": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "workload",
+          "allowance",
+          "reason"
+        ],
+        "type": "object"
+      },
       "LeafCertState": {
         "description": "This system's mesh leaf certificate: which one it is and when it renews.",
         "properties": {
@@ -12471,6 +13380,60 @@
         },
         "type": "object"
       },
+      "ListQuery_for_CiRunnerFilter_and_CiRunnerSortKey": {
+        "additionalProperties": false,
+        "description": "The request of every list: paging, search, the resource's typed filter and its sort.",
+        "properties": {
+          "cursor": {
+            "description": "Cursor from the previous page's `nextCursor`; omit for the first page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/CiRunnerFilter",
+            "description": "The resource's typed filter.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "limit": {
+            "description": "Rows per page, 1 to 200; 50 when omitted.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "q": {
+            "description": "Server-side search text.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "sort": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sort_for_CiRunnerSortKey"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "type": "object"
+      },
       "ListQuery_for_DeviceFilter_and_DeviceSortKey": {
         "additionalProperties": false,
         "description": "The request of every list: paging, search, the resource's typed filter and its sort.",
@@ -12521,6 +13484,60 @@
             ],
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.27"
+          }
+        },
+        "type": "object"
+      },
+      "ListQuery_for_HardeningPolicyFilter_and_HardeningPolicySortKey": {
+        "additionalProperties": false,
+        "description": "The request of every list: paging, search, the resource's typed filter and its sort.",
+        "properties": {
+          "cursor": {
+            "description": "Cursor from the previous page's `nextCursor`; omit for the first page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/HardeningPolicyFilter",
+            "description": "The resource's typed filter.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "limit": {
+            "description": "Rows per page, 1 to 200; 50 when omitted.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "q": {
+            "description": "Server-side search text.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "sort": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sort_for_HardeningPolicySortKey"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
           }
         },
         "type": "object"
@@ -13061,6 +14078,60 @@
             ],
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.25"
+          }
+        },
+        "type": "object"
+      },
+      "ListQuery_for_SecretHolderFilter_and_SecretHolderSortKey": {
+        "additionalProperties": false,
+        "description": "The request of every list: paging, search, the resource's typed filter and its sort.",
+        "properties": {
+          "cursor": {
+            "description": "Cursor from the previous page's `nextCursor`; omit for the first page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/SecretHolderFilter",
+            "description": "The resource's typed filter.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "limit": {
+            "description": "Rows per page, 1 to 200; 50 when omitted.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "q": {
+            "description": "Server-side search text.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "sort": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sort_for_SecretHolderSortKey"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
           }
         },
         "type": "object"
@@ -18138,6 +19209,85 @@
         ],
         "type": "object"
       },
+      "Mutation_for_CiRunnerWorkload": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "discriminator": {
+          "mapping": {
+            "applied": "#/components/schemas/Mutation_for_CiRunnerWorkload_applied",
+            "plan": "#/components/schemas/Mutation_for_CiRunnerWorkload_plan",
+            "unknown": "#/components/schemas/Mutation_for_CiRunnerWorkload_unknown"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Mutation_for_CiRunnerWorkload_applied"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_CiRunnerWorkload_plan"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_CiRunnerWorkload_unknown"
+          }
+        ]
+      },
+      "Mutation_for_CiRunnerWorkload_applied": {
+        "description": "The change was made; `value` is the resource after it.",
+        "properties": {
+          "kind": {
+            "const": "applied",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "value": {
+            "$ref": "#/components/schemas/CiRunnerWorkload",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_CiRunnerWorkload_plan": {
+        "description": "Nothing was changed; `plan` is what applying would do.",
+        "properties": {
+          "kind": {
+            "const": "plan",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ExecutionPlan",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "plan"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_CiRunnerWorkload_unknown": {
+        "description": "A kind of result this client does not know.",
+        "properties": {
+          "kind": {
+            "const": "unknown",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "Mutation_for_CronChangeOutput": {
         "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
         "discriminator": {
@@ -18282,6 +19432,85 @@
         "type": "object"
       },
       "Mutation_for_DevInstance_unknown": {
+        "description": "A kind of result this client does not know.",
+        "properties": {
+          "kind": {
+            "const": "unknown",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_DiskGuard": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "discriminator": {
+          "mapping": {
+            "applied": "#/components/schemas/Mutation_for_DiskGuard_applied",
+            "plan": "#/components/schemas/Mutation_for_DiskGuard_plan",
+            "unknown": "#/components/schemas/Mutation_for_DiskGuard_unknown"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Mutation_for_DiskGuard_applied"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_DiskGuard_plan"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_DiskGuard_unknown"
+          }
+        ]
+      },
+      "Mutation_for_DiskGuard_applied": {
+        "description": "The change was made; `value` is the resource after it.",
+        "properties": {
+          "kind": {
+            "const": "applied",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "value": {
+            "$ref": "#/components/schemas/DiskGuard",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_DiskGuard_plan": {
+        "description": "Nothing was changed; `plan` is what applying would do.",
+        "properties": {
+          "kind": {
+            "const": "plan",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ExecutionPlan",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "plan"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_DiskGuard_unknown": {
         "description": "A kind of result this client does not know.",
         "properties": {
           "kind": {
@@ -18519,6 +19748,164 @@
         "type": "object"
       },
       "Mutation_for_GuestPackagesOutput_unknown": {
+        "description": "A kind of result this client does not know.",
+        "properties": {
+          "kind": {
+            "const": "unknown",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_HardeningApplied": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "discriminator": {
+          "mapping": {
+            "applied": "#/components/schemas/Mutation_for_HardeningApplied_applied",
+            "plan": "#/components/schemas/Mutation_for_HardeningApplied_plan",
+            "unknown": "#/components/schemas/Mutation_for_HardeningApplied_unknown"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Mutation_for_HardeningApplied_applied"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_HardeningApplied_plan"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_HardeningApplied_unknown"
+          }
+        ]
+      },
+      "Mutation_for_HardeningApplied_applied": {
+        "description": "The change was made; `value` is the resource after it.",
+        "properties": {
+          "kind": {
+            "const": "applied",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "value": {
+            "$ref": "#/components/schemas/HardeningApplied",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_HardeningApplied_plan": {
+        "description": "Nothing was changed; `plan` is what applying would do.",
+        "properties": {
+          "kind": {
+            "const": "plan",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ExecutionPlan",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "plan"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_HardeningApplied_unknown": {
+        "description": "A kind of result this client does not know.",
+        "properties": {
+          "kind": {
+            "const": "unknown",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_HardeningPolicyItem": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "discriminator": {
+          "mapping": {
+            "applied": "#/components/schemas/Mutation_for_HardeningPolicyItem_applied",
+            "plan": "#/components/schemas/Mutation_for_HardeningPolicyItem_plan",
+            "unknown": "#/components/schemas/Mutation_for_HardeningPolicyItem_unknown"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Mutation_for_HardeningPolicyItem_applied"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_HardeningPolicyItem_plan"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_HardeningPolicyItem_unknown"
+          }
+        ]
+      },
+      "Mutation_for_HardeningPolicyItem_applied": {
+        "description": "The change was made; `value` is the resource after it.",
+        "properties": {
+          "kind": {
+            "const": "applied",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "value": {
+            "$ref": "#/components/schemas/HardeningPolicyItem",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_HardeningPolicyItem_plan": {
+        "description": "Nothing was changed; `plan` is what applying would do.",
+        "properties": {
+          "kind": {
+            "const": "plan",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ExecutionPlan",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "plan"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_HardeningPolicyItem_unknown": {
         "description": "A kind of result this client does not know.",
         "properties": {
           "kind": {
@@ -20652,6 +22039,85 @@
         "type": "object"
       },
       "Mutation_for_ScheduleRun_unknown": {
+        "description": "A kind of result this client does not know.",
+        "properties": {
+          "kind": {
+            "const": "unknown",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_SecretHolderView": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "discriminator": {
+          "mapping": {
+            "applied": "#/components/schemas/Mutation_for_SecretHolderView_applied",
+            "plan": "#/components/schemas/Mutation_for_SecretHolderView_plan",
+            "unknown": "#/components/schemas/Mutation_for_SecretHolderView_unknown"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Mutation_for_SecretHolderView_applied"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_SecretHolderView_plan"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_SecretHolderView_unknown"
+          }
+        ]
+      },
+      "Mutation_for_SecretHolderView_applied": {
+        "description": "The change was made; `value` is the resource after it.",
+        "properties": {
+          "kind": {
+            "const": "applied",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "value": {
+            "$ref": "#/components/schemas/SecretHolderView",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_SecretHolderView_plan": {
+        "description": "Nothing was changed; `plan` is what applying would do.",
+        "properties": {
+          "kind": {
+            "const": "plan",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ExecutionPlan",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "plan"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_SecretHolderView_unknown": {
         "description": "A kind of result this client does not know.",
         "properties": {
           "kind": {
@@ -23432,6 +24898,53 @@
         ],
         "type": "object"
       },
+      "Page_for_CiRunnerWorkload": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/CiRunnerWorkload"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "Page_for_GrantView": {
         "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
         "properties": {
@@ -23448,6 +24961,53 @@
             "description": "Rows for this page (already limited to the effective page size).",
             "items": {
               "$ref": "#/components/schemas/GrantView"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_HardeningPolicyItem": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/HardeningPolicyItem"
             },
             "type": "array",
             "x-orca-sensitive": false,
@@ -24294,6 +25854,53 @@
             "description": "Rows for this page (already limited to the effective page size).",
             "items": {
               "$ref": "#/components/schemas/RuleItem"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_SecretHolderView": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/SecretHolderView"
             },
             "type": "array",
             "x-orca-sensitive": false,
@@ -26879,6 +28486,21 @@
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
+          "vaultPolicies": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/VaultPolicy"
+              },
+              "type": "array"
+            },
+            "description": "Vault policies per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
           "webauthnOrigin": {
             "description": "Comma-separated WebAuthn origins, each https (or http on loopback) under the relying party id; empty clears it. Needs `super-admin`.",
             "type": [
@@ -26996,6 +28618,21 @@
             "description": "Proxy addresses or CIDR ranges, comma-separated, each no wider than /8 (IPv4) or /32 (IPv6); replaces the list. Needs `admin`.",
             "type": [
               "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "vaultPolicies": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/VaultPolicy"
+              },
+              "type": "array"
+            },
+            "description": "Vault policies per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system.",
+            "type": [
+              "object",
               "null"
             ],
             "x-orca-sensitive": false,
@@ -27973,6 +29610,20 @@
         ],
         "type": "object"
       },
+      "PostArgs_for_CiRunnerKey_and_Singleton": {
+        "description": "The arguments of a POST to a sub-resource: which row, and the body to record under it.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "PostArgs_for_MeshKey_and_InviteArgs": {
         "description": "The arguments of a POST to a sub-resource: which row, and the body to record under it.",
         "properties": {
@@ -28449,6 +30100,28 @@
         },
         "required": [
           "id"
+        ],
+        "type": "object"
+      },
+      "PostArgs_for_SystemKey_and_MigrateRuntimeArgs": {
+        "description": "The arguments of a POST to a sub-resource: which row, and the body to record under it.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string",
+            "x-orca-ref": "system",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/RuntimeKind",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id",
+          "runtime"
         ],
         "type": "object"
       },
@@ -29636,6 +31309,45 @@
           "path",
           "contents",
           "allowUnparseable"
+        ],
+        "type": "object"
+      },
+      "PostArgs_for_WorkloadKey_and_HardenWorkloadArgs": {
+        "description": "The arguments of a POST to a sub-resource: which row, and the body to record under it.",
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/HardeningChange",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "sourcePath": {
+            "description": "The compose file or quadlet the workload is declared in.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "target": {
+            "description": "The socket, capability or mount source the change applies to.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id",
+          "change"
         ],
         "type": "object"
       },
@@ -30857,6 +32569,12 @@
           }
         ]
       },
+      "RequiredRuntime": {
+        "enum": [
+          "rootless-podman"
+        ],
+        "type": "string"
+      },
       "Requirement": {
         "enum": [
           "required"
@@ -31945,6 +33663,14 @@
         ],
         "type": "object"
       },
+      "ScopeLevel": {
+        "enum": [
+          "fleet",
+          "class",
+          "member"
+        ],
+        "type": "string"
+      },
       "SecondFactorAction": {
         "description": "`enroll` starts a TOTP enrollment and returns its secret once; `confirm` finishes it with a code; `delete` removes it, with a code.",
         "enum": [
@@ -32143,6 +33869,128 @@
             "x-orca-since": "0.2.25"
           }
         },
+        "type": "object"
+      },
+      "SecretHolderDraft": {
+        "additionalProperties": false,
+        "description": "Declare a system a holder of one vault.",
+        "properties": {
+          "backend": {
+            "description": "The secrets source serving the vault, e.g. `onepassword`.",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "systemId": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "vault": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "vault",
+          "backend",
+          "systemId"
+        ],
+        "type": "object"
+      },
+      "SecretHolderFilter": {
+        "additionalProperties": false,
+        "description": "Which secret holders a list returns.",
+        "properties": {
+          "systemId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "vault": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "type": "object"
+      },
+      "SecretHolderKey": {
+        "additionalProperties": false,
+        "description": "Address a secret holder by `<vault>@<system>`.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "SecretHolderSortKey": {
+        "description": "What a list of secret holders is ordered by.",
+        "enum": [
+          "id",
+          "vault",
+          "systemId"
+        ],
+        "type": "string"
+      },
+      "SecretHolderView": {
+        "description": "A system declared to hold one vault's read-only token. Only a system whose hardening audit attests it isolated may hold one; every other system forwards its reads of that vault to a holder.",
+        "properties": {
+          "backend": {
+            "description": "The secrets source serving the vault, e.g. `onepassword`.",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "declaredAt": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "id": {
+            "description": "`<vault>@<system>`.",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "isolated": {
+            "description": "Whether the system's latest hardening audit still attests it isolated; a holder that is not serves no reads.",
+            "type": "boolean",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "systemId": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "vault": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id",
+          "vault",
+          "backend",
+          "systemId",
+          "declaredAt",
+          "isolated"
+        ],
         "type": "object"
       },
       "SecretKey": {
@@ -32721,6 +34569,18 @@
             "default": "",
             "description": "Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` sign-in believes; empty trusts no proxy. Omitted below `admin`.",
             "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "vaultPolicies": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/VaultPolicy"
+              },
+              "type": "array"
+            },
+            "description": "Per secrets source, the vaults it serves and the tool domains each admits; a source with none serves only its default vault. Omitted below `admin`.",
+            "type": "object",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -33313,6 +35173,28 @@
         ],
         "type": "object"
       },
+      "Sort_for_CiRunnerSortKey": {
+        "additionalProperties": false,
+        "description": "How a list is ordered: one of the resource's sort keys, and a direction.",
+        "properties": {
+          "dir": {
+            "$ref": "#/components/schemas/SortDir",
+            "default": "asc",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "key": {
+            "$ref": "#/components/schemas/CiRunnerSortKey",
+            "description": "The resource's sort key.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
       "Sort_for_DeviceSortKey": {
         "additionalProperties": false,
         "description": "How a list is ordered: one of the resource's sort keys, and a direction.",
@@ -33328,6 +35210,28 @@
             "description": "The resource's sort key.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.27"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
+      "Sort_for_HardeningPolicySortKey": {
+        "additionalProperties": false,
+        "description": "How a list is ordered: one of the resource's sort keys, and a direction.",
+        "properties": {
+          "dir": {
+            "$ref": "#/components/schemas/SortDir",
+            "default": "asc",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "key": {
+            "$ref": "#/components/schemas/HardeningPolicySortKey",
+            "description": "The resource's sort key.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
           }
         },
         "required": [
@@ -33526,6 +35430,28 @@
             "description": "The resource's sort key.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.25"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
+      "Sort_for_SecretHolderSortKey": {
+        "additionalProperties": false,
+        "description": "How a list is ordered: one of the resource's sort keys, and a direction.",
+        "properties": {
+          "dir": {
+            "$ref": "#/components/schemas/SortDir",
+            "default": "asc",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "key": {
+            "$ref": "#/components/schemas/SecretHolderSortKey",
+            "description": "The resource's sort key.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
           }
         },
         "required": [
@@ -35919,6 +37845,10 @@
         ],
         "type": "string"
       },
+      "ToolDomain": {
+        "description": "A tool domain, lowercase `[a-z0-9.-]`, e.g. `media`.",
+        "type": "string"
+      },
       "ToolRole": {
         "enum": [
           "any",
@@ -37699,6 +39629,33 @@
             "x-orca-since": "0.2.27"
           }
         },
+        "type": "object"
+      },
+      "VaultName": {
+        "description": "A vault a secrets source serves, the first segment of its refs.",
+        "type": "string"
+      },
+      "VaultPolicy": {
+        "description": "A vault a secrets source serves and the tool domains that may resolve from it; empty `domains` admits no tool caller.",
+        "properties": {
+          "domains": {
+            "items": {
+              "$ref": "#/components/schemas/ToolDomain"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "vault": {
+            "$ref": "#/components/schemas/VaultName",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "vault",
+          "domains"
+        ],
         "type": "object"
       },
       "VaultStatus": {
@@ -42507,6 +44464,435 @@
         ]
       }
     },
+    "/v1/ci-runners": {
+      "get": {
+        "description": "An act_runner declared as a rootless Podman workload. Jobs run in a nested rootless Podman inside the container; the host socket is never mounted and the cache lives on one declared path under a budget that the disk guard prunes.",
+        "operationId": "ci-runners_list",
+        "parameters": [
+          {
+            "description": "Cursor from the previous page's `nextCursor`; omit for the first page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "description": "Cursor from the previous page's `nextCursor`; omit for the first page.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "description": "Rows per page, 1 to 200; 50 when omitted.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "description": "Rows per page, 1 to 200; 50 when omitted.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "description": "Server-side search text.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "description": "Server-side search text.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "description": "Which CI runners a list returns.",
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "additionalProperties": false,
+              "description": "Which CI runners a list returns.",
+              "properties": {
+                "host": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "x-orca-sensitive": false,
+                  "x-orca-since": "0.2.28"
+                }
+              },
+              "type": "object"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Sort_for_CiRunnerSortKey"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_for_CiRunnerWorkload"
+                }
+              }
+            },
+            "description": "List ci-runners: paged, searchable, filterable and sortable."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List ci-runners: paged, searchable, filterable and sortable.",
+        "tags": [
+          "ci-runners"
+        ]
+      },
+      "put": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "ci-runners_upsert",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CiRunnerWorkload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_CiRunnerWorkload"
+                }
+              }
+            },
+            "description": "Create or replace ci-runners by its natural key; `dryRun` returns the plan."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Create or replace ci-runners by its natural key; `dryRun` returns the plan.",
+        "tags": [
+          "ci-runners"
+        ]
+      }
+    },
+    "/v1/ci-runners/{id}": {
+      "delete": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "ci-runners_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_CiRunnerWorkload"
+                }
+              }
+            },
+            "description": "Delete ci-runners; `dryRun` returns the plan."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Delete ci-runners; `dryRun` returns the plan.",
+        "tags": [
+          "ci-runners"
+        ]
+      },
+      "get": {
+        "description": "An act_runner declared as a rootless Podman workload. Jobs run in a nested rootless Podman inside the container; the host socket is never mounted and the cache lives on one declared path under a budget that the disk guard prunes.",
+        "operationId": "ci-runners_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CiRunnerWorkload"
+                }
+              }
+            },
+            "description": "Read ci-runners."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Read ci-runners.",
+        "tags": [
+          "ci-runners"
+        ]
+      }
+    },
+    "/v1/ci-runners/{id}/migrate": {
+      "post": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "ci-runners_migrate_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostArgs_for_CiRunnerKey_and_Singleton"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_CiRunnerWorkload"
+                }
+              }
+            },
+            "description": "Record one of the migrate of ci-runners by `id`."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Record one of the migrate of ci-runners by `id`.",
+        "tags": [
+          "ci-runners"
+        ]
+      }
+    },
     "/v1/dev": {
       "get": {
         "description": "The isolated dev overlay on this system: a daemon built from a working checkout on its own home and port, beside the untouched prod daemon.",
@@ -43018,6 +45404,479 @@
         "summary": "Set fields of devices; `dryRun` returns the plan.",
         "tags": [
           "devices"
+        ]
+      }
+    },
+    "/v1/disk-guard": {
+      "get": {
+        "description": "The disk guard settings in effect on this system: free-space thresholds, cleanup, log rotation and the CI cache roots, budget and prune.",
+        "operationId": "disk-guard_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiskGuard"
+                }
+              }
+            },
+            "description": "Read disk-guard."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Read disk-guard.",
+        "tags": [
+          "disk-guard"
+        ]
+      },
+      "put": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "disk-guard_upsert",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiskGuardConfigUpsertArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_DiskGuard"
+                }
+              }
+            },
+            "description": "Create or replace disk-guard by its natural key; `dryRun` returns the plan."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Create or replace disk-guard by its natural key; `dryRun` returns the plan.",
+        "tags": [
+          "disk-guard"
+        ]
+      }
+    },
+    "/v1/hardening-policies": {
+      "get": {
+        "description": "A container hardening policy for the fleet, a class of systems or one member; the narrowest scope wins.",
+        "operationId": "hardening-policies_list",
+        "parameters": [
+          {
+            "description": "Cursor from the previous page's `nextCursor`; omit for the first page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "description": "Cursor from the previous page's `nextCursor`; omit for the first page.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "description": "Rows per page, 1 to 200; 50 when omitted.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "description": "Rows per page, 1 to 200; 50 when omitted.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "description": "Server-side search text.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "description": "Server-side search text.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "description": "Which hardening policies a list returns.",
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "additionalProperties": false,
+              "description": "Which hardening policies a list returns.",
+              "properties": {
+                "level": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ScopeLevel"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "x-orca-sensitive": false,
+                  "x-orca-since": "0.2.28"
+                }
+              },
+              "type": "object"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Sort_for_HardeningPolicySortKey"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_for_HardeningPolicyItem"
+                }
+              }
+            },
+            "description": "List hardening-policies: paged, searchable, filterable and sortable."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List hardening-policies: paged, searchable, filterable and sortable.",
+        "tags": [
+          "hardening-policies"
+        ]
+      },
+      "put": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "hardening-policies_upsert",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HardeningPolicyDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_HardeningPolicyItem"
+                }
+              }
+            },
+            "description": "Create or replace hardening-policies by its natural key; `dryRun` returns the plan."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Create or replace hardening-policies by its natural key; `dryRun` returns the plan.",
+        "tags": [
+          "hardening-policies"
+        ]
+      }
+    },
+    "/v1/hardening-policies/{id}": {
+      "delete": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "hardening-policies_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_HardeningPolicyItem"
+                }
+              }
+            },
+            "description": "Delete hardening-policies; `dryRun` returns the plan."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Delete hardening-policies; `dryRun` returns the plan.",
+        "tags": [
+          "hardening-policies"
+        ]
+      },
+      "get": {
+        "description": "A container hardening policy for the fleet, a class of systems or one member; the narrowest scope wins.",
+        "operationId": "hardening-policies_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HardeningPolicyItem"
+                }
+              }
+            },
+            "description": "Read hardening-policies."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Read hardening-policies.",
+        "tags": [
+          "hardening-policies"
         ]
       }
     },
@@ -48012,6 +50871,367 @@
         ]
       }
     },
+    "/v1/secret-holders": {
+      "get": {
+        "description": "A system declared to hold one vault's read-only token. Only a system whose hardening audit attests it isolated may hold one; every other system forwards its reads of that vault to a holder.",
+        "operationId": "secret-holders_list",
+        "parameters": [
+          {
+            "description": "Cursor from the previous page's `nextCursor`; omit for the first page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "description": "Cursor from the previous page's `nextCursor`; omit for the first page.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "description": "Rows per page, 1 to 200; 50 when omitted.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "description": "Rows per page, 1 to 200; 50 when omitted.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "description": "Server-side search text.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "description": "Server-side search text.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "description": "Which secret holders a list returns.",
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "additionalProperties": false,
+              "description": "Which secret holders a list returns.",
+              "properties": {
+                "systemId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "x-orca-sensitive": false,
+                  "x-orca-since": "0.2.28"
+                },
+                "vault": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "x-orca-sensitive": false,
+                  "x-orca-since": "0.2.28"
+                }
+              },
+              "type": "object"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Sort_for_SecretHolderSortKey"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_for_SecretHolderView"
+                }
+              }
+            },
+            "description": "List secret-holders: paged, searchable, filterable and sortable."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List secret-holders: paged, searchable, filterable and sortable.",
+        "tags": [
+          "secret-holders"
+        ]
+      },
+      "post": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "secret-holders_create",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecretHolderDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_SecretHolderView"
+                }
+              }
+            },
+            "description": "Create secret-holders; `dryRun` returns the plan."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Create secret-holders; `dryRun` returns the plan.",
+        "tags": [
+          "secret-holders"
+        ],
+        "x-orca-step-up": true
+      }
+    },
+    "/v1/secret-holders/{id}": {
+      "delete": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "secret-holders_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_SecretHolderView"
+                }
+              }
+            },
+            "description": "Delete secret-holders; `dryRun` returns the plan."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Delete secret-holders; `dryRun` returns the plan.",
+        "tags": [
+          "secret-holders"
+        ],
+        "x-orca-step-up": true
+      },
+      "get": {
+        "description": "A system declared to hold one vault's read-only token. Only a system whose hardening audit attests it isolated may hold one; every other system forwards its reads of that vault to a holder.",
+        "operationId": "secret-holders_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretHolderView"
+                }
+              }
+            },
+            "description": "Read secret-holders."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Read secret-holders.",
+        "tags": [
+          "secret-holders"
+        ]
+      }
+    },
     "/v1/secrets": {
       "get": {
         "description": "A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal.",
@@ -48292,6 +51512,75 @@
         "tags": [
           "secrets"
         ]
+      },
+      "put": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "secrets_upsert",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecretDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_OrcaSecret"
+                }
+              }
+            },
+            "description": "Create or replace secrets by its natural key; `dryRun` returns the plan."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Create or replace secrets by its natural key; `dryRun` returns the plan.",
+        "tags": [
+          "secrets"
+        ],
+        "x-orca-step-up": true
       }
     },
     "/v1/secrets/{id}": {
@@ -51418,6 +54707,85 @@
         "tags": [
           "systems"
         ]
+      }
+    },
+    "/v1/systems/{id}/migrate-runtime": {
+      "post": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "systems_migrate-runtime_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostArgs_for_SystemKey_and_MigrateRuntimeArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_HardeningApplied"
+                }
+              }
+            },
+            "description": "Record one of the migrate-runtime of systems by `id`."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Record one of the migrate-runtime of systems by `id`.",
+        "tags": [
+          "systems"
+        ],
+        "x-orca-step-up": true
       }
     },
     "/v1/systems/{id}/offers": {
@@ -55552,6 +58920,85 @@
         "x-orca-step-up": true
       }
     },
+    "/v1/workloads/{id}/harden": {
+      "post": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "workloads_harden_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostArgs_for_WorkloadKey_and_HardenWorkloadArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_HardeningApplied"
+                }
+              }
+            },
+            "description": "Record one of the harden of workloads by `id`."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Record one of the harden of workloads by `id`.",
+        "tags": [
+          "workloads"
+        ],
+        "x-orca-step-up": true
+      }
+    },
     "/v1/workloads/{id}/logs": {
       "get": {
         "description": "One log line of a workload, newest first.",
@@ -55858,12 +59305,24 @@
       "name": "certs"
     },
     {
+      "description": "An act_runner declared as a rootless Podman workload. Jobs run in a nested rootless Podman inside the container; the host socket is never mounted and the cache lives on one declared path under a budget that the disk guard prunes.",
+      "name": "ci-runners"
+    },
+    {
       "description": "The isolated dev overlay on this system: a daemon built from a working checkout on its own home and port, beside the untouched prod daemon.",
       "name": "dev"
     },
     {
       "description": "A physical or network device, merged across every provider that reports it by its stable identities.",
       "name": "devices"
+    },
+    {
+      "description": "The disk guard settings in effect on this system: free-space thresholds, cleanup, log rotation and the CI cache roots, budget and prune.",
+      "name": "disk-guard"
+    },
+    {
+      "description": "A container hardening policy for the fleet, a class of systems or one member; the narrowest scope wins.",
+      "name": "hardening-policies"
     },
     {
       "description": "One configured instance of a plugin's service: its config, checked against the schema the plugin declares, and its secrets as references.",
@@ -55900,6 +59359,10 @@
     {
       "description": "A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides.",
       "name": "rules"
+    },
+    {
+      "description": "A system declared to hold one vault's read-only token. Only a system whose hardening audit attests it isolated may hold one; every other system forwards its reads of that vault to a holder.",
+      "name": "secret-holders"
     },
     {
       "description": "A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal.",

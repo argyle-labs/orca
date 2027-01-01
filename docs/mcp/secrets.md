@@ -167,3 +167,29 @@ REST: `POST /v1/secrets/{id}/reveals` (`secrets_reveals_create`)
 | `kind` | `"applied"` | no |  |
 | `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
 | `value` | `SecretReveal` | no | A secret's value, read for the stated reason. |
+
+## `secrets_upsert`
+
+Create or replace secrets by its natural key; `dryRun` returns the plan.
+
+REST: `PUT /v1/secrets` (`secrets_upsert`)
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `description` | `string or null` | no |  |
+| `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
+| `grants` | `array or null` | no | Who may read the value. |
+| `name` | `string` | yes |  |
+| `path` | `string or null` | no | The value's path in its source; required for every source but `inline`. |
+| `source` | `string` | no | The source holding the value; `inline` when omitted. |
+| `value` | `string or null or object` | no | The value of an `inline` secret. Write-only: it is never returned. |
+
+### Output (`Mutation_for_OrcaSecret`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `OrcaSecret` | no | A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal. |

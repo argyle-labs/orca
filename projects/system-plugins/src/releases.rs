@@ -330,6 +330,7 @@ mod tests {
             username: "requester".to_owned(),
             role: "admin".to_owned(),
             can_mutate: true,
+            tool_domain: None,
         }));
         ctx
     }

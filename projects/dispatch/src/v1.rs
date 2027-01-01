@@ -109,6 +109,7 @@ const fn filter(method: Method) -> axum::routing::MethodFilter {
         Method::Create => axum::routing::MethodFilter::POST,
         Method::Patch | Method::BulkPatch => axum::routing::MethodFilter::PATCH,
         Method::Delete => axum::routing::MethodFilter::DELETE,
+        Method::Upsert => axum::routing::MethodFilter::PUT,
     }
 }
 

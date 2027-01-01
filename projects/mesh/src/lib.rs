@@ -1522,6 +1522,27 @@ pub fn register_host_transport(ctx: &mut contract::ToolCtx) {
         return;
     }
     ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(MeshRemoteExec::new()));
+    contract::secrets_backend::install_holder_transport(Arc::new(SecretHolderTransport));
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SecretHolderTransport;
+
+#[async_trait::async_trait]
+impl contract::RemoteExec for SecretHolderTransport {
+    async fn exec(
+        &self,
+        peer: &str,
+        tool: &str,
+        args: utils::json::JsonRpcValue,
+        _origin: contract::RemoteCallOrigin,
+    ) -> Result<utils::json::JsonRpcValue> {
+        anyhow::ensure!(
+            tool == secrets::holders::RESOLVE_TOOL,
+            "the secret holder transport carries only forwarded vault reads, not '{tool}'"
+        );
+        exec::call_member(peer, tool, args).await
+    }
 }
 
 #[async_trait::async_trait]
@@ -2128,6 +2149,7 @@ mod tests {
                 username: "tester".into(),
                 role: role.into(),
                 can_mutate,
+                tool_domain: None,
             }));
             let err = tool
                 .run_json(
@@ -3909,6 +3931,7 @@ mod mesh_snapshot_tests {
                     username: role.into(),
                     role: role.into(),
                     can_mutate: false,
+                    tool_domain: None,
                 },
             )
         };
@@ -3944,6 +3967,7 @@ mod mesh_snapshot_tests {
                     username: role.into(),
                     role: role.into(),
                     can_mutate: false,
+                    tool_domain: None,
                 },
             )
         };
@@ -3954,6 +3978,7 @@ mod mesh_snapshot_tests {
                 username: role.into(),
                 role: role.into(),
                 can_mutate: false,
+                tool_domain: None,
             }
             .satisfies(required);
             assert_eq!(may_read_alerts(&as_role(role)), admitted, "{role}");

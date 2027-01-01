@@ -224,6 +224,7 @@ mod tests {
             username: "scott".into(),
             role: "admin".into(),
             can_mutate: false,
+            tool_domain: None,
         }
     }
 

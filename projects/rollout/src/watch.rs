@@ -316,6 +316,7 @@ pub(crate) fn current_authority()
             username: user.username,
             role: user.role,
             can_mutate: true,
+            tool_domain: None,
         },
     )))
 }

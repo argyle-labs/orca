@@ -12,7 +12,10 @@ path = "src/lib.rs"
 [dependencies]
 orca = { workspace = true }
 container-runtime = { workspace = true, features = ["in-process"] }
+serde = { workspace = true }
 serde_json = { workspace = true }
+secrets = { workspace = true }
+db = { workspace = true, default-features = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
@@ -28,6 +31,7 @@ notifications = { workspace = true }
 clap = { workspace = true }
 
 [dev-dependencies]
+db = { workspace = true, features = ["test-util"] }
 plugin-abi = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 serial_test = { workspace = true }

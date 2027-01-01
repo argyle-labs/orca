@@ -706,6 +706,7 @@ mod tests {
             restart_count,
             exit_code,
             startup: None,
+            security: container_runtime::ContainerSecurity::default(),
         }
     }
 
@@ -727,6 +728,7 @@ mod tests {
             restart_count: 0,
             exit_code: None,
             startup: None,
+            security: container_runtime::ContainerSecurity::default(),
         }
     }
 

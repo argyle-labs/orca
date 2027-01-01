@@ -82,6 +82,7 @@ fn host_operator_under(orca_home: &std::path::Path) -> Option<contract::CallerId
         username: row.username,
         role: row.role,
         can_mutate: row.can_mutate,
+        tool_domain: None,
     })
 }
 

@@ -33,13 +33,16 @@ Errors go to stderr with a non-zero exit code.
 | [`orca areas`](areas.md) | Manage areas |
 | [`orca automations`](automations.md) | Manage automations |
 | [`orca certs`](certs.md) | Manage certs |
+| [`orca ci-runners`](ci-runners.md) | Manage ci-runners |
 | [`orca daemon`](daemon.md) | Run the orca daemon (REST, MCP and mesh) in the foreground. |
 | [`orca db`](db.md) | Schema migrations generated from the declared tables |
 | [`orca dev`](dev.md) | Manage dev |
 | [`orca dev-park`](dev-park.md) | Start an in-process dev server that parks the stable daemon on the port and reclaims it on exit. The isolated working-checkout overlay is the `dev` resource. |
 | [`orca dev-serve`](dev-serve.md) | Serve a locally built linux binary so fleet members can hot-reload it. |
 | [`orca devices`](devices.md) | Manage devices |
+| [`orca disk-guard`](disk-guard.md) | Manage disk-guard |
 | [`orca docs`](docs.md) | Generate the REST, MCP, CLI and seam references |
+| [`orca hardening-policies`](hardening-policies.md) | Manage hardening-policies |
 | [`orca hook`](hook.md) | Handlers invoked by agent host hooks (session-start, bash-guard, pii-scan, …) |
 | [`orca install`](install.md) | Install orca on this host: binary, PKI, agent hosts and the daemon supervisor |
 | [`orca instances`](instances.md) | Manage instances |
@@ -53,6 +56,7 @@ Errors go to stderr with a non-zero exit code.
 | [`orca releases`](releases.md) | Manage releases |
 | [`orca routes`](routes.md) | Manage routes |
 | [`orca rules`](rules.md) | Manage rules |
+| [`orca secret-holders`](secret-holders.md) | Manage secret-holders |
 | [`orca secrets`](secrets.md) | Manage secrets |
 | [`orca serve`](serve.md) | Start the orca web server (docs + services UI) |
 | [`orca sessions`](sessions.md) | Manage sessions |

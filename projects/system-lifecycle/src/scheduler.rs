@@ -54,6 +54,7 @@ fn job_caller(row: &db::config_store::ConfigRow) -> Result<contract::CallerIdent
             username: user.username,
             role,
             can_mutate: false,
+            tool_domain: None,
     })
     })
 }

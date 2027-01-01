@@ -8,6 +8,8 @@ pub struct CallerIdentity {
     pub role: String,
     #[orca(default)]
     pub can_mutate: bool,
+    #[orca(default)]
+    pub tool_domain: Option<crate::tool_domain::ToolDomain>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +100,7 @@ mod tests {
             username: "n".into(),
             role: role.into(),
             can_mutate: false,
+            tool_domain: None,
         }
     }
 
@@ -117,6 +120,7 @@ mod tests {
             username: "scott".into(),
             role: "admin".into(),
             can_mutate: false,
+            tool_domain: None,
         };
         let d = c.clone();
         assert_eq!(d.user_id, "u1");
@@ -140,6 +144,7 @@ mod tests {
                         username: "scott".into(),
                         role: "admin".into(),
                         can_mutate: false,
+                        tool_domain: None,
                     }),
                     correlation_id: None,
                 },

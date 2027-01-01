@@ -109,6 +109,21 @@ Resolve each `{{ secret "name" }}` in an env file through a reveal on the local 
 | `--env-file` | `ENV-FILE` | yes |  | Lines of NAME=<scheme>://... or NAME={{ secret "name" }}. |
 | `<COMMAND>` | `COMMAND...` | yes |  | Command to run, after `--`. |
 
+## `orca secrets upsert`
+
+Create or replace secrets by its natural key; `dryRun` returns the plan.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--name` | `NAME` | yes |  |  |
+| `--source` | `SOURCE` | no | `inline` | The source holding the value; `inline` when omitted. |
+| `--path` | `PATH` | no |  | The value's path in its source; required for every source but `inline`. |
+| `--value` | `VALUE` | no |  | The value of an `inline` secret. Write-only: it is never returned. |
+| `--description` | `DESCRIPTION` | no |  |  |
+| `--grant` | `GRANTS...` | no |  | Who may read the value. |
+| `--value-stdin` | `flag` | no | `false` | Read this value from stdin, keeping it out of argv; preferred. |
+
 ## Example
 
 ```sh

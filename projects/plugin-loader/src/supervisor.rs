@@ -1732,6 +1732,7 @@ mod tests {
             username: username.into(),
             role: role.into(),
             can_mutate: true,
+            tool_domain: None,
         }));
         spec::surfaces::Invocation::from_ctx(&ctx).unwrap()
     }

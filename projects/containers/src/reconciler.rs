@@ -1206,6 +1206,7 @@ mod tests {
                     source: PathBuf::from(src),
                     target: PathBuf::from("/data"),
                     read_only: false,
+                    source_class: container_runtime::MountSourceClass::Bind,
                 })
                 .collect(),
             ports: Vec::<ContainerPort>::new(),
@@ -1214,6 +1215,7 @@ mod tests {
             restart_count: 0,
             exit_code,
             startup: None,
+            security: container_runtime::ContainerSecurity::default(),
         }
     }
 
@@ -2263,6 +2265,7 @@ mod tests {
             restart_count: 0,
             exit_code: None,
             startup: None,
+            security: container_runtime::ContainerSecurity::default(),
         }
     }
 

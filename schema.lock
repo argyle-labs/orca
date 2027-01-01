@@ -1,3 +1,335 @@
+[table.account_holders]
+indexes = []
+triggers = []
+
+[[table.account_holders.columns]]
+name = "account_id"
+type = "text"
+nullable = false
+constraint = "key"
+references = "accounts(id)"
+
+[[table.account_holders.columns]]
+name = "consumer_unit_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.account_holders.columns]]
+name = "provider"
+type = "text"
+nullable = false
+
+[[table.account_holders.columns]]
+name = "setting"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.account_holders.columns]]
+name = "created_at"
+type = "integer"
+nullable = false
+
+[table.account_rotations]
+triggers = []
+
+[[table.account_rotations.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.account_rotations.columns]]
+name = "account_id"
+type = "text"
+nullable = false
+
+[[table.account_rotations.columns]]
+name = "secret_ref"
+type = "text"
+nullable = false
+
+[[table.account_rotations.columns]]
+name = "step"
+type = "text"
+nullable = false
+
+[[table.account_rotations.columns]]
+name = "status"
+type = "text"
+nullable = false
+
+[[table.account_rotations.columns]]
+name = "error"
+type = "text"
+nullable = true
+
+[[table.account_rotations.columns]]
+name = "started_at"
+type = "integer"
+nullable = false
+
+[[table.account_rotations.columns]]
+name = "updated_at"
+type = "integer"
+nullable = false
+
+[[table.account_rotations.indexes]]
+name = "idx_account_rotations_running_account"
+columns = ["account_id"]
+unique = true
+filter = "status = 'running'"
+
+[[table.account_rotations.indexes]]
+name = "idx_account_rotations_running_secret"
+columns = ["secret_ref"]
+unique = true
+filter = "status = 'running'"
+
+[table.accounts]
+triggers = []
+
+[[table.accounts.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.accounts.columns]]
+name = "unit_id"
+type = "text"
+nullable = false
+
+[[table.accounts.columns]]
+name = "name"
+type = "text"
+nullable = false
+
+[[table.accounts.columns]]
+name = "kind"
+type = "text"
+nullable = false
+
+[[table.accounts.columns]]
+name = "provider"
+type = "text"
+nullable = false
+
+[[table.accounts.columns]]
+name = "roles"
+type = "text"
+nullable = false
+default = "'[]'"
+
+[[table.accounts.columns]]
+name = "secret_ref"
+type = "text"
+nullable = false
+constraint = "unique"
+
+[[table.accounts.columns]]
+name = "managed"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.accounts.columns]]
+name = "enabled"
+type = "integer"
+nullable = false
+default = "1"
+
+[[table.accounts.columns]]
+name = "state"
+type = "text"
+nullable = false
+
+[[table.accounts.columns]]
+name = "tags"
+type = "text"
+nullable = false
+default = "'[]'"
+
+[[table.accounts.columns]]
+name = "created_at"
+type = "integer"
+nullable = false
+
+[[table.accounts.columns]]
+name = "updated_at"
+type = "integer"
+nullable = false
+
+[[table.accounts.columns]]
+name = "owner_user_id"
+type = "text"
+nullable = true
+
+[[table.accounts.indexes]]
+name = "idx_accounts_unit"
+columns = ["unit_id"]
+unique = false
+
+[table.api_tokens]
+triggers = []
+
+[[table.api_tokens.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.api_tokens.columns]]
+name = "name"
+type = "text"
+nullable = false
+constraint = "unique"
+
+[[table.api_tokens.columns]]
+name = "token_hash"
+type = "text"
+nullable = false
+constraint = "unique"
+
+[[table.api_tokens.columns]]
+name = "role"
+type = "text"
+nullable = false
+
+[[table.api_tokens.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+
+[[table.api_tokens.columns]]
+name = "last_used_at"
+type = "text"
+nullable = true
+
+[[table.api_tokens.columns]]
+name = "expires_at"
+type = "text"
+nullable = true
+
+[[table.api_tokens.columns]]
+name = "user_id"
+type = "text"
+nullable = true
+
+[[table.api_tokens.columns]]
+name = "can_mutate"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.api_tokens.indexes]]
+name = "idx_api_tokens_hash"
+columns = ["token_hash"]
+unique = false
+
+[table.bootstrap_token]
+indexes = []
+triggers = []
+
+[[table.bootstrap_token.columns]]
+name = "id"
+type = "integer"
+nullable = false
+constraint = "key"
+
+[[table.bootstrap_token.columns]]
+name = "token_hash"
+type = "text"
+nullable = false
+
+[[table.bootstrap_token.columns]]
+name = "created_at"
+type = "integer"
+nullable = false
+
+[[table.bootstrap_token.columns]]
+name = "used_at"
+type = "integer"
+nullable = true
+
+[table.claim_identity]
+triggers = []
+
+[[table.claim_identity.columns]]
+name = "provider"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.claim_identity.columns]]
+name = "provider_instance"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.claim_identity.columns]]
+name = "kind"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.claim_identity.columns]]
+name = "native_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.claim_identity.columns]]
+name = "uuid"
+type = "text"
+nullable = false
+
+[[table.claim_identity.columns]]
+name = "minted_at"
+type = "integer"
+nullable = false
+
+[[table.claim_identity.indexes]]
+name = "idx_claim_identity_uuid"
+columns = ["uuid"]
+unique = false
+
+[table.container_hardening_policies]
+indexes = []
+triggers = []
+
+[[table.container_hardening_policies.columns]]
+name = "scope"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.container_hardening_policies.columns]]
+name = "policy"
+type = "text"
+nullable = false
+
+[[table.container_hardening_policies.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+
+[table.credential_generation]
+indexes = []
+triggers = []
+
+[[table.credential_generation.columns]]
+name = "id"
+type = "integer"
+nullable = false
+constraint = "key"
+
+[[table.credential_generation.columns]]
+name = "generation"
+type = "integer"
+nullable = false
+
 [table.device_claims]
 indexes = []
 triggers = []
@@ -28,8 +360,6 @@ name = "id"
 type = "text"
 nullable = false
 
-[table.doc_ignore_patterns]
-
 [[table.doc_ignore_patterns.columns]]
 name = "pattern"
 type = "text"
@@ -55,8 +385,6 @@ unique = true
 [[table.doc_ignore_patterns.triggers]]
 name = "doc_ignore_patterns_uuidv7_autofill"
 sql = "CREATE TRIGGER doc_ignore_patterns_uuidv7_autofill AFTER INSERT ON doc_ignore_patterns WHEN NEW.uuidv7 IS NULL BEGIN UPDATE doc_ignore_patterns SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
-
-[table.doc_roots]
 
 [[table.doc_roots.columns]]
 name = "name"
@@ -179,7 +507,113 @@ name = "instances_plugin_name"
 columns = ["plugin", "name"]
 unique = true
 
-[table.llm_providers]
+[table.invite_redemptions]
+triggers = []
+
+[[table.invite_redemptions.columns]]
+name = "invite_id"
+type = "text"
+nullable = false
+constraint = "key"
+references = "invites(id) ON DELETE CASCADE"
+
+[[table.invite_redemptions.columns]]
+name = "user_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.invite_redemptions.columns]]
+name = "username"
+type = "text"
+nullable = false
+
+[[table.invite_redemptions.columns]]
+name = "redeemed_at"
+type = "integer"
+nullable = false
+
+[[table.invite_redemptions.indexes]]
+name = "idx_invite_redemptions_invite"
+columns = ["invite_id"]
+unique = false
+
+[table.invites]
+indexes = []
+triggers = []
+
+[[table.invites.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.invites.columns]]
+name = "token_hash"
+type = "text"
+nullable = false
+constraint = "unique"
+
+[[table.invites.columns]]
+name = "created_by"
+type = "text"
+nullable = false
+
+[[table.invites.columns]]
+name = "created_by_name"
+type = "text"
+nullable = false
+
+[[table.invites.columns]]
+name = "note"
+type = "text"
+nullable = true
+
+[[table.invites.columns]]
+name = "grants"
+type = "text"
+nullable = false
+
+[[table.invites.columns]]
+name = "send_to_kind"
+type = "text"
+nullable = true
+
+[[table.invites.columns]]
+name = "send_to"
+type = "text"
+nullable = true
+
+[[table.invites.columns]]
+name = "device_access"
+type = "text"
+nullable = true
+
+[[table.invites.columns]]
+name = "max_uses"
+type = "integer"
+nullable = false
+
+[[table.invites.columns]]
+name = "uses"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.invites.columns]]
+name = "created_at"
+type = "integer"
+nullable = false
+
+[[table.invites.columns]]
+name = "expires_at"
+type = "integer"
+nullable = false
+
+[[table.invites.columns]]
+name = "revoked_at"
+type = "integer"
+nullable = true
 
 [[table.llm_providers.columns]]
 name = "name"
@@ -344,6 +778,21 @@ unique = true
 name = "models_uuidv7_autofill"
 sql = "CREATE TRIGGER models_uuidv7_autofill AFTER INSERT ON models WHEN NEW.uuidv7 IS NULL BEGIN UPDATE models SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
 
+[table.passkey_verified_counts]
+indexes = []
+triggers = []
+
+[[table.passkey_verified_counts.columns]]
+name = "passkey_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.passkey_verified_counts.columns]]
+name = "sign_count"
+type = "integer"
+nullable = false
+
 [table.profile_credentials]
 indexes = []
 triggers = []
@@ -450,29 +899,6 @@ unique = true
 name = "idx_profiles_owner"
 columns = ["owner_user_id"]
 unique = false
-
-[table.user_active_profile]
-indexes = []
-triggers = []
-
-[[table.user_active_profile.columns]]
-name = "user_id"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.user_active_profile.columns]]
-name = "profile_id"
-type = "text"
-nullable = false
-constraint = "index"
-references = "profiles(id) ON DELETE CASCADE"
-
-[[table.user_active_profile.columns]]
-name = "updated_at"
-type = "text"
-nullable = false
-default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
 
 [table.rollout_audit]
 triggers = []
@@ -689,440 +1115,87 @@ name = "checked_at"
 type = "text"
 nullable = false
 
-[table.credential_generation]
+[table.secret_holder_attestations]
 indexes = []
 triggers = []
 
-[[table.credential_generation.columns]]
-name = "id"
-type = "integer"
+[[table.secret_holder_attestations.columns]]
+name = "system_id"
+type = "text"
 nullable = false
 constraint = "key"
 
-[[table.credential_generation.columns]]
-name = "generation"
+[[table.secret_holder_attestations.columns]]
+name = "isolated"
 type = "integer"
 nullable = false
+constraint = "index"
 
-[table.bootstrap_token]
-indexes = []
-triggers = []
-
-[[table.bootstrap_token.columns]]
-name = "id"
-type = "integer"
-nullable = false
-constraint = "key"
-
-[[table.bootstrap_token.columns]]
-name = "token_hash"
+[[table.secret_holder_attestations.columns]]
+name = "detail"
 type = "text"
 nullable = false
 
-[[table.bootstrap_token.columns]]
-name = "created_at"
-type = "integer"
+[[table.secret_holder_attestations.columns]]
+name = "audited_at"
+type = "text"
 nullable = false
 
-[[table.bootstrap_token.columns]]
-name = "used_at"
-type = "integer"
-nullable = true
-
-[table.api_tokens]
+[table.secret_holders]
+indexes = []
 triggers = []
 
-[[table.api_tokens.columns]]
+[[table.secret_holders.columns]]
 name = "id"
 type = "text"
 nullable = false
 constraint = "key"
 
-[[table.api_tokens.columns]]
+[[table.secret_holders.columns]]
+name = "vault"
+type = "text"
+nullable = false
+constraint = "index"
+
+[[table.secret_holders.columns]]
+name = "backend"
+type = "text"
+nullable = false
+
+[[table.secret_holders.columns]]
+name = "system_id"
+type = "text"
+nullable = false
+
+[[table.secret_holders.columns]]
+name = "declared_at"
+type = "text"
+nullable = false
+
+[table.secret_ref_index]
+indexes = []
+triggers = []
+
+[[table.secret_ref_index.columns]]
 name = "name"
 type = "text"
 nullable = false
-constraint = "unique"
+constraint = "key"
 
-[[table.api_tokens.columns]]
-name = "token_hash"
-type = "text"
-nullable = false
-constraint = "unique"
-
-[[table.api_tokens.columns]]
-name = "role"
+[[table.secret_ref_index.columns]]
+name = "backend"
 type = "text"
 nullable = false
 
-[[table.api_tokens.columns]]
-name = "created_at"
+[[table.secret_ref_index.columns]]
+name = "ref_path"
 type = "text"
 nullable = false
 
-[[table.api_tokens.columns]]
-name = "last_used_at"
+[[table.secret_ref_index.columns]]
+name = "description"
 type = "text"
 nullable = true
-
-[[table.api_tokens.columns]]
-name = "expires_at"
-type = "text"
-nullable = true
-
-[[table.api_tokens.columns]]
-name = "user_id"
-type = "text"
-nullable = true
-
-[[table.api_tokens.columns]]
-name = "can_mutate"
-type = "integer"
-nullable = false
-default = "0"
-
-[[table.api_tokens.indexes]]
-name = "idx_api_tokens_hash"
-columns = ["token_hash"]
-unique = false
-
-[table.invites]
-indexes = []
-triggers = []
-
-[[table.invites.columns]]
-name = "id"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.invites.columns]]
-name = "token_hash"
-type = "text"
-nullable = false
-constraint = "unique"
-
-[[table.invites.columns]]
-name = "created_by"
-type = "text"
-nullable = false
-
-[[table.invites.columns]]
-name = "created_by_name"
-type = "text"
-nullable = false
-
-[[table.invites.columns]]
-name = "note"
-type = "text"
-nullable = true
-
-[[table.invites.columns]]
-name = "grants"
-type = "text"
-nullable = false
-
-[[table.invites.columns]]
-name = "send_to_kind"
-type = "text"
-nullable = true
-
-[[table.invites.columns]]
-name = "send_to"
-type = "text"
-nullable = true
-
-[[table.invites.columns]]
-name = "device_access"
-type = "text"
-nullable = true
-
-[[table.invites.columns]]
-name = "max_uses"
-type = "integer"
-nullable = false
-
-[[table.invites.columns]]
-name = "uses"
-type = "integer"
-nullable = false
-default = "0"
-
-[[table.invites.columns]]
-name = "created_at"
-type = "integer"
-nullable = false
-
-[[table.invites.columns]]
-name = "expires_at"
-type = "integer"
-nullable = false
-
-[[table.invites.columns]]
-name = "revoked_at"
-type = "integer"
-nullable = true
-
-[table.invite_redemptions]
-triggers = []
-
-[[table.invite_redemptions.columns]]
-name = "invite_id"
-type = "text"
-nullable = false
-constraint = "key"
-references = "invites(id) ON DELETE CASCADE"
-
-[[table.invite_redemptions.columns]]
-name = "user_id"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.invite_redemptions.columns]]
-name = "username"
-type = "text"
-nullable = false
-
-[[table.invite_redemptions.columns]]
-name = "redeemed_at"
-type = "integer"
-nullable = false
-
-[[table.invite_redemptions.indexes]]
-name = "idx_invite_redemptions_invite"
-columns = ["invite_id"]
-unique = false
-
-[table.passkey_verified_counts]
-indexes = []
-triggers = []
-
-[[table.passkey_verified_counts.columns]]
-name = "passkey_id"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.passkey_verified_counts.columns]]
-name = "sign_count"
-type = "integer"
-nullable = false
-
-[table.accounts]
-triggers = []
-
-[[table.accounts.columns]]
-name = "id"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.accounts.columns]]
-name = "unit_id"
-type = "text"
-nullable = false
-
-[[table.accounts.columns]]
-name = "name"
-type = "text"
-nullable = false
-
-[[table.accounts.columns]]
-name = "kind"
-type = "text"
-nullable = false
-
-[[table.accounts.columns]]
-name = "provider"
-type = "text"
-nullable = false
-
-[[table.accounts.columns]]
-name = "roles"
-type = "text"
-nullable = false
-default = "'[]'"
-
-[[table.accounts.columns]]
-name = "secret_ref"
-type = "text"
-nullable = false
-constraint = "unique"
-
-[[table.accounts.columns]]
-name = "managed"
-type = "integer"
-nullable = false
-default = "0"
-
-[[table.accounts.columns]]
-name = "enabled"
-type = "integer"
-nullable = false
-default = "1"
-
-[[table.accounts.columns]]
-name = "state"
-type = "text"
-nullable = false
-
-[[table.accounts.columns]]
-name = "tags"
-type = "text"
-nullable = false
-default = "'[]'"
-
-[[table.accounts.columns]]
-name = "created_at"
-type = "integer"
-nullable = false
-
-[[table.accounts.columns]]
-name = "updated_at"
-type = "integer"
-nullable = false
-
-[[table.accounts.columns]]
-name = "owner_user_id"
-type = "text"
-nullable = true
-
-[[table.accounts.indexes]]
-name = "idx_accounts_unit"
-columns = ["unit_id"]
-unique = false
-
-[table.account_holders]
-indexes = []
-triggers = []
-
-[[table.account_holders.columns]]
-name = "account_id"
-type = "text"
-nullable = false
-constraint = "key"
-references = "accounts(id)"
-
-[[table.account_holders.columns]]
-name = "consumer_unit_id"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.account_holders.columns]]
-name = "provider"
-type = "text"
-nullable = false
-
-[[table.account_holders.columns]]
-name = "setting"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.account_holders.columns]]
-name = "created_at"
-type = "integer"
-nullable = false
-
-[table.account_rotations]
-triggers = []
-
-[[table.account_rotations.columns]]
-name = "id"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.account_rotations.columns]]
-name = "account_id"
-type = "text"
-nullable = false
-
-[[table.account_rotations.columns]]
-name = "secret_ref"
-type = "text"
-nullable = false
-
-[[table.account_rotations.columns]]
-name = "step"
-type = "text"
-nullable = false
-
-[[table.account_rotations.columns]]
-name = "status"
-type = "text"
-nullable = false
-
-[[table.account_rotations.columns]]
-name = "error"
-type = "text"
-nullable = true
-
-[[table.account_rotations.columns]]
-name = "started_at"
-type = "integer"
-nullable = false
-
-[[table.account_rotations.columns]]
-name = "updated_at"
-type = "integer"
-nullable = false
-
-[[table.account_rotations.indexes]]
-name = "idx_account_rotations_running_account"
-columns = ["account_id"]
-unique = true
-filter = "status = 'running'"
-
-[[table.account_rotations.indexes]]
-name = "idx_account_rotations_running_secret"
-columns = ["secret_ref"]
-unique = true
-filter = "status = 'running'"
-
-[table.claim_identity]
-triggers = []
-
-[[table.claim_identity.columns]]
-name = "provider"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.claim_identity.columns]]
-name = "provider_instance"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.claim_identity.columns]]
-name = "kind"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.claim_identity.columns]]
-name = "native_id"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.claim_identity.columns]]
-name = "uuid"
-type = "text"
-nullable = false
-
-[[table.claim_identity.columns]]
-name = "minted_at"
-type = "integer"
-nullable = false
-
-[[table.claim_identity.indexes]]
-name = "idx_claim_identity_uuid"
-columns = ["uuid"]
-unique = false
 
 [table.settings]
 indexes = []
@@ -1143,3 +1216,26 @@ nullable = false
 name = "updated_at"
 type = "text"
 nullable = false
+
+[table.user_active_profile]
+indexes = []
+triggers = []
+
+[[table.user_active_profile.columns]]
+name = "user_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.user_active_profile.columns]]
+name = "profile_id"
+type = "text"
+nullable = false
+constraint = "index"
+references = "profiles(id) ON DELETE CASCADE"
+
+[[table.user_active_profile.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"

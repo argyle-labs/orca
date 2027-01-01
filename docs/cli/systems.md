@@ -217,6 +217,20 @@ List systems: paged, searchable, filterable and sortable.
 | `--dir` | `asc \| desc` | no | `asc` |  |
 | `--mesh` | `MESH` | no |  | Only rows whose home is this mesh. |
 
+## `orca systems migrate-runtime`
+
+Manage migrate-runtime
+
+### `orca systems migrate-runtime create`
+
+Record one of the migrate-runtime of systems by `id`.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--id` | `ID` | yes |  |  |
+| `--runtime` | `RUNTIME` | yes |  |  |
+
 ## `orca systems offers`
 
 Manage offers

@@ -2438,6 +2438,7 @@ mod tests {
                 let method = match entry.method {
                     HttpMethod::Post => "POST",
                     HttpMethod::Patch => "PATCH",
+                    HttpMethod::Put => "PUT",
                     HttpMethod::Delete => "DELETE",
                     HttpMethod::Get | HttpMethod::Any => "GET",
                 };

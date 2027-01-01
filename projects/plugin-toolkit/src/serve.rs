@@ -476,6 +476,7 @@ fn invoke_ctx(base: &ToolCtx, caller: Option<VerifiedCaller>, call_chain: Vec<St
         username: c.username,
         role: c.role,
         can_mutate: c.can_mutate,
+        tool_domain: None,
     });
     let mut ctx = base.clone();
     ctx.set_caller(caller.clone());

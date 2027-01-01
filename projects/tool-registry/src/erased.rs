@@ -202,6 +202,7 @@ pub fn test_ctx() -> ToolCtx {
         username: "test".into(),
         role: "super-admin".into(),
         can_mutate: true,
+        tool_domain: None,
     }));
     ctx
 }
@@ -1437,6 +1438,7 @@ mod tests {
             username: "tester".into(),
             role: role.into(),
             can_mutate,
+            tool_domain: None,
         }));
         c
     }

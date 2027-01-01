@@ -19,6 +19,7 @@ Set fields of settings; `dryRun` returns the plan.
 | `--auto-update` | `true \| false` | no |  |  |
 | `--config-repo` | `CONFIG_REPO` | no |  | The config repo to reconcile to. Setting it needs `super-admin` and a caller on this system. |
 | `--allowed-refs` | `ALLOWED_REFS` | no |  | Allowed ref prefixes per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system. |
+| `--vault-policies` | `VAULT_POLICIES` | no |  | Vault policies per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system. |
 | `--trusted-proxies` | `TRUSTED_PROXIES` | no |  | Proxy addresses or CIDR ranges, comma-separated, each no wider than /8 (IPv4) or /32 (IPv6); replaces the list. Needs `admin`. |
 | `--allow-public-proxies` | `flag` | no | `false` | Allow a trusted proxy outside private, loopback or link-local space. |
 | `--second-factor-policy` | `optional \| required-for-admins \| required-for-all` | no |  | Needs `super-admin`. |

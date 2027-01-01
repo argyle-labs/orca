@@ -171,7 +171,7 @@ pub(crate) fn audit_failure<T>(
 }
 
 async fn scrub_for(secret_ref: &str) -> Scrub {
-    match crate::secrets::get_secret(secret_ref).await {
+    match crate::secrets::get_secret(secret_ref, None).await {
         Ok((_, value)) => Scrub::of([&value]),
         Err(_) => Scrub::of([]),
     }
@@ -260,7 +260,7 @@ async fn create(draft: AccountDraft) -> Result<Account> {
         return Ok(account);
     }
     let created = async {
-        let (_, value) = crate::secrets::get_secret(&account.secret_ref).await?;
+        let (_, value) = crate::secrets::get_secret(&account.secret_ref, None).await?;
         let scrub = Scrub::of([&value]);
         rotate::provider_named(&account.provider)?
             .create(CreateRequest {

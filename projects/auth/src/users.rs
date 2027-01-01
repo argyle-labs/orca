@@ -1404,6 +1404,7 @@ mod tests {
             username: "root".into(),
             role: role.into(),
             can_mutate: false,
+            tool_domain: None,
         }));
         ctx
     }
@@ -1798,6 +1799,7 @@ mod tests {
                 username: "someone".into(),
                 role: "member".into(),
                 can_mutate: false,
+                tool_domain: None,
             }));
             claim_first(first(&token, "root"), &signed_in)
                 .await

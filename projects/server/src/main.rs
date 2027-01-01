@@ -419,7 +419,7 @@ async fn run() -> Result<()> {
         tee_keep: None,
     })?;
 
-    orca_server::daemon_client::HttpDaemonClient::install();
+    orca_server::daemon_client::HttpDaemonClient::install(env.token.clone());
     dispatch::init()?;
     system::init()?;
 

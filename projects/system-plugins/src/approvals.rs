@@ -210,6 +210,7 @@ mod tests {
             username: user.to_owned(),
             role: "admin".to_owned(),
             can_mutate: true,
+            tool_domain: None,
         }));
         ctx.set_step_up(step_up);
         ctx.register_service(FreshFactors {

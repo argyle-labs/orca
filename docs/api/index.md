@@ -67,8 +67,11 @@ ships as `/v2`.
 | [`areas`](areas.md) | A home, a floor or a room, linked to the area it is in by `parentId`. Writing one applies it through every registered area provider. |
 | [`automations`](automations.md) | An automation kept by an automation provider. Writing one applies it through every registered automation provider. |
 | [`certs`](certs.md) | A certificate in this host's PKI directory. Keys are never returned, only their path. |
+| [`ci-runners`](ci-runners.md) | An act_runner declared as a rootless Podman workload. Jobs run in a nested rootless Podman inside the container; the host socket is never mounted and the cache lives on one declared path under a budget that the disk guard prunes. |
 | [`dev`](dev.md) | The isolated dev overlay on this system: a daemon built from a working checkout on its own home and port, beside the untouched prod daemon. |
 | [`devices`](devices.md) | A physical or network device, merged across every provider that reports it by its stable identities. |
+| [`disk-guard`](disk-guard.md) | The disk guard settings in effect on this system: free-space thresholds, cleanup, log rotation and the CI cache roots, budget and prune. |
+| [`hardening-policies`](hardening-policies.md) | A container hardening policy for the fleet, a class of systems or one member; the narrowest scope wins. |
 | [`instances`](instances.md) | One configured instance of a plugin's service: its config, checked against the schema the plugin declares, and its secrets as references. |
 | [`meshes`](meshes.md) | This mesh or a mesh linked to it. Each keeps its own CA, roster, raft group and admins; a link only carries scoped, signed grants each way. |
 | [`models`](models.md) | A model orca can talk to: where it runs, the provider's model name, and whether it is the default. |
@@ -78,6 +81,7 @@ ships as `/v2`.
 | [`releases`](releases.md) | One release of a repository on a registered release host. |
 | [`routes`](routes.md) | The names a workload is published under and the LAN address they point at. Writing one publishes its DNS records, proxy entries and port forwards through every registered realizer. |
 | [`rules`](rules.md) | A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides. |
+| [`secret-holders`](secret-holders.md) | A system declared to hold one vault's read-only token. Only a system whose hardening audit attests it isolated may hold one; every other system forwards its reads of that vault to a holder. |
 | [`secrets`](secrets.md) | A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal. |
 | [`sessions`](sessions.md) | The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan. |
 | [`settings`](settings.md) | The global settings of this mesh, one document. A system or workload can override `timezone` or `channel` on its own record. |
