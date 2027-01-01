@@ -293,7 +293,7 @@ the CI size budget:
 | `tokio` (full) + serve's tokio runtime | micro-executor (`futures::executor::block_on`) — all I/O is synchronous cap round-trips, so no reactor is needed; `tokio` → in-process-only feature | **C** ✅ (#45) |
 | `schemars` (tool/arg schemas) | bake manifest/backends/schema JSON as **build-time** string consts; `schemars` → build-dependency, not a runtime link | **D** ⏸ (deferred) |
 | `dispatch` pulling `axum`/`reqwest`; `clap` arg parsing | split dispatch so plugins link only a registry+invoke core; `clap` → in-process-only | **E** |
-| `rust_socketio`/`native-tls` (dockge) | `transport.open`/`send`/`recv` capability | **F** |
+| `stream-client`: `tokio-tungstenite`/`native-tls` (dockge) | `transport.open`/`send`/`recv` capability | **F** |
 
 Phase A (HTTP capability) is the highest-leverage — it removes the largest
 single chunk and unblocks measuring the rest. Phase B (progenitor) is the

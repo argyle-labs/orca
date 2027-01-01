@@ -51,6 +51,5 @@ workspace-members = [
 [traversal-excludes]
 third-party = [
     { name = "tikv-jemalloc-ctl" },
-    { name = "backoff" },
     { name = "lipsum" },
 ]

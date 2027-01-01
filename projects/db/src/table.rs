@@ -113,16 +113,7 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn matching(columns: &[(&str, Value)]) -> Result<Vec<R>> {
-        let clause = columns
-            .iter()
-            .enumerate()
-            .map(|(i, (col, _))| Ok(format!("{} = ?{}", checked::<R>(col)?, i + 1)))
-            .collect::<Result<Vec<_>>>()?;
-        let sql = if clause.is_empty() {
-            select::<R>()
-        } else {
-            format!("{} WHERE {}", select::<R>(), clause.join(" AND "))
-        };
+        let sql = format!("{}{}", select::<R>(), where_clause::<R>(columns)?);
         let values: Vec<Value> = columns.iter().map(|(_, v)| v.clone()).collect();
         Db::process().read(|conn| {
             let mut stmt = conn.prepare(&sql)?;
@@ -138,15 +129,26 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn insert(row: &R) -> Result<()> {
-        let sql = format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            R::TABLE,
-            R::WRITTEN.join(", "),
-            placeholders(R::WRITTEN.len())
-        );
         let values = row.written()?;
         Db::process().write(|conn| {
-            conn.execute(&sql, params_from_iter(values))?;
+            conn.execute(&insert_sql::<R>(), params_from_iter(values))?;
+            Ok(())
+        })
+    }
+
+    pub fn replace_matching(columns: &[(&str, Value)], rows: &[R]) -> Result<()> {
+        let delete = format!("DELETE FROM {}{}", R::TABLE, where_clause::<R>(columns)?);
+        let keys: Vec<Value> = columns.iter().map(|(_, v)| v.clone()).collect();
+        let rows = rows
+            .iter()
+            .map(TableRow::written)
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Db::process().tx(|tx| {
+            tx.execute(&delete, params_from_iter(keys))?;
+            let mut insert = tx.prepare(&insert_sql::<R>())?;
+            for values in rows {
+                insert.execute(params_from_iter(values))?;
+            }
             Ok(())
         })
     }
@@ -459,6 +461,28 @@ fn checked<R: TableRow>(column: &str) -> Result<&'static str> {
         .copied()
         .find(|c| *c == column)
         .ok_or_else(|| anyhow::anyhow!("`{column}` is not a column of {}", R::TABLE))
+}
+
+fn where_clause<R: TableRow>(columns: &[(&str, Value)]) -> Result<String> {
+    let clause = columns
+        .iter()
+        .enumerate()
+        .map(|(i, (col, _))| Ok(format!("{} = ?{}", checked::<R>(col)?, i + 1)))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(if clause.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clause.join(" AND "))
+    })
+}
+
+fn insert_sql<R: TableRow>() -> String {
+    format!(
+        "INSERT INTO {} ({}) VALUES ({})",
+        R::TABLE,
+        R::WRITTEN.join(", "),
+        placeholders(R::WRITTEN.len())
+    )
 }
 
 fn placeholders(n: usize) -> String {

@@ -60,7 +60,6 @@ model = { workspace = true }
 conversation = { workspace = true }
 acquisition = { workspace = true }
 container-runtime = { workspace = true }
-db-remote = { workspace = true }
 deploy-target = { workspace = true }
 fleet-config = { workspace = true }
 graphql = { workspace = true }

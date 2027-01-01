@@ -124,8 +124,9 @@ impl std::fmt::Debug for UserInvite {
         tokens = UserTokenSecret,
         credentials = crate::accounts::credential::UserCredential,
         second_factor = crate::second_factor::UserSecondFactor,
+        recovery_codes = crate::recovery_codes::UserRecoveryCodes,
     ),
-    step_up(credentials, second_factor),
+    step_up(credentials, second_factor, recovery_codes),
     second_factor(credentials),
 )]
 pub struct OrcaUser {
@@ -499,10 +500,10 @@ fn token_minter(ctx: &ToolCtx) -> anyhow::Result<Option<CallerIdentity>> {
 
 fn within(tool: &str, role: RoleName, ceiling: &str) -> anyhow::Result<()> {
     if role_rank(role.as_str()) > role_rank(ceiling) {
-        return Err(contract::refusal::denied(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             tool,
             &format!("role `{}` outranks `{ceiling}`", role.as_str()),
-        )
+        ))
         .into());
     }
     Ok(())
@@ -510,10 +511,10 @@ fn within(tool: &str, role: RoleName, ceiling: &str) -> anyhow::Result<()> {
 
 fn outranked(tool: &str, target: &OrcaUser, caller: &CallerIdentity) -> anyhow::Result<()> {
     if role_rank(target.role.as_str()) > role_rank(&caller.role) {
-        return Err(contract::refusal::denied(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             tool,
             &format!("user `{}` outranks role `{}`", target.username, caller.role),
-        )
+        ))
         .into());
     }
     Ok(())
@@ -1055,10 +1056,10 @@ impl SubResource for UserTokenSecret {
             if let Some(caller) = &caller {
                 let outranks = role_rank(&caller.role) > role_rank(user.role.as_str());
                 if caller.user_id != key.id.as_str() && !outranks {
-                    return Err(contract::refusal::denied(
+                    return Err(contract::OrcaError::forbidden(contract::refusal::deny(
                         Self::TOOL.name,
                         "a token is minted for yourself or for a user you outrank",
-                    )
+                    ))
                     .into());
                 }
                 within(Self::TOOL.name, body.role, &caller.role)?;

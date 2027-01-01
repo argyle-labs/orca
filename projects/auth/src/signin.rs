@@ -37,6 +37,8 @@ pub static INVITE_FAILURES: LazyLock<InviteThrottle> = LazyLock::new(InviteThrot
 
 static CODE_FAILURES: LazyLock<InviteThrottle> = LazyLock::new(InviteThrottle::default);
 
+static SECOND_FACTOR_FAILURES: LazyLock<InviteThrottle> = LazyLock::new(InviteThrottle::default);
+
 #[orca::object(
     args,
     copy,
@@ -91,6 +93,11 @@ pub struct OrcaSession {
     pub redirect: Option<String>,
     #[orca(optional, description = "The active profile.")]
     pub profile: Option<String>,
+    #[orca(
+        default,
+        description = "The second-factor policy covers this user and no factor is enrolled yet."
+    )]
+    pub second_factor_required: bool,
 }
 
 #[orca::object(args, no_default, description = "Address the caller's own session.")]
@@ -201,21 +208,39 @@ impl std::fmt::Debug for SessionProof {
 
 #[orca::object(
     args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "How a second factor is proven. `totp` takes an authenticator code; `recovery_code` spends one recovery code."
+)]
+pub enum SecondFactorMethod {
+    Totp,
+    RecoveryCode,
+}
+
+#[orca::object(
+    args,
     no_debug,
     no_default,
-    description = "A second-factor proof from an enrolled provider."
+    description = "A second-factor proof: a `code` for its `method`."
 )]
 pub struct SecondFactorProof {
+    #[arg(long, value_enum)]
+    pub method: SecondFactorMethod,
     #[arg(long)]
-    #[orca(description = "Write-only: it is never returned.")]
+    #[orca(
+        optional,
+        description = "A TOTP or recovery code. Write-only: it is never returned."
+    )]
     #[schemars(extend("x-orca-secret" = true))]
-    pub proof: String,
+    pub code: Option<String>,
 }
 
 impl std::fmt::Debug for SecondFactorProof {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SecondFactorProof")
-            .field("proof", &"<redacted>")
+            .field("method", &self.method)
+            .field("code", &self.code.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -377,6 +402,7 @@ fn signed_in(kind: SessionKind, user: SessionUser<'_>) -> anyhow::Result<OrcaSes
         token: None,
         redirect: None,
         profile: None,
+        second_factor_required: false,
     })
 }
 
@@ -727,6 +753,9 @@ fn current(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
         session.insecure = row.flags.insecure;
     }
     session.profile = namespace::profiles::get_active(&conn, &caller.user_id)?;
+    session.second_factor_required = crate::second_factor::SecondFactorPolicy::load(&conn)
+        .covers(&caller.role)
+        && !crate::second_factor::enrolled(&conn, &caller.user_id)?;
     Ok(session)
 }
 
@@ -863,25 +892,46 @@ impl Resource for OrcaSession {
     }
 }
 
-static FRESH: LazyLock<Mutex<HashMap<String, (Option<Instant>, Option<Instant>)>>> =
-    LazyLock::new(Mutex::default);
+#[derive(Debug, Clone, Copy, Default)]
+struct Fresh {
+    step_up: Option<Instant>,
+    second_factor: Option<Instant>,
+    step_up_needs_second_factor: bool,
+}
 
-fn mark_fresh(session_id: &str, second_factor: bool) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proven {
+    Password { needs_second_factor: bool },
+    SecondFactor,
+}
+
+static FRESH: LazyLock<Mutex<HashMap<String, Fresh>>> = LazyLock::new(Mutex::default);
+
+fn live(at: Option<Instant>, now: Instant) -> bool {
+    at.is_some_and(|t| t > now)
+}
+
+fn record_fresh(fresh: &mut HashMap<String, Fresh>, session_id: &str, proven: Proven) {
     let now = Instant::now();
-    let until = now + FRESH_FACTOR_TTL;
-    let mut fresh = FRESH.locked();
-    fresh.retain(|_, (step_up, second)| {
-        step_up.is_some_and(|t| t > now) || second.is_some_and(|t| t > now)
-    });
+    let until = Some(now + FRESH_FACTOR_TTL);
+    fresh.retain(|_, f| live(f.step_up, now) || live(f.second_factor, now));
     if fresh.len() >= MAX_FRESH_SESSIONS && !fresh.contains_key(session_id) {
         fresh.clear();
     }
     let entry = fresh.entry(session_id.to_owned()).or_default();
-    if second_factor {
-        entry.1 = Some(until);
-    } else {
-        entry.0 = Some(until);
+    match proven {
+        Proven::Password {
+            needs_second_factor,
+        } => {
+            entry.step_up = until;
+            entry.step_up_needs_second_factor = needs_second_factor;
+        }
+        Proven::SecondFactor => entry.second_factor = until,
     }
+}
+
+fn mark_fresh(session_id: &str, proven: Proven) -> String {
+    record_fresh(&mut FRESH.locked(), session_id, proven);
     utils::time::now().plus(FRESH_FACTOR_TTL).to_rfc3339()
 }
 
@@ -890,9 +940,12 @@ fn fresh_factors(session_id: &str) -> FreshFactors {
     FRESH
         .locked()
         .get(session_id)
-        .map_or_else(FreshFactors::default, |(step_up, second)| FreshFactors {
-            step_up: step_up.is_some_and(|t| t > now),
-            second_factor: second.is_some_and(|t| t > now),
+        .map_or_else(FreshFactors::default, |f| {
+            let second_factor = live(f.second_factor, now);
+            FreshFactors {
+                step_up: live(f.step_up, now) && (second_factor || !f.step_up_needs_second_factor),
+                second_factor,
+            }
         })
 }
 
@@ -948,7 +1001,15 @@ impl SubResource for SessionStepUp {
             let (sid, caller) = session_for_action(ctx, &key)?;
             let conn = db::open_default()?;
             password_matches(&conn, ctx, &caller.username, &body.password)?;
-            let fresh_until = mark_fresh(&sid, false);
+            let needs_second_factor = crate::second_factor::SecondFactorPolicy::load(&conn)
+                .covers(&caller.role)
+                && crate::second_factor::enrolled(&conn, &caller.user_id)?;
+            let fresh_until = mark_fresh(
+                &sid,
+                Proven::Password {
+                    needs_second_factor,
+                },
+            );
             tracing::info!(target: "audit", user_id = %caller.user_id, "session stepped up");
             Ok(Mutation::Applied {
                 value: Self { fresh_until },
@@ -970,6 +1031,43 @@ impl std::fmt::Debug for SecondFactorProvider {
 
 inventory::collect!(SecondFactorProvider);
 
+fn code_of(body: &SecondFactorProof) -> anyhow::Result<&str> {
+    body.code
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .ok_or_else(|| OrcaError::invalid_field("code", "give the code"))
+}
+
+fn code_accepted(user_id: &str, body: &SecondFactorProof) -> anyhow::Result<bool> {
+    match body.method {
+        SecondFactorMethod::Totp => {
+            crate::second_factor::totp_accepted(&db::open_default()?, user_id, code_of(body)?)
+        }
+        SecondFactorMethod::RecoveryCode => crate::recovery_codes::redeem(user_id, code_of(body)?),
+    }
+}
+
+fn second_factor_proven(
+    throttle: &InviteThrottle,
+    user_id: &str,
+    ctx: &ToolCtx,
+    accepted: impl FnOnce() -> anyhow::Result<bool>,
+) -> anyhow::Result<Proven> {
+    if let CheckOutcome::Throttled { retry_after_secs } = throttle.refusal(user_id) {
+        return Err(throttled(
+            ctx,
+            "too many second-factor attempts",
+            retry_after_secs,
+        ));
+    }
+    if accepted()? {
+        return Ok(Proven::SecondFactor);
+    }
+    failure_counted(throttle, user_id, ctx)?;
+    Err(OrcaError::forbidden("second factor proof rejected").into())
+}
+
 impl SubResource for SessionSecondFactor {
     type Of = OrcaSession;
     type Body = SecondFactorProof;
@@ -983,27 +1081,22 @@ impl SubResource for SessionSecondFactor {
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             let (sid, caller) = session_for_action(ctx, &key)?;
-            let provider = inventory::iter::<SecondFactorProvider>
-                .into_iter()
-                .next()
-                .map_or(
-                    &contract::step_up::NoneProvider as &dyn contract::step_up::StepUp,
-                    |p| p.0,
-                );
-            contract::step_up::verify(
-                provider,
-                &contract::step_up::ApprovalCaller::User {
-                    user_id: caller.user_id.clone(),
-                },
-                contract::step_up::StepUpRequirement::StepUp,
-                Some(&body.proof),
-            )
-            .map_err(|refused| OrcaError::forbidden(refused.to_string()))?;
-            let fresh_until = mark_fresh(&sid, true);
-            tracing::info!(target: "audit", user_id = %caller.user_id, "session second factor verified");
-            Ok(Mutation::Applied {
-                value: Self { fresh_until },
-            })
+            let method = body.method;
+            match second_factor_proven(&SECOND_FACTOR_FAILURES, &caller.user_id, ctx, || {
+                code_accepted(&caller.user_id, &body)
+            }) {
+                Ok(proven) => {
+                    let fresh_until = mark_fresh(&sid, proven);
+                    tracing::info!(target: "audit", user_id = %caller.user_id, method = ?method, "session second factor verified");
+                    Ok(Mutation::Applied {
+                        value: Self { fresh_until },
+                    })
+                }
+                Err(e) => {
+                    tracing::warn!(target: "audit", user_id = %caller.user_id, method = ?method, error = %e, "session second factor refused");
+                    Err(e)
+                }
+            }
         })
     }
 }
@@ -1082,10 +1175,56 @@ mod tests {
 
     #[test]
     fn a_fresh_step_up_does_not_satisfy_a_second_factor() {
-        mark_fresh("s-step", false);
+        mark_fresh(
+            "s-step",
+            Proven::Password {
+                needs_second_factor: false,
+            },
+        );
         let fresh = fresh_factors("s-step");
         assert!(fresh.step_up);
         assert!(!fresh.second_factor);
+    }
+
+    #[test]
+    fn under_the_policy_a_password_step_up_waits_for_a_second_factor() {
+        mark_fresh(
+            "s-policy",
+            Proven::Password {
+                needs_second_factor: true,
+            },
+        );
+        assert!(!fresh_factors("s-policy").step_up);
+        mark_fresh("s-policy", Proven::SecondFactor);
+        let fresh = fresh_factors("s-policy");
+        assert!(fresh.step_up && fresh.second_factor);
+    }
+
+    #[test]
+    fn a_throttled_user_is_refused_before_any_code_is_checked() {
+        let throttle = InviteThrottle::with_limits(2, 16);
+        let ctx = ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
+        let mut checked = 0;
+        for _ in 0..2 {
+            let wrong = second_factor_proven(&throttle, "u-throttle", &ctx, || {
+                checked += 1;
+                Ok(false)
+            });
+            assert!(wrong.is_err());
+        }
+        let right = second_factor_proven(&throttle, "u-throttle", &ctx, || {
+            checked += 1;
+            Ok(true)
+        });
+        assert!(right.is_err());
+        assert_eq!(checked, 2);
+    }
+
+    #[test]
+    fn a_second_factor_alone_is_no_step_up() {
+        mark_fresh("s-totp", Proven::SecondFactor);
+        let fresh = fresh_factors("s-totp");
+        assert!(!fresh.step_up && fresh.second_factor);
     }
 
     #[test]

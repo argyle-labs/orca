@@ -15,19 +15,15 @@ workspace = true
 
 ### BEGIN HAKARI SECTION
 [dependencies]
-aho-corasick = { version = "1" }
 base64 = { version = "0.23" }
 bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "help", "std", "suggestions", "usage"] }
 const-oid = { version = "0.10", default-features = false, features = ["db"] }
-crc32fast = { version = "1" }
 derive_more = { version = "2", features = ["display", "error", "from", "try_into"] }
 digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
 either = { version = "1", features = ["use_std"] }
-fastrand = { version = "2" }
-flate2 = { version = "1", features = ["zlib-rs"] }
 form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3", features = ["sink"] }
 futures-core = { version = "0.3" }
@@ -45,31 +41,25 @@ log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 mime_guess = { version = "2" }
 mio = { version = "1", features = ["net", "os-ext"] }
-nix = { version = "0.31", default-features = false, features = ["fs", "socket", "user"] }
-num-integer = { version = "0.1", features = ["i128"] }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
 parking_lot = { version = "0.12", features = ["arc_lock"] }
 percent-encoding = { version = "2" }
-phf = { version = "0.13", features = ["macros"] }
 phf_shared = { version = "0.13", default-features = false, features = ["std"] }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
-regex-automata = { version = "0.4" }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "cookies", "form", "json", "multipart", "query", "rustls-no-provider", "stream"] }
 rustix = { version = "1", features = ["fs", "process", "system"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
-rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 schemars = { version = "1", features = ["uuid1"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
-simd-adler32 = { version = "0.3" }
+sha1 = { version = "0.11" }
 slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union", "write"] }
-socket2 = { version = "0.6", default-features = false, features = ["all"] }
 stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
 subtle = { version = "2", default-features = false, features = ["const-generics"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
@@ -79,15 +69,14 @@ time-core = { version = "0.1", default-features = false, features = ["large-date
 tinystr = { version = "0.8", features = ["zerovec"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "native-tls"] }
 tokio-util = { version = "0.7", features = ["codec", "io", "rt"] }
-toml_datetime = { version = "1", features = ["serde"] }
-toml_parser = { version = "1" }
 tracing = { version = "0.1", features = ["log"] }
 tracing-core = { version = "0.1" }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
 unic-langid-impl = { version = "0.9", default-features = false, features = ["serde"] }
 url = { version = "2", features = ["serde"] }
-uuid = { version = "1", features = ["serde", "v4", "v7"] }
-winnow = { version = "1" }
+uuid = { version = "1", features = ["v4", "v7"] }
 yoke = { version = "0.8", features = ["derive"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 zerofrom = { version = "0.1", default-features = false, features = ["alloc", "derive"] }
@@ -95,20 +84,16 @@ zeroize = { version = "1", features = ["serde"] }
 zerovec = { version = "0.11", default-features = false, features = ["alloc", "derive", "yoke"] }
 
 [build-dependencies]
-aho-corasick = { version = "1" }
 base64 = { version = "0.23" }
 bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "help", "std", "suggestions", "usage"] }
 const-oid = { version = "0.10", default-features = false, features = ["db"] }
-crc32fast = { version = "1" }
 derive_more = { version = "2", features = ["display", "error", "from", "try_into"] }
 derive_more-impl = { version = "2", features = ["display", "error", "from", "try_into"] }
 digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
 either = { version = "1", features = ["use_std"] }
-fastrand = { version = "2" }
-flate2 = { version = "1", features = ["zlib-rs"] }
 form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3", features = ["sink"] }
 futures-core = { version = "0.3" }
@@ -126,31 +111,25 @@ log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 mime_guess = { version = "2" }
 mio = { version = "1", features = ["net", "os-ext"] }
-nix = { version = "0.31", default-features = false, features = ["fs", "socket", "user"] }
-num-integer = { version = "0.1", features = ["i128"] }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
 parking_lot = { version = "0.12", features = ["arc_lock"] }
 percent-encoding = { version = "2" }
-phf = { version = "0.13", features = ["macros"] }
 phf_shared = { version = "0.13", default-features = false, features = ["std"] }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
-regex-automata = { version = "0.4" }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "cookies", "form", "json", "multipart", "query", "rustls-no-provider", "stream"] }
 rustix = { version = "1", features = ["fs", "process", "system"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
-rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 schemars = { version = "1", features = ["uuid1"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
-simd-adler32 = { version = "0.3" }
+sha1 = { version = "0.11" }
 slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union", "write"] }
-socket2 = { version = "0.6", default-features = false, features = ["all"] }
 stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
 subtle = { version = "2", default-features = false, features = ["const-generics"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "full"] }
@@ -161,15 +140,14 @@ time-core = { version = "0.1", default-features = false, features = ["large-date
 tinystr = { version = "0.8", features = ["zerovec"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "native-tls"] }
 tokio-util = { version = "0.7", features = ["codec", "io", "rt"] }
-toml_datetime = { version = "1", features = ["serde"] }
-toml_parser = { version = "1" }
 tracing = { version = "0.1", features = ["log"] }
 tracing-core = { version = "0.1" }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
 unic-langid-impl = { version = "0.9", default-features = false, features = ["serde"] }
 url = { version = "2", features = ["serde"] }
-uuid = { version = "1", features = ["serde", "v4", "v7"] }
-winnow = { version = "1" }
+uuid = { version = "1", features = ["v4", "v7"] }
 yoke = { version = "0.8", features = ["derive"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 zerofrom = { version = "0.1", default-features = false, features = ["alloc", "derive"] }
@@ -178,39 +156,46 @@ zerovec = { version = "0.11", default-features = false, features = ["alloc", "de
 
 [target.x86_64-unknown-linux-gnu.dependencies]
 futures-io = { version = "0.3" }
-hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy"] }
 idna = { version = "1" }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"] }
-nix = { version = "0.31", features = ["ioctl", "poll", "signal", "term"] }
+nix = { version = "0.31", features = ["fs", "ioctl", "poll", "signal", "socket", "term", "user"] }
 rustix = { version = "1", default-features = false, features = ["event", "net", "param", "pipe", "thread", "time"] }
-simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
 tower-http = { version = "0.6", features = ["cors", "follow-redirect"] }
+uuid = { version = "1", default-features = false, features = ["serde"] }
+winnow = { version = "1" }
 zbus_utils = { version = "6" }
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 cc = { version = "1", default-features = false, features = ["parallel"] }
 futures-io = { version = "0.3" }
-hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy"] }
 idna = { version = "1" }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"] }
-nix = { version = "0.31", features = ["ioctl", "poll", "signal", "term"] }
+nix = { version = "0.31", features = ["fs", "ioctl", "poll", "signal", "socket", "term", "user"] }
 rustix = { version = "1", default-features = false, features = ["event", "net", "param", "pipe", "thread", "time"] }
-simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", default-features = false, features = ["fold"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
 tower-http = { version = "0.6", features = ["cors", "follow-redirect"] }
+uuid = { version = "1", default-features = false, features = ["serde"] }
+winnow = { version = "1" }
 zbus_utils = { version = "6" }
 
 [target.aarch64-apple-darwin.dependencies]
 errno = { version = "0.3" }
-hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy"] }
 idna = { version = "1" }
-nix = { version = "0.31", features = ["event", "ioctl", "signal", "term"] }
+nix = { version = "0.31", features = ["event", "fs", "ioctl", "signal", "socket", "term", "user"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFArray", "CFBase", "CFData", "CFDate", "CFDictionary", "CFError", "CFNumber", "CFPlugInCOM", "CFRunLoop", "CFString", "CFURL", "CFUUID", "std"] }
 rustix = { version = "1", default-features = false, features = ["pipe"] }
-simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 tempfile = { version = "3" }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
 tower-http = { version = "0.6", features = ["cors", "follow-redirect"] }
@@ -218,12 +203,13 @@ tower-http = { version = "0.6", features = ["cors", "follow-redirect"] }
 [target.aarch64-apple-darwin.build-dependencies]
 cc = { version = "1", default-features = false, features = ["parallel"] }
 errno = { version = "0.3" }
-hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy"] }
 idna = { version = "1" }
-nix = { version = "0.31", features = ["event", "ioctl", "signal", "term"] }
+nix = { version = "0.31", features = ["event", "fs", "ioctl", "signal", "socket", "term", "user"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFArray", "CFBase", "CFData", "CFDate", "CFDictionary", "CFError", "CFNumber", "CFPlugInCOM", "CFRunLoop", "CFString", "CFURL", "CFUUID", "std"] }
 rustix = { version = "1", default-features = false, features = ["pipe"] }
-simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 tempfile = { version = "3" }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
 tower-http = { version = "0.6", features = ["cors", "follow-redirect"] }

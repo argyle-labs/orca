@@ -108,13 +108,13 @@ pub fn validate_grants(ids: &[String], inviter_role: &str) -> Result<Vec<&'stati
         bail!("an invite carries exactly one role grant");
     };
     if contract::roles::role_rank(role.role) > contract::roles::role_rank(inviter_role) {
-        return Err(contract::refusal::denied(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             "users.create",
             &format!(
                 "grant '{}' outranks the inviter's role '{inviter_role}'",
                 role.id
             ),
-        )
+        ))
         .into());
     }
     Ok(defs)

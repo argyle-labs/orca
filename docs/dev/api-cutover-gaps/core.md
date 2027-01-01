@@ -59,6 +59,30 @@ self-update).
 - callers: `dispatch::cli::catalog_json` (deleted with the plugin and unit CLI).
 - status: gap -> `?watch=true` streams.
 
+## `db-shared` store dialects (MySQL, Postgres)
+
+- source: `projects/db-shared` (`Store`, `Dialect`, `MysqlStore`, `PostgresStore`, `SqliteStore`, `migrate`, `provision_member_role`, `PoolPolicy`, breaker); test `projects/db-shared/tests/dialects.rs`; CI job `db-dialects` in `.github/workflows/ci.yml`
+- did: ran one migration source against SQLite, Postgres and MySQL behind a `Store` trait with pooled acquire/statement timeouts and a circuit breaker, and provisioned a per-member database role (`CREATE ROLE` on Postgres, `CREATE USER ... REQUIRE SUBJECT` on MySQL).
+- now: the crate is deleted. `mysql_async`, `mysql_common`, `tokio-postgres` and `postgres-protocol` are out of the graph. Orca stores data only in SQLite and raft.
+- callers: none outside its own tests and the CI job.
+- status: gap -> none planned; the authoritative store is openraft over SQLite.
+
+## Remote database schema viewer (`db-remote`, `schema_databases`)
+
+- source: `projects/db-remote` (`view::build_schema_response`, `view::build_schema_domains`, `types`, `tls_postgres`); `projects/db/src/schema_databases.rs`; `projects/db/src/startup.rs` (`migrate_toml_schema_databases_to_db`); table dropped by `projects/db/migrations/20261231000300__drop_schema_databases.up.sql`
+- did: introspected tables, columns and foreign keys of configured MySQL (native or `docker exec mysql`), Postgres and SQLite databases into `SchemaTab`s, with per-database TLS (`verify`, CA file, disabled) and domain files; imported `[schema.databases]` from `orca.toml`.
+- now: the crate, the `schema_databases` table and the `orca.toml` import are deleted. Existing rows are dropped by the migration.
+- callers: none; its tools were already off the surface and `server/src/link_all.rs` only linked the crate.
+- status: gap -> none planned.
+
+## `plugin_toolkit::socketio`
+
+- source: `projects/plugin-toolkit/src/socketio.rs` (`SocketConfig`, `SocketSession::{connect, connect_with, emit, emit_args, emit_ack, emit_ack_args, disconnect}`, `PushHandler`), feature `socketio` over `rust_socketio`
+- did: socket.io v4 client with untyped JSON emit, emit-with-ack and per-event push callbacks, optional invalid-cert TLS.
+- now: replaced by `plugin_toolkit::stream_client` (feature `stream-client`): `StreamClient<P: Protocol>` over `tokio-tungstenite` with typed events in and out, request/reply correlation, reconnect with backoff, bounded event and command buffers and `CancellationToken` cancellation. `SocketIo<In, Out>` is the engine.io v4 / socket.io adapter; events are serde enums tagged `event` with `args` content, acks decode through `StreamClient::ask`. `plugin-toolkit/src/delegated_ws.rs` stays separate: its socket is owned by the host (`plugin-loader/src/ws.rs`), not the plugin.
+- callers: `argyle-labs/dockge` (feature `socketio`); `argyle-labs/.github` `ci-image/warm/Cargo.toml` (feature `socketio`).
+- status: gap -> port dockge and the CI warm image to `stream-client` in the plugin cutover.
+
 # Fixed seam surfaces (dispatch)
 
 These had no OpenAPI entry; MCP and CLI only, plus `/api/v1/<tool>`. Each

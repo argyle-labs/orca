@@ -39,7 +39,6 @@ mod cron_dow;
 pub mod ports;
 pub mod schedule_owners;
 pub mod scheduler_runs;
-pub mod schema_databases;
 pub mod settings;
 pub mod snapshot;
 pub mod stable_ids;

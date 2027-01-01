@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
+use auth::second_factor::SecondFactorPolicy;
 use config_source::repo::{self, ConfigRepo, ConfigRepoUpsertArgs};
 use contract::api::{Mutation, NoFilter, NoSortKey, Singleton, parse_json};
 use contract::channel::Channel;
@@ -20,6 +21,7 @@ const CHANNEL: &str = "settings.channel";
 const AUTO_UPDATE: &str = "settings.auto_update";
 const LOCAL_ONLY_ROLE: RoleName = RoleName::SuperAdmin;
 const SECRET_SETTINGS_ROLE: RoleName = RoleName::Admin;
+const SECOND_FACTOR_SETTINGS_ROLE: RoleName = RoleName::SuperAdmin;
 
 fn is_iana_timezone(name: &str) -> bool {
     Tz::parse(name).is_some()
@@ -64,6 +66,8 @@ pub struct Settings {
         description = "Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` sign-in believes; empty trusts no proxy. Omitted below `admin`."
     )]
     pub trusted_proxies: String,
+    #[orca(default)]
+    pub second_factor_policy: SecondFactorPolicy,
 }
 
 #[orca::object(
@@ -111,6 +115,9 @@ pub struct SettingsChanges {
         description = "Allow a trusted proxy outside private, loopback or link-local space."
     )]
     pub allow_public_proxies: bool,
+    #[arg(long, value_enum)]
+    #[orca(optional, description = "Needs `super-admin`.")]
+    pub second_factor_policy: Option<SecondFactorPolicy>,
 }
 
 inventory::submit! {
@@ -157,6 +164,18 @@ impl Resource for Settings {
                     &format!(
                         "setting trusted proxies needs `{}`",
                         SECRET_SETTINGS_ROLE.as_str()
+                    ),
+                ))
+                .into());
+            }
+            if changes.second_factor_policy.is_some()
+                && !caller_is(ctx, SECOND_FACTOR_SETTINGS_ROLE)
+            {
+                return Err(OrcaError::forbidden(contract::refusal::deny(
+                    Self::TOOLS.patch.name,
+                    &format!(
+                        "setting the second-factor policy needs `{}`",
+                        SECOND_FACTOR_SETTINGS_ROLE.as_str()
                     ),
                 ))
                 .into());
@@ -277,9 +296,13 @@ fn authorize_local_super_admin(ctx: &ToolCtx, what: &str) -> Result<()> {
     Ok(())
 }
 
-fn sees_secret_settings(ctx: &ToolCtx) -> bool {
+fn caller_is(ctx: &ToolCtx, role: RoleName) -> bool {
     ctx.relay_caller()
-        .is_some_and(|c| contract::roles::satisfies(&c.role, SECRET_SETTINGS_ROLE.as_str()))
+        .is_some_and(|c| contract::roles::satisfies(&c.role, role.as_str()))
+}
+
+fn sees_secret_settings(ctx: &ToolCtx) -> bool {
+    caller_is(ctx, SECRET_SETTINGS_ROLE)
 }
 
 fn config_repo(args: ConfigRepoUpsertArgs) -> Result<ConfigRepo> {
@@ -327,6 +350,9 @@ impl Settings {
         if let Some(proxies) = &changes.trusted_proxies {
             self.trusted_proxies = normalized_proxies(proxies);
         }
+        if let Some(policy) = changes.second_factor_policy {
+            self.second_factor_policy = policy;
+        }
         self
     }
 
@@ -358,6 +384,11 @@ impl Settings {
                 "trustedProxies",
                 json(&self.trusted_proxies),
                 json(&next.trusted_proxies),
+            ),
+            (
+                "secondFactorPolicy",
+                json(&self.second_factor_policy),
+                json(&next.second_factor_policy),
             ),
         ];
         fields
@@ -410,6 +441,7 @@ fn load(conn: &Connection) -> Result<Settings> {
             .collect::<Result<_>>()?,
         trusted_proxies: db::settings::get(conn, auth::client_addr::TRUSTED_PROXIES_SETTING)?
             .unwrap_or_default(),
+        second_factor_policy: SecondFactorPolicy::load(conn),
     })
 }
 
@@ -430,6 +462,15 @@ fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &s
             &next.trusted_proxies,
         )?;
         tracing::info!(target: "audit", caller = %actor, old = %old_proxies, new = %next.trusted_proxies, "trusted proxies update");
+    }
+    let old_policy = SecondFactorPolicy::load(conn);
+    if old_policy != next.second_factor_policy {
+        db::settings::set(
+            conn,
+            auth::second_factor::POLICY_SETTING,
+            &json(&next.second_factor_policy),
+        )?;
+        tracing::info!(target: "audit", caller = %actor, old = ?old_policy, new = ?next.second_factor_policy, "second-factor policy update");
     }
     repo.map_or(Ok(()), |repo| repo::replace(conn, repo, actor))
 }
@@ -545,6 +586,8 @@ mod tests {
             config_repo: None,
             secret_sources: Vec::new(),
             allowed_refs: BTreeMap::from([("onepassword".to_owned(), vec!["orca".to_owned()])]),
+            trusted_proxies: String::new(),
+            second_factor_policy: SecondFactorPolicy::default(),
         }
     }
 
