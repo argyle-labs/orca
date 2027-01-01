@@ -98,8 +98,8 @@ fn with_pending<R>(f: impl FnOnce(&mut HashMap<String, PendingCode>) -> R) -> R 
 }
 
 #[must_use]
-pub fn allowed_redirect_uris(conn: &db::Conn) -> Vec<String> {
-    ::settings::get_in(db::table::Tx::on(conn), REDIRECT_URIS_SETTING)
+pub fn allowed_redirect_uris() -> Vec<String> {
+    ::settings::get(REDIRECT_URIS_SETTING)
         .ok()
         .flatten()
         .map_or_else(

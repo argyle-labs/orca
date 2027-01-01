@@ -26,8 +26,7 @@ pub fn nudge() {
 }
 
 fn poll_interval() -> Duration {
-    db::pool::Db::process()
-        .read(repo::load)
+    repo::load()
         .ok()
         .flatten()
         .map_or(Duration::from_secs(DEFAULT_POLL_SECS), |r| {
@@ -36,11 +35,7 @@ fn poll_interval() -> Duration {
 }
 
 async fn tick() -> bool {
-    let configured = db::pool::Db::process()
-        .read(repo::load)
-        .ok()
-        .flatten()
-        .is_some();
+    let configured = repo::load().ok().flatten().is_some();
     let Ok(config) = db::startup::shared_config() else {
         return false;
     };
@@ -327,34 +322,37 @@ fn judged(
     Ok(verify(repo, key.expose_secret().as_bytes(), d))
 }
 
-pub fn check(conn: &Connection, d: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
+pub fn check(d: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
     judged(
-        repo::load(conn)?.as_ref(),
-        &|op| secrets::exec_secret_op(db::table::Tx::on(conn), &secrets::Principal::Core, op),
+        repo::load()?.as_ref(),
+        &|op| {
+            db::table::in_transaction(|tx| {
+                secrets::exec_secret_op(tx, &secrets::Principal::Core, op)
+            })
+        },
         d,
     )
 }
 
 pub fn receive(client: &str, d: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
-    let db = db::pool::Db::process();
     let verdict = screened(
         &THROTTLE,
         client,
         Instant::now(),
         || {
-            let repo = db.read(repo::load)?;
+            let repo = repo::load()?;
             judged(
                 repo.as_ref(),
                 &|op| secrets::exec_secret_op_pooled(&secrets::Principal::Core, op),
                 d,
             )
         },
-        |push| db.read(|conn| store::delivery_seen(conn, &push.delivery)),
+        |push| db::pool::Db::process().read(|conn| store::delivery_seen(conn, &push.delivery)),
     )?;
     let WebhookVerdict::Accepted(push) = &verdict else {
         return Ok(verdict);
     };
-    if !db.write(|conn| record_delivery(conn, push))? {
+    if !db::pool::Db::process().write(|conn| record_delivery(conn, push))? {
         return Ok(WebhookVerdict::Ignored("a repeated delivery".to_owned()));
     }
     nudge();

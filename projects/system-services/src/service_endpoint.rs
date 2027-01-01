@@ -594,15 +594,15 @@ mod tests {
         ep
     }
 
-    fn stamp_local_system(conn: &Connection) {
-        ::settings::set_in(db::table::Tx::on(conn), ::settings::LOCAL_SYSTEM_ID, HERE).unwrap();
+    fn stamp_local_system() {
+        ::settings::set(::settings::LOCAL_SYSTEM_ID, HERE).unwrap();
     }
 
     fn with_db(f: impl FnOnce(&Connection)) {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("t.db"), || {
             let conn = db::open_default().unwrap();
-            stamp_local_system(&conn);
+            stamp_local_system();
             f(&conn);
         });
     }
@@ -692,7 +692,7 @@ mod tests {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
             let refused = create(&conn, new("ollama/main", "https://a.example", "http", &[]));
             assert!(refused.unwrap_err().to_string().contains("no id yet"));
-            stamp_local_system(&conn);
+            stamp_local_system();
             let ep = create(&conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
             assert_eq!(ep.origin_system_id, HERE);
         });

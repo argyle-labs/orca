@@ -786,7 +786,7 @@ async fn redeem_invite(
     ctx: &ToolCtx,
 ) -> anyhow::Result<Mutation<OrcaUser>> {
     let mut conn = db::open_default()?;
-    let key = crate::signin::client_key(&conn, ctx);
+    let key = crate::signin::client_key(ctx);
     let now_ms = utils::time::now_millis_since_epoch();
     let redeemed = match crate::invites::redeem(&mut conn, invite, username, now_ms) {
         Ok(r) => r,
@@ -843,7 +843,7 @@ fn signup_status(key: &SignupKey, ctx: &ToolCtx) -> anyhow::Result<SignupStatus>
             utils::time::now_millis_since_epoch(),
         )?;
         if inviter.is_none() {
-            let client = crate::signin::client_key(&conn, ctx);
+            let client = crate::signin::client_key(ctx);
             crate::signin::failure_counted(&crate::signin::INVITE_FAILURES, &client, ctx)?;
         }
         return Ok(SignupStatus {

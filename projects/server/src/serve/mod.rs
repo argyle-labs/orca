@@ -1023,8 +1023,7 @@ async fn config_source_webhook_handler(
         .filter_map(|v| v.to_str().ok().map(str::to_owned))
         .collect();
     let verdict = tokio::task::spawn_blocking(move || {
-        let trusted = db::pool::Db::process()
-            .read(|conn| Ok(auth::client_addr::TrustedProxies::load(conn)))?;
+        let trusted = auth::client_addr::TrustedProxies::load();
         let client = auth::client_addr::client_key(
             peer.ip(),
             forwarded_for.iter().map(String::as_str),
@@ -1086,7 +1085,7 @@ inventory::submit! {
 
 fn applied_fleet_document(env: &contract::config::OrcaEnv) -> Option<String> {
     let db = db::pool::Db::process();
-    let repo = db.read(config_source::sync::configured).ok()?;
+    let repo = config_source::sync::configured().ok()?;
     let git = config_source::sync::open_git(&repo, env).ok()?;
     db.read(|conn| {
         config_source::fleet_docs::applied_document(
@@ -1146,7 +1145,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
                 }
                 Err(e) => tracing::warn!("[mesh] stale-self eviction: db open failed: {e:#}"),
             }
-            let mdns_on = db::pool::with_read_pooled_or_open(mesh::mdns::enabled)
+            let mdns_on = mesh::mdns::enabled()
                 .inspect_err(|e| tracing::warn!("[mesh] mDNS setting unreadable: {e:#}"))
                 .unwrap_or_default();
             if dev::mode::is_dev_overlay_instance(env) {
@@ -1348,13 +1347,7 @@ fn ui_enabled() -> bool {
 }
 
 fn apply_persisted_web_owners() {
-    let Ok(conn) = db::open_default() else {
-        return;
-    };
-    let Ok(rows) = ::settings::list_prefix_in(
-        db::table::Tx::on(&conn),
-        contract::web::WEB_OWNER_SETTING_PREFIX,
-    ) else {
+    let Ok(rows) = ::settings::list_prefix(contract::web::WEB_OWNER_SETTING_PREFIX) else {
         return;
     };
     for (key, provider) in rows {
@@ -2984,14 +2977,12 @@ mod tests {
         let cleanup = db_path.clone();
         db::with_db_path(db_path, async move {
             let conn = db::open_default().unwrap();
-            ::settings::set_in(
-                db::table::Tx::on(&conn),
+            ::settings::set(
                 &format!("{}{path}", contract::web::WEB_OWNER_SETTING_PREFIX),
                 "shrew-con",
             )
             .unwrap();
-            ::settings::set_in(
-                db::table::Tx::on(&conn),
+            ::settings::set(
                 &format!(
                     "{}/__shrew_owner_absent__",
                     contract::web::WEB_OWNER_SETTING_PREFIX

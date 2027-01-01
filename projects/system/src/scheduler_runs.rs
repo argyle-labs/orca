@@ -69,14 +69,12 @@ type RunsTable = Table<SchedulerRunRow>;
 
 #[must_use]
 pub fn retain_per_job() -> i64 {
-    db::pool::with_pooled_or_open(|conn| {
-        ::settings::get_in(db::table::Tx::on(conn), RETAIN_SETTING)
-    })
-    .ok()
-    .flatten()
-    .and_then(|v| v.trim().parse::<i64>().ok())
-    .filter(|n| *n > 0)
-    .unwrap_or(RETAIN_PER_JOB)
+    ::settings::get(RETAIN_SETTING)
+        .ok()
+        .flatten()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(RETAIN_PER_JOB)
 }
 
 fn of_job(job_name: &str) -> [(&'static str, SqlValue); 1] {
@@ -163,10 +161,7 @@ mod tests {
     #[test]
     fn retention_keeps_the_newest_runs_and_honors_a_valid_override() {
         in_db(|| {
-            db::pool::with_pooled_or_open(|c| {
-                ::settings::set_in(db::table::Tx::on(c), RETAIN_SETTING, "3")
-            })
-            .unwrap();
+            ::settings::set(RETAIN_SETTING, "3").unwrap();
             assert_eq!(retain_per_job(), 3);
             for n in 0..10 {
                 run("capped", None, n);
@@ -176,10 +171,7 @@ mod tests {
                 kept.iter().map(|r| r.duration_ms).collect::<Vec<_>>(),
                 [9, 8, 7]
             );
-            db::pool::with_pooled_or_open(|c| {
-                ::settings::set_in(db::table::Tx::on(c), RETAIN_SETTING, "0")
-            })
-            .unwrap();
+            ::settings::set(RETAIN_SETTING, "0").unwrap();
             assert_eq!(retain_per_job(), RETAIN_PER_JOB);
         });
     }

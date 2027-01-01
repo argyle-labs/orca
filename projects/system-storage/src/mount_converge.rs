@@ -2250,8 +2250,8 @@ fn persist_mount_state(this_host: &str, seen: &MountObservations<'_>) {
 }
 
 fn remediation_policy() -> RemediationPolicy {
-    match db::open_default() {
-        Ok(conn) => remediation::policy(&conn).unwrap_or_default(),
+    match remediation::policy() {
+        Ok(policy) => policy,
         Err(e) => {
             warn!("[converge] could not read remediation policy ({e}); defaulting to notify");
             RemediationPolicy::default()
@@ -4940,12 +4940,7 @@ mod tests {
     fn remediation_policy_reads_stored_auto_fix_value() {
         with_db("remediation_stored.db", || {
             let conn = db::open_default().unwrap();
-            ::settings::set_in(
-                db::table::Tx::on(&conn),
-                remediation::POLICY_KEY,
-                "auto_fix",
-            )
-            .unwrap();
+            ::settings::set(remediation::POLICY_KEY, "auto_fix").unwrap();
             drop(conn);
             assert_eq!(remediation_policy(), RemediationPolicy::AutoFix);
         });
@@ -5146,12 +5141,7 @@ mod tests {
         host_identity::init(dir.path()).ok();
         with_db("tick_autofix.db", || {
             let conn = db::open_default().unwrap();
-            ::settings::set_in(
-                db::table::Tx::on(&conn),
-                remediation::POLICY_KEY,
-                "auto_fix",
-            )
-            .unwrap();
+            ::settings::set(remediation::POLICY_KEY, "auto_fix").unwrap();
             drop(conn);
             assert_eq!(remediation_policy(), RemediationPolicy::AutoFix);
 

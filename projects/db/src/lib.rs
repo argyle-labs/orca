@@ -1090,7 +1090,7 @@ inventory::collect!(LocalSystemId);
 pub fn local_system_id(conn: &Connection) -> String {
     inventory::iter::<LocalSystemId>
         .into_iter()
-        .find_map(|LocalSystemId(id)| id(table::Tx::on(conn)))
+        .find_map(|LocalSystemId(id)| id(table::Tx(conn)))
         .unwrap_or_default()
 }
 

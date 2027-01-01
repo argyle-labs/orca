@@ -7,16 +7,12 @@ use tracing::{debug, info, warn};
 const SERVICE_TYPE: &str = "_orca._tcp.local.";
 pub const MDNS_SETTING: &str = "mesh.mdns";
 
-pub fn enabled(conn: &rusqlite::Connection) -> Result<bool> {
-    Ok(::settings::get_in(db::table::Tx::on(conn), MDNS_SETTING)?.as_deref() == Some("true"))
+pub fn enabled() -> Result<bool> {
+    Ok(::settings::get(MDNS_SETTING)?.as_deref() == Some("true"))
 }
 
-pub fn set_enabled(conn: &rusqlite::Connection, on: bool) -> Result<()> {
-    ::settings::set_in(
-        db::table::Tx::on(conn),
-        MDNS_SETTING,
-        if on { "true" } else { "false" },
-    )
+pub fn set_enabled(on: bool) -> Result<()> {
+    ::settings::set(MDNS_SETTING, if on { "true" } else { "false" })
 }
 
 static PUBLISHED: std::sync::OnceLock<(ServiceDaemon, u16)> = std::sync::OnceLock::new();
@@ -336,10 +332,9 @@ mod tests {
     async fn mdns_is_off_by_default() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         db::with_db_path(tmp.path().to_path_buf(), async {
-            let conn = db::open_default().unwrap();
-            assert!(!enabled(&conn).unwrap());
-            set_enabled(&conn, true).unwrap();
-            assert!(enabled(&conn).unwrap());
+            assert!(!enabled().unwrap());
+            set_enabled(true).unwrap();
+            assert!(enabled().unwrap());
         })
         .await;
     }

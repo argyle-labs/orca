@@ -245,7 +245,6 @@ fn save_values(
     if !admissible(tool, steps) {
         return Err(OrcaError::forbidden("this action item saves outside its plugin").into());
     }
-    let conn = db::open_default()?;
     for input in &completion.inputs {
         let (Some(target), Some(JsonRpcValue::String(v))) =
             (&input.save_to, values.get(&input.name))
@@ -256,7 +255,7 @@ fn save_values(
             SaveTarget::Secret { name } => {
                 db::table::in_transaction(|tx| secrets::put_inline_value(tx, name, v))?;
             }
-            SaveTarget::Setting { key } => ::settings::set_in(db::table::Tx::on(&conn), key, v)?,
+            SaveTarget::Setting { key } => ::settings::set(key, v)?,
         }
     }
     Ok(())

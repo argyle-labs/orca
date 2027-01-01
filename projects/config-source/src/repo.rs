@@ -297,8 +297,8 @@ impl TryFrom<ConfigRepoUpsertArgs> for ConfigRepo {
     }
 }
 
-pub fn load(conn: &Connection) -> Result<Option<ConfigRepo>> {
-    ::settings::get_in(db::table::Tx::on(conn), SETTING)?
+pub fn load() -> Result<Option<ConfigRepo>> {
+    ::settings::get(SETTING)?
         .map(|json| {
             serde_json::from_str(&json)
                 .map_err(|e| anyhow::anyhow!("the stored config repo setting is invalid: {e}"))
@@ -306,16 +306,12 @@ pub fn load(conn: &Connection) -> Result<Option<ConfigRepo>> {
         .transpose()
 }
 
-pub fn save(conn: &Connection, repo: &ConfigRepo) -> Result<()> {
-    ::settings::set_in(
-        db::table::Tx::on(conn),
-        SETTING,
-        &serde_json::to_string(repo)?,
-    )
+pub fn save(repo: &ConfigRepo) -> Result<()> {
+    ::settings::set(SETTING, &serde_json::to_string(repo)?)
 }
 
 pub fn replace(conn: &Connection, repo: &ConfigRepo, actor: &str) -> Result<()> {
-    let moved = load(conn)?.is_some_and(|old| old.url != repo.url || old.branch != repo.branch);
+    let moved = load()?.is_some_and(|old| old.url != repo.url || old.branch != repo.branch);
     if moved {
         crate::store::forget_repository(conn)?;
         crate::store::record(
@@ -326,7 +322,7 @@ pub fn replace(conn: &Connection, repo: &ConfigRepo, actor: &str) -> Result<()> 
             &format!("now {} branch {}", repo.url, repo.branch),
         )?;
     }
-    save(conn, repo)
+    save(repo)
 }
 
 #[must_use]
@@ -469,10 +465,11 @@ mod tests {
 
     #[test]
     fn the_setting_round_trips() {
-        let conn = db::testing::test_conn().unwrap();
-        assert_eq!(load(&conn).unwrap(), None);
+        let dir = tempfile::tempdir().unwrap();
+        db::set_thread_db_path(Some(&dir.path().join("orca.db").to_string_lossy()));
+        assert_eq!(load().unwrap(), None);
         let repo = ConfigRepo::try_from(args("file:///tmp/fleet.git", "/tmp/fleet")).unwrap();
-        save(&conn, &repo).unwrap();
-        assert_eq!(load(&conn).unwrap(), Some(repo));
+        save(&repo).unwrap();
+        assert_eq!(load().unwrap(), Some(repo));
     }
 }

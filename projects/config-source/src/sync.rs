@@ -26,22 +26,24 @@ pub fn local_system(conn: &Connection) -> Result<String> {
     Ok(id)
 }
 
-pub fn configured(conn: &Connection) -> Result<ConfigRepo> {
-    repo::load(conn)?
+pub fn configured() -> Result<ConfigRepo> {
+    repo::load()?
         .context("no config repo is configured; set one with `orca settings patch --config-repo`")
 }
 
-pub fn credential(conn: &Connection, repo: &ConfigRepo) -> Result<Option<RepoCredential>> {
+pub fn credential(repo: &ConfigRepo) -> Result<Option<RepoCredential>> {
     let Some(name) = repo.credential.as_ref() else {
         return Ok(None);
     };
-    let reply = secrets::exec_secret_op(
-        db::table::Tx::on(conn),
-        &secrets::Principal::Core,
-        &plugin_abi::SecretOp::Get {
-            name: name.as_str().to_owned(),
-        },
-    )?;
+    let reply = db::table::in_transaction(|tx| {
+        secrets::exec_secret_op(
+            tx,
+            &secrets::Principal::Core,
+            &plugin_abi::SecretOp::Get {
+                name: name.as_str().to_owned(),
+            },
+        )
+    })?;
     let token = reply
         .value
         .filter(|v| !v.is_empty())
@@ -58,7 +60,7 @@ pub fn child_env(env: &OrcaEnv) -> Vec<(OsString, OsString)> {
 }
 
 pub fn open_git<'a>(repo: &'a ConfigRepo, env: &OrcaEnv) -> Result<Git<'a>> {
-    let credential = db::pool::Db::process().read(|conn| credential(conn, repo))?;
+    let credential = credential(repo)?;
     Ok(Git::new(repo, child_env(env), credential))
 }
 
@@ -170,7 +172,7 @@ pub fn settle_failure(conn: &Connection, head: &str, actor: &str, e: &anyhow::Er
 pub fn sync(actor: &str, env: &OrcaEnv) -> Result<SyncReport> {
     serialized(|| {
         let db = db::pool::Db::process();
-        let repo = db.read(configured)?;
+        let repo = configured()?;
         let git = open_git(&repo, env)?;
         let head = pull(&git, &repo, actor)?;
         let (previous, settled) =

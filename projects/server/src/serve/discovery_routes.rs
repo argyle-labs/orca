@@ -75,10 +75,7 @@ pub async fn discovery(
         .iter()
         .filter_map(|v| v.to_str().ok().map(str::to_owned))
         .collect();
-    let trusted = db::pool::Db::process()
-        .read_async(|conn| Ok(auth::client_addr::TrustedProxies::load(conn)))
-        .await
-        .unwrap_or_default();
+    let trusted = auth::client_addr::TrustedProxies::load();
     let client = auth::client_addr::client_ip(peer.ip(), xff.iter().map(String::as_str), &trusted);
     let key = auth::client_addr::throttle_key(client.ip);
     if let CheckOutcome::Throttled { retry_after_secs } = REQUESTS.failure(&key) {

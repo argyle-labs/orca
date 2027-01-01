@@ -230,22 +230,11 @@ pub fn sanitize_model_ports(asserted: &[u16]) -> Vec<u16> {
 
 pub fn record_model_ports(peer_id: &str, asserted: &[u16]) -> Result<()> {
     let json = serde_json::to_string(&sanitize_model_ports(asserted))?;
-    db::pool::with_pooled_or_open(|conn| {
-        ::settings::set_in(
-            db::table::Tx::on(conn),
-            &format!("{MODEL_PORTS_PREFIX}{peer_id}"),
-            &json,
-        )
-    })
+    ::settings::set(&format!("{MODEL_PORTS_PREFIX}{peer_id}"), &json)
 }
 
 pub fn model_ports(peer_id: &str) -> Result<Vec<u16>> {
-    let raw = db::pool::with_pooled_or_open(|conn| {
-        ::settings::get_in(
-            db::table::Tx::on(conn),
-            &format!("{MODEL_PORTS_PREFIX}{peer_id}"),
-        )
-    })?;
+    let raw = ::settings::get(&format!("{MODEL_PORTS_PREFIX}{peer_id}"))?;
     Ok(raw
         .map(|s| serde_json::from_str(&s))
         .transpose()?
@@ -262,17 +251,9 @@ pub fn record_asleep(peer_id: &str, asserted: &WakeTarget) -> Result<()> {
             .collect();
         let wake = sanitize_wake(asserted, &known_lan_v4);
         let wake_json = serde_json::to_string(&wake)?;
-        ::settings::set_in(
-            db::table::Tx::on(conn),
-            &format!("{ASLEEP_PREFIX}{peer_id}"),
-            &since,
-        )?;
+        ::settings::set(&format!("{ASLEEP_PREFIX}{peer_id}"), &since)?;
         if !wake.macs.is_empty() {
-            ::settings::set_in(
-                db::table::Tx::on(conn),
-                &format!("{WAKE_TARGET_PREFIX}{peer_id}"),
-                &wake_json,
-            )?;
+            ::settings::set(&format!("{WAKE_TARGET_PREFIX}{peer_id}"), &wake_json)?;
         }
         Ok(())
     })?;
@@ -283,13 +264,7 @@ pub fn record_asleep(peer_id: &str, asserted: &WakeTarget) -> Result<()> {
 }
 
 pub fn record_awake(peer_id: &str) -> Result<()> {
-    db::pool::with_pooled_or_open(|conn| {
-        ::settings::delete_in(
-            db::table::Tx::on(conn),
-            &format!("{ASLEEP_PREFIX}{peer_id}"),
-        )?;
-        Ok(())
-    })?;
+    ::settings::delete(&format!("{ASLEEP_PREFIX}{peer_id}")).map(|_| ())?;
     crate::roster_facts::refresh();
     if db::reachability::mark_awake(peer_id, Instant::now()) {
         tracing::info!("[mesh] system {peer_id} is awake");
@@ -322,9 +297,7 @@ pub const fn asleep_expired(since_unix: i64, now_unix: i64) -> bool {
 }
 
 pub fn expire_stale() -> Result<Vec<String>> {
-    let rows = db::pool::with_pooled_or_open(|conn| {
-        ::settings::list_prefix_in(db::table::Tx::on(conn), ASLEEP_PREFIX)
-    })?;
+    let rows = ::settings::list_prefix(ASLEEP_PREFIX)?;
     Ok(expire_rows(rows, utils::time::now().unix_seconds(), forget))
 }
 
@@ -357,9 +330,7 @@ pub fn restore() -> Result<usize> {
     for peer_id in expire_stale()? {
         tracing::info!("[mesh] system {peer_id} asleep past its TTL; no longer fenced");
     }
-    let rows = db::pool::with_pooled_or_open(|conn| {
-        ::settings::list_prefix_in(db::table::Tx::on(conn), ASLEEP_PREFIX)
-    })?;
+    let rows = ::settings::list_prefix(ASLEEP_PREFIX)?;
     let now = Instant::now();
     for (key, _) in &rows {
         if let Some(peer_id) = key.strip_prefix(ASLEEP_PREFIX) {
@@ -387,19 +358,12 @@ pub fn spawn_expiry() {
 }
 
 pub fn asleep_since(peer_id: &str) -> Result<Option<i64>> {
-    let raw = db::pool::with_pooled_or_open(|conn| {
-        ::settings::get_in(
-            db::table::Tx::on(conn),
-            &format!("{ASLEEP_PREFIX}{peer_id}"),
-        )
-    })?;
+    let raw = ::settings::get(&format!("{ASLEEP_PREFIX}{peer_id}"))?;
     Ok(raw.and_then(|s| s.parse().ok()))
 }
 
 pub fn all_asleep_since() -> Result<std::collections::HashMap<String, i64>> {
-    let rows = db::pool::with_pooled_or_open(|conn| {
-        ::settings::list_prefix_in(db::table::Tx::on(conn), ASLEEP_PREFIX)
-    })?;
+    let rows = ::settings::list_prefix(ASLEEP_PREFIX)?;
     Ok(rows
         .into_iter()
         .filter_map(|(key, since)| {
@@ -412,9 +376,7 @@ pub fn all_asleep_since() -> Result<std::collections::HashMap<String, i64>> {
 }
 
 pub fn all_wake_macs() -> Result<std::collections::HashMap<String, Vec<String>>> {
-    let rows = db::pool::with_pooled_or_open(|conn| {
-        ::settings::list_prefix_in(db::table::Tx::on(conn), WAKE_TARGET_PREFIX)
-    })?;
+    let rows = ::settings::list_prefix(WAKE_TARGET_PREFIX)?;
     Ok(rows
         .into_iter()
         .filter_map(|(key, raw)| {
@@ -428,12 +390,7 @@ pub fn all_wake_macs() -> Result<std::collections::HashMap<String, Vec<String>>>
 }
 
 pub fn wake_target(peer_id: &str) -> Result<Option<WakeTarget>> {
-    let raw = db::pool::with_pooled_or_open(|conn| {
-        ::settings::get_in(
-            db::table::Tx::on(conn),
-            &format!("{WAKE_TARGET_PREFIX}{peer_id}"),
-        )
-    })?;
+    let raw = ::settings::get(&format!("{WAKE_TARGET_PREFIX}{peer_id}"))?;
     raw.map(|s| serde_json::from_str(&s).map_err(Into::into))
         .transpose()
 }
@@ -566,14 +523,7 @@ mod tests {
 
     fn backdate_asleep(peer: &str, secs: i64) {
         let since = utils::time::now().unix_seconds() - secs;
-        db::pool::with_pooled_or_open(|conn| {
-            ::settings::set_in(
-                db::table::Tx::on(conn),
-                &format!("{ASLEEP_PREFIX}{peer}"),
-                &since.to_string(),
-            )
-        })
-        .unwrap();
+        ::settings::set(&format!("{ASLEEP_PREFIX}{peer}"), &since.to_string()).unwrap();
     }
 
     #[test]

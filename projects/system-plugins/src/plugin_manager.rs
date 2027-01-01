@@ -507,7 +507,7 @@ fn purge_plugin_data(conn: &db::Conn, software: &str) -> Result<()> {
     if db::plugin_tables::validate_principal(software).is_ok() {
         db::plugin_tables::drop_namespace(&tx, software)?;
     }
-    secrets::revoke_holder(db::table::Tx::on(&tx), software)?;
+    db::table::in_transaction(|tx| secrets::revoke_holder(tx, software))?;
     db::plugin_installs::delete(&tx, db::plugin_installs::LOCAL_SYSTEM, software)?;
     tx.commit()?;
     Ok(())

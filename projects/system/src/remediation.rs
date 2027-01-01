@@ -40,8 +40,8 @@ impl RemediationPolicy {
 
 pub const POLICY_KEY: &str = "remediation.policy";
 
-pub fn policy(conn: &db::Conn) -> anyhow::Result<RemediationPolicy> {
-    Ok(::settings::get_in(db::table::Tx::on(conn), POLICY_KEY)?
+pub fn policy() -> anyhow::Result<RemediationPolicy> {
+    Ok(::settings::get(POLICY_KEY)?
         .and_then(|v| v.parse().ok())
         .unwrap_or_default())
 }
@@ -102,14 +102,10 @@ mod tests {
 
     #[test]
     fn policy_defaults_when_unset_and_roundtrips_through_settings() {
-        let conn = db::testing::test_conn().unwrap();
-        assert_eq!(policy(&conn).unwrap(), RemediationPolicy::Notify);
-        ::settings::set_in(
-            db::table::Tx::on(&conn),
-            POLICY_KEY,
-            RemediationPolicy::AutoFix.as_str(),
-        )
-        .unwrap();
-        assert_eq!(policy(&conn).unwrap(), RemediationPolicy::AutoFix);
+        let dir = tempfile::tempdir().unwrap();
+        db::set_thread_db_path(Some(&dir.path().join("orca.db").to_string_lossy()));
+        assert_eq!(policy().unwrap(), RemediationPolicy::Notify);
+        ::settings::set(POLICY_KEY, RemediationPolicy::AutoFix.as_str()).unwrap();
+        assert_eq!(policy().unwrap(), RemediationPolicy::AutoFix);
     }
 }

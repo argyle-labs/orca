@@ -359,20 +359,16 @@ pub const fn insecure_transport(peer: std::net::SocketAddr, tls: bool) -> bool {
     !peer.ip().is_loopback() && !tls
 }
 
-fn insecure_logins_enabled(conn: &db::Conn) -> bool {
-    ::settings::get_in(db::table::Tx::on(conn), INSECURE_LOGIN_SETTING)
+fn insecure_logins_enabled() -> bool {
+    ::settings::get(INSECURE_LOGIN_SETTING)
         .ok()
         .flatten()
         .is_some_and(|v| v == "true")
 }
 
-fn login_transport(
-    conn: &db::Conn,
-    ctx: &ToolCtx,
-    insecure_ok: bool,
-) -> anyhow::Result<LoginTransport> {
+fn login_transport(ctx: &ToolCtx, insecure_ok: bool) -> anyhow::Result<LoginTransport> {
     let transport = LoginTransport::of(ctx.transport().as_ref());
-    if transport.insecure() && !insecure_ok && !insecure_logins_enabled(conn) {
+    if transport.insecure() && !insecure_ok && !insecure_logins_enabled() {
         return Err(OrcaError::forbidden(
             "sign-in over plain http needs `insecure_ok: true` after the user accepts the warning",
         )
@@ -413,10 +409,8 @@ pub(crate) fn client_ip(
     )
 }
 
-pub(crate) fn client_key(conn: &db::Conn, ctx: &ToolCtx) -> String {
-    crate::client_addr::throttle_key(
-        client_ip(ctx, &crate::client_addr::TrustedProxies::load(conn)).ip,
-    )
+pub(crate) fn client_key(ctx: &ToolCtx) -> String {
+    crate::client_addr::throttle_key(client_ip(ctx, &crate::client_addr::TrustedProxies::load()).ip)
 }
 
 pub(crate) fn throttled(ctx: &ToolCtx, msg: &str, retry_after_secs: u64) -> anyhow::Error {
@@ -499,7 +493,7 @@ fn verified_user(
     draft: &SessionDraft,
 ) -> anyhow::Result<identities::users::UserAuth> {
     let (username, password) = credentials(draft)?;
-    let ip = client_key(conn, ctx);
+    let ip = client_key(ctx);
     match crate::login::verify_credentials(conn, &ip, username, password)? {
         crate::login::VerifyOutcome::Verified(row) => {
             tracing::info!(ip = %ip, username = %row.username, user_id = %row.id, "signin ok");
@@ -645,9 +639,7 @@ fn start_host_session(
     if LoginTransport::of(ctx.transport().as_ref()) != LoginTransport::Loopback {
         return Err(OrcaError::forbidden("a `host` session is signed in on this host only").into());
     }
-    if ::settings::get_in(db::table::Tx::on(conn), LOCAL_LOGIN_SETTING)?
-        .is_some_and(|v| v == "false")
-    {
+    if ::settings::get(LOCAL_LOGIN_SETTING)?.is_some_and(|v| v == "false") {
         return Err(OrcaError::forbidden("local sign-in is turned off on this host").into());
     }
     let sid = new_session_id();
@@ -662,10 +654,7 @@ fn start_host_session(
     Ok(session)
 }
 
-fn native_authorize(
-    conn: &db::Conn,
-    draft: &SessionDraft,
-) -> anyhow::Result<crate::native_signin::NativeAuthorize> {
+fn native_authorize(draft: &SessionDraft) -> anyhow::Result<crate::native_signin::NativeAuthorize> {
     let (Some(redirect_uri), Some(state), Some(code_challenge)) = (
         draft.redirect_uri.as_deref(),
         draft.state.as_deref(),
@@ -677,7 +666,7 @@ fn native_authorize(
         .into());
     };
     crate::native_signin::NativeAuthorize::validate(
-        &crate::native_signin::allowed_redirect_uris(conn),
+        &crate::native_signin::allowed_redirect_uris(),
         crate::native_signin::AuthorizeParams {
             redirect_uri,
             state,
@@ -708,7 +697,7 @@ fn redeem_code(
     let grant = match crate::native_signin::redeem(code, verifier, redirect_uri) {
         Ok(grant) => grant,
         Err(e) => {
-            failure_counted(&CODE_FAILURES, &client_key(conn, ctx), ctx)?;
+            failure_counted(&CODE_FAILURES, &client_key(ctx), ctx)?;
             return Err(OrcaError::invalid(e.to_string()).into());
         }
     };
@@ -733,7 +722,7 @@ fn redeem_code(
 
 fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
     let conn = db::open_default()?;
-    let transport = login_transport(&conn, ctx, draft.insecure_ok)?;
+    let transport = login_transport(ctx, draft.insecure_ok)?;
     if draft.kind == SessionKind::Code {
         return redeem_code(&conn, ctx, draft, transport);
     }
@@ -751,7 +740,7 @@ fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
         .into());
     }
     let native = (draft.kind == SessionKind::Native)
-        .then(|| native_authorize(&conn, draft))
+        .then(|| native_authorize(draft))
         .transpose()?;
     let row = verified_user(&conn, ctx, draft)?;
     let user = SessionUser {
@@ -817,7 +806,7 @@ fn passkey_sign_in(
             Ok(session)
         }
         Some(PasskeyPhase::Finish) => {
-            let ip = client_key(conn, ctx);
+            let ip = client_key(ctx);
             let user = throttled_first(&passkeys::PASSKEY_FAILURES, &[&ip], ctx, || {
                 let row = passkeys::finish_assertion(
                     CeremonyKind::SignIn,
@@ -900,8 +889,8 @@ fn current(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
         session.insecure = row.flags.insecure;
     }
     session.profile = namespace::profiles::get_active(&conn, &caller.user_id)?;
-    let required = crate::second_factor::SecondFactorPolicy::load(&conn).covers(&caller.role)
-        && !crate::second_factor::enrolled(&conn, &caller.user_id)?;
+    let required = crate::second_factor::SecondFactorPolicy::load().covers(&caller.role)
+        && !crate::second_factor::enrolled(&caller.user_id)?;
     session.second_factor_enrollment = if required {
         SecondFactorEnrollment::Required
     } else {
@@ -1153,7 +1142,7 @@ fn password_matches(
     username: &str,
     password: &str,
 ) -> anyhow::Result<()> {
-    let ip = client_key(conn, ctx);
+    let ip = client_key(ctx);
     match crate::login::verify_credentials(conn, &ip, username, password)? {
         crate::login::VerifyOutcome::Verified(_) => Ok(()),
         crate::login::VerifyOutcome::Throttled { retry_after_secs } => {
@@ -1181,9 +1170,9 @@ impl SubResource for SessionStepUp {
             let (sid, caller) = session_for_action(ctx, &key)?;
             let conn = db::open_default()?;
             password_matches(&conn, ctx, &caller.username, &body.password)?;
-            let needs_second_factor = crate::second_factor::SecondFactorPolicy::load(&conn)
+            let needs_second_factor = crate::second_factor::SecondFactorPolicy::load()
                 .covers(&caller.role)
-                && crate::second_factor::enrolled(&conn, &caller.user_id)?;
+                && crate::second_factor::enrolled(&caller.user_id)?;
             let fresh_until = mark_fresh(
                 &sid,
                 Proven::Password {
@@ -1221,9 +1210,7 @@ fn code_of(body: &SecondFactorProof) -> anyhow::Result<&str> {
 
 fn code_accepted(user_id: &str, body: &SecondFactorProof) -> anyhow::Result<bool> {
     match body.method {
-        SecondFactorMethod::Totp => {
-            crate::second_factor::totp_accepted(&db::open_default()?, user_id, code_of(body)?)
-        }
+        SecondFactorMethod::Totp => crate::second_factor::totp_accepted(user_id, code_of(body)?),
         SecondFactorMethod::RecoveryCode => crate::recovery_codes::redeem(user_id, code_of(body)?),
         SecondFactorMethod::Passkey => Ok(false),
     }
@@ -1305,8 +1292,7 @@ fn passkey_second_factor(
             )?),
         },
         Some(PasskeyPhase::Finish) => {
-            let conn = db::open_default()?;
-            let ip = client_key(&conn, ctx);
+            let ip = client_key(ctx);
             let user = format!("user:{}", caller.user_id);
             throttled_first(&passkeys::PASSKEY_FAILURES, &[&user, &ip], ctx, || {
                 passkeys::finish_assertion(

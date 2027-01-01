@@ -39,13 +39,6 @@ pub(crate) fn too_many_requests(msg: &str, retry_after_secs: u64) -> Response {
     resp
 }
 
-fn internal(subject: &str, e: impl std::fmt::Display) -> Response {
-    err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        &contract::refusal::internal_error(subject, &format!("{e:#}")),
-    )
-}
-
 #[derive(Debug)]
 pub struct NativeSigninParams {
     pub redirect_uri: String,
@@ -55,11 +48,10 @@ pub struct NativeSigninParams {
 }
 
 fn native_authorize(
-    conn: &db::Conn,
     params: &NativeSigninParams,
 ) -> Result<auth::native_signin::NativeAuthorize, auth::native_signin::NativeSigninError> {
     auth::native_signin::NativeAuthorize::validate(
-        &auth::native_signin::allowed_redirect_uris(conn),
+        &auth::native_signin::allowed_redirect_uris(),
         auth::native_signin::AuthorizeParams {
             redirect_uri: &params.redirect_uri,
             state: &params.state,
@@ -174,17 +166,13 @@ pub fn native_signin_start(req: &Request) -> Option<Response> {
     if query.client != NATIVE_CLIENT_MARKER {
         return None;
     }
-    let conn = match db::open_default() {
-        Ok(c) => c,
-        Err(e) => return Some(internal("auth.native_signin_start", e)),
-    };
     let params = NativeSigninParams {
         redirect_uri: query.redirect_uri,
         state: query.state,
         code_challenge: query.code_challenge,
         code_challenge_method: query.code_challenge_method,
     };
-    let native = match native_authorize(&conn, &params) {
+    let native = match native_authorize(&params) {
         Ok(native) => native,
         Err(e) => return Some(err(StatusCode::BAD_REQUEST, &e.to_string())),
     };
@@ -241,17 +229,13 @@ pub async fn native_signin_decide(req: Request) -> Response {
     else {
         return err(StatusCode::BAD_REQUEST, "the sign-in decision is malformed");
     };
-    let conn = match db::open_default() {
-        Ok(c) => c,
-        Err(e) => return internal("auth.native_signin_decide", e),
-    };
     let params = NativeSigninParams {
         redirect_uri: form.redirect_uri,
         state: form.state,
         code_challenge: form.code_challenge,
         code_challenge_method: form.code_challenge_method,
     };
-    let native = match native_authorize(&conn, &params) {
+    let native = match native_authorize(&params) {
         Ok(native) => native,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e.to_string()),
     };

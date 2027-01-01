@@ -105,11 +105,7 @@ mod tests {
                 .collect(),
         ));
         db::with_db_path(tmp.path().join("orca.db"), async {
-            db::pool::Db::process()
-                .write(|c| {
-                    ::settings::set_in(db::table::Tx::on(c), ::settings::LOCAL_SYSTEM_ID, SYSTEM)
-                })
-                .expect("seed local id");
+            ::settings::set(::settings::LOCAL_SYSTEM_ID, SYSTEM).expect("seed local id");
             run(&ctx).await
         })
         .await

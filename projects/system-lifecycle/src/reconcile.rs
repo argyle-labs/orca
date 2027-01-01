@@ -127,8 +127,7 @@ async fn apply(problem: ReconcileProblem, s: &MeshInstance, ctx: &ToolCtx) -> Re
 pub(crate) async fn tick() -> Result<()> {
     crate::mesh_firewall::reconcile().await;
     let ctx = contract::diagnostics::system_ctx()?;
-    let policy: RemediationPolicy =
-        db::pool::with_read_pooled_or_open(system::remediation::policy)?;
+    let policy: RemediationPolicy = system::remediation::policy()?;
     let systems = mesh::collect_mesh_instances().await?.members;
     let mut raised = BTreeSet::new();
     for s in &systems {

@@ -335,6 +335,19 @@ impl Db {
         .await?
     }
 
+    pub async fn tx_async<F, R>(self, f: F) -> Result<R>
+    where
+        F: FnOnce(&Connection) -> Result<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        let path = crate::db_path_override_snapshot();
+        utils::task::blocking(
+            || "db transaction".to_owned(),
+            move || run_with_path_override(path, || self.tx(f)),
+        )
+        .await?
+    }
+
     pub fn tx<F, R>(self, f: F) -> Result<R>
     where
         F: FnOnce(&Connection) -> Result<R>,

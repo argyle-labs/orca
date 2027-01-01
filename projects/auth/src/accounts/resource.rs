@@ -241,17 +241,18 @@ async fn create(draft: AccountDraft) -> Result<Account> {
         owner_user_id: draft.owner_user_id,
     };
     db::pool::Db::process().tx(|c| {
-        let tx = db::table::Tx::on(c);
-        secrets::ensure_write_allowed(tx, &account.secret_ref)?;
-        if secrets::get(tx, &account.secret_ref)?.is_none() {
-            bail!("no secret named '{}'", account.secret_ref);
-        }
-        if let Some(clash) =
-            store::conflict(c, &account.unit_id, &account.name, &account.secret_ref)?
-        {
-            bail!(clash);
-        }
-        store::insert(c, &account)
+        db::table::in_transaction(|tx| {
+            secrets::ensure_write_allowed(tx, &account.secret_ref)?;
+            if secrets::get(tx, &account.secret_ref)?.is_none() {
+                bail!("no secret named '{}'", account.secret_ref);
+            }
+            if let Some(clash) =
+                store::conflict(c, &account.unit_id, &account.name, &account.secret_ref)?
+            {
+                bail!(clash);
+            }
+            store::insert(c, &account)
+        })
     })?;
     if !account.managed {
         return Ok(account);

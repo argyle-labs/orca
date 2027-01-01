@@ -1000,8 +1000,7 @@ async fn deleting_a_user_cascades_to_their_credentials() {
         store::insert(passkey("cred", &user)).unwrap();
         db::pool::Db::process()
             .write(|c| {
-                ::settings::set_in(
-                    db::table::Tx::on(c),
+                ::settings::set(
                     &::secrets::inline_key(&crate::second_factor::active_key(&user)),
                     "s",
                 )?;
@@ -1020,10 +1019,9 @@ async fn deleting_a_user_cascades_to_their_credentials() {
         let (secret, factor) = db::pool::Db::process()
             .read(|c| {
                 Ok((
-                    ::settings::get_in(
-                        db::table::Tx::on(c),
-                        &::secrets::inline_key(&crate::second_factor::active_key(&user)),
-                    )?,
+                    ::settings::get(&::secrets::inline_key(&crate::second_factor::active_key(
+                        &user,
+                    )))?,
                     db::user_two_factor::get(c, &user)?,
                 ))
             })

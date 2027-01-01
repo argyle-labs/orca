@@ -122,8 +122,9 @@ impl Harness {
             known_hosts: None,
             require_signed: false,
         };
-        let conn = db::testing::test_conn()?;
-        ::settings::set_in(db::table::Tx::on(&conn), ::settings::LOCAL_SYSTEM_ID, LOCAL)?;
+        db::set_thread_db_path(Some(&dir.path().join("orca.db").to_string_lossy()));
+        let conn = db::open_default()?;
+        ::settings::set(::settings::LOCAL_SYSTEM_ID, LOCAL)?;
         db::config_store::register_schema(
             &conn,
             "service",
@@ -138,14 +139,10 @@ impl Harness {
             &[],
             RequiredAuthority::Billable,
         )?;
-        secrets::upsert(
-            db::table::Tx::on(&conn),
-            "node-1.dns.token",
-            "inline",
-            "",
-            None,
-        )?;
-        config_source::repo::save(&conn, &repo)?;
+        db::table::in_transaction(|tx| {
+            secrets::upsert(tx, "node-1.dns.token", "inline", "", None)
+        })?;
+        config_source::repo::save(&repo)?;
         Ok(Self {
             dir,
             work,
@@ -232,7 +229,7 @@ impl Harness {
         reviewed: Option<&str>,
         dry_run: bool,
     ) -> anyhow::Result<RunReport> {
-        config_source::repo::save(&self.conn, &self.repo)?;
+        config_source::repo::save(&self.repo)?;
         let git = self.git();
         let head = git.pull()?;
         sync::run_head(
@@ -835,50 +832,38 @@ fn the_push_webhook_checks_signature_repository_and_delivery() {
         h.repo.url
     );
     let body = body.as_bytes();
-    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    config_source::repo::save(&h.repo).unwrap();
     let d = |signature: &str, body: &[u8]| {
         let signature = signature.to_owned();
         let body = body.to_vec();
         (signature, body)
     };
-    let check = |h: &Harness, (signature, body): (String, Vec<u8>), id: &str| {
-        watcher::check(
-            &h.conn,
-            WebhookDelivery {
-                signature: Some(&signature),
-                event: Some("push"),
-                delivery: Some(id),
-                body: &body,
-            },
-        )
+    let check = |(signature, body): (String, Vec<u8>), id: &str| {
+        watcher::check(WebhookDelivery {
+            signature: Some(&signature),
+            event: Some("push"),
+            delivery: Some(id),
+            body: &body,
+        })
         .unwrap()
     };
     assert!(matches!(
-        check(&h, d("x", body), "d-1"),
+        check(d("x", body), "d-1"),
         WebhookVerdict::Refused(_)
     ));
 
-    secrets::upsert(
-        db::table::Tx::on(&h.conn),
-        "config-repo.webhook",
-        "inline",
-        "",
-        None,
-    )
-    .unwrap();
-    secrets::write_inline_value(
-        db::table::Tx::on(&h.conn),
-        "config-repo.webhook",
-        "doc-key-1",
-    )
+    db::table::in_transaction(|tx| secrets::upsert(tx, "config-repo.webhook", "inline", "", None))
+        .unwrap();
+    db::table::in_transaction(|tx| {
+        secrets::write_inline_value(tx, "config-repo.webhook", "doc-key-1")
+    })
     .unwrap();
     h.repo.webhook_secret = Some(utils::secret::SecretRef::parse("config-repo.webhook").unwrap());
-    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    config_source::repo::save(&h.repo).unwrap();
     let sign = |body: &[u8]| utils::hash::hex_encode(&utils::hash::hmac_sha256(b"doc-key-1", body));
 
     assert!(matches!(
         check(
-            &h,
             (
                 utils::hash::hex_encode(&utils::hash::hmac_sha256(b"wrong", body)),
                 body.to_vec()
@@ -889,16 +874,16 @@ fn the_push_webhook_checks_signature_repository_and_delivery() {
     ));
     let elsewhere = br#"{"ref":"refs/heads/main","after":"1","repository":{"clone_url":"https://git.example.net/other/repo.git","ssh_url":""}}"#;
     assert!(matches!(
-        check(&h, (sign(elsewhere), elsewhere.to_vec()), "d-2"),
+        check((sign(elsewhere), elsewhere.to_vec()), "d-2"),
         WebhookVerdict::Refused(_)
     ));
     let other_branch = body_for(&h.repo.url, "refs/heads/feature");
     assert!(matches!(
-        check(&h, (sign(&other_branch), other_branch.clone()), "d-3"),
+        check((sign(&other_branch), other_branch.clone()), "d-3"),
         WebhookVerdict::Ignored(_)
     ));
     let WebhookVerdict::Accepted(push) =
-        check(&h, (format!("sha256={}", sign(body)), body.to_vec()), "d-4")
+        check((format!("sha256={}", sign(body)), body.to_vec()), "d-4")
     else {
         panic!("a signed push for the configured repo and branch is accepted");
     };
@@ -1087,7 +1072,7 @@ fn moving_the_repo_forgets_everything_it_applied() {
     let h = Harness::new().unwrap();
     h.bind_super_admin().unwrap();
     h.bootstrap().unwrap();
-    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    config_source::repo::save(&h.repo).unwrap();
     store::approve(&h.conn, "c1", &super_admin(), RequiredAuthority::Billable).unwrap();
     let mut moved = h.repo.clone();
     moved.branch = "other".to_owned();
@@ -1417,7 +1402,7 @@ fn switching_the_branch_holds_its_first_apply() {
     let mut h = Harness::new().unwrap();
     h.bind_super_admin().unwrap();
     h.bootstrap().unwrap();
-    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    config_source::repo::save(&h.repo).unwrap();
     h.sh(&["checkout", "--quiet", "-b", "other"]).unwrap();
     h.write(
         &format!("{HOST_DIR}/notes.toml"),
@@ -1645,13 +1630,13 @@ fn revoking_a_signer_between_plan_and_apply_moves_the_plan() {
     h.bootstrap().unwrap();
     add_node_9(&h).unwrap();
     h.signed_commit("add node-9").unwrap();
-    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    config_source::repo::save(&h.repo).unwrap();
     let head = h.git().pull().unwrap();
     let prepared = pipeline::prepare(&h.conn, &h.git(), &request(&head, false)).unwrap();
     let revoked = h.dir.path().join("trust/revoked");
     std::fs::copy(h.dir.path().join("trust/signing.pub"), &revoked).unwrap();
     h.repo.revocation_file = Some(revoked);
-    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    config_source::repo::save(&h.repo).unwrap();
     assert!(
         pipeline::finish(&h.conn, &prepared, &request(&head, false))
             .unwrap()
@@ -1862,7 +1847,7 @@ fn a_plan_never_finishes_once_the_repo_setting_is_gone() {
     let h = Harness::new().unwrap();
     h.bootstrap().unwrap();
     let (head, prepared) = prepared_node_9(&h).unwrap();
-    ::settings::delete_in(db::table::Tx::on(&h.conn), config_source::repo::SETTING).unwrap();
+    ::settings::delete(config_source::repo::SETTING).unwrap();
     assert!(
         pipeline::finish(&h.conn, &prepared, &request(&head, true))
             .unwrap()
@@ -1877,7 +1862,7 @@ fn a_plan_never_finishes_once_the_repo_url_moved() {
     let (head, prepared) = prepared_node_9(&h).unwrap();
     let mut moved = h.repo.clone();
     moved.url = "https://git.example.net/ops/other.git".to_owned();
-    config_source::repo::save(&h.conn, &moved).unwrap();
+    config_source::repo::save(&moved).unwrap();
     assert!(
         pipeline::finish(&h.conn, &prepared, &request(&head, true))
             .unwrap()

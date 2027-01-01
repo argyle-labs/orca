@@ -445,20 +445,18 @@ fn diff(registry: &NounRegistry, desired: &[DeclaredObject], live: &Live) -> Vec
     changes
 }
 
-pub fn secret_exists(conn: &Connection, name: &str) -> Result<bool> {
-    Ok(secrets::get(db::table::Tx::on(conn), name)?.is_some())
+pub fn secret_exists(name: &str) -> Result<bool> {
+    Ok(db::table::in_transaction(|tx| secrets::get(tx, name))?.is_some())
 }
 
 struct Validation<'c> {
-    conn: &'c Connection,
     registry: &'c NounRegistry,
     secrets: RefCell<BTreeMap<String, bool>>,
 }
 
 impl<'c> Validation<'c> {
-    const fn new(conn: &'c Connection, registry: &'c NounRegistry) -> Self {
+    const fn new(registry: &'c NounRegistry) -> Self {
         Self {
-            conn,
             registry,
             secrets: RefCell::new(BTreeMap::new()),
         }
@@ -469,7 +467,7 @@ impl<'c> Validation<'c> {
         if let Some(exists) = known {
             return Ok(exists);
         }
-        let exists = secret_exists(self.conn, name)?;
+        let exists = secret_exists(name)?;
         self.secrets.borrow_mut().insert(name.to_owned(), exists);
         Ok(exists)
     }
@@ -1053,8 +1051,8 @@ impl Trust {
         })
     }
 
-    fn now(conn: &Connection) -> Result<Option<Self>> {
-        crate::repo::load(conn)?
+    fn now() -> Result<Option<Self>> {
+        crate::repo::load()?
             .map(|repo| Self::read(&repo, repo.require_signed))
             .transpose()
     }
@@ -1076,7 +1074,7 @@ pub fn prepare(conn: &Connection, git: &Git<'_>, req: &RunRequest<'_>) -> Result
     let trust = Trust::read(git.repo(), req.require_signed)?;
     let tree = git.tree(req.head, CONFIG_DIR)?;
     let registry = NounRegistry::load(conn)?;
-    let validation = Validation::new(conn, &registry);
+    let validation = Validation::new(&registry);
     let mut declared = Declared::split(validation.read(&tree)?, req.local);
     let head_fleet = fleet_hashes(&tree, req.local);
     let fleet_dir = format!("{CONFIG_DIR}/{}", crate::fleet_docs::FLEET_DIR);
@@ -1131,11 +1129,11 @@ fn unmoved(conn: &Connection, prepared: &PreparedRun) -> Result<bool> {
         return Ok(false);
     }
     for (name, existed) in &prepared.secrets {
-        if secret_exists(conn, name)? != *existed {
+        if secret_exists(name)? != *existed {
             return Ok(false);
         }
     }
-    Ok(prepared.trust.is_some() && Trust::now(conn)? == prepared.trust)
+    Ok(prepared.trust.is_some() && Trust::now()? == prepared.trust)
 }
 
 pub fn finish(
@@ -1537,7 +1535,9 @@ mod tests {
             }],
             problems: Vec::new(),
         };
-        let err = validate(read, &registry, &|name| secret_exists(&reader, name)).unwrap_err();
+        let err = db::with_thread_db_path(&path, || {
+            validate(read, &registry, &|name| secret_exists(name)).unwrap_err()
+        });
         assert!(transient(&err), "{err:#}");
     }
 }

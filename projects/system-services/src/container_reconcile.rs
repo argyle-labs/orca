@@ -140,12 +140,12 @@ async fn tick() -> anyhow::Result<()> {
         debug!("[containers.reconcile] no runtime adapters registered; skipping tick");
         return Ok(());
     }
-    let policy = db::pool::with_pooled_or_open(|conn| {
-        Ok(remediation::policy(conn).unwrap_or_else(|e| {
-            warn!("[containers.reconcile] could not read remediation policy ({e}); defaulting to notify");
-            RemediationPolicy::default()
-        }))
-    })?;
+    let policy = remediation::policy().unwrap_or_else(|e| {
+        warn!(
+            "[containers.reconcile] could not read remediation policy ({e}); defaulting to notify"
+        );
+        RemediationPolicy::default()
+    });
     let breaker_store = reconciler::default_breaker_store();
     let out = reconcile_pass(policy, adapters, breaker_store.as_ref()).await;
 

@@ -258,15 +258,10 @@ async fn apply(
     actor: String,
 ) -> Result<Settings> {
     db::pool::Db::process()
-        .write_async(move |conn| {
-            let tx = rusqlite::Transaction::new_unchecked(
-                conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
-            let next = load(&tx)?.with(&changes, repo.clone());
+        .tx_async(move |conn| {
+            let next = load(conn)?.with(&changes, repo.clone());
             validate_relying_party(&next)?;
-            save(&tx, &next, repo.as_ref(), &actor)?;
-            tx.commit()?;
+            save(conn, &next, repo.as_ref(), &actor)?;
             Ok(next)
         })
         .await
@@ -482,8 +477,8 @@ fn json<T: serde::Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
-fn stored<T: serde::de::DeserializeOwned>(conn: &Connection, key: &str) -> Result<Option<T>> {
-    ::settings::get_in(db::table::Tx::on(conn), key)?
+fn stored<T: serde::de::DeserializeOwned>(key: &str) -> Result<Option<T>> {
+    ::settings::get(key)?
         .map(|raw| {
             serde_json::from_str(&raw)
                 .map_err(|e| anyhow::anyhow!("the stored setting `{key}` is invalid: {e}"))
@@ -493,63 +488,48 @@ fn stored<T: serde::de::DeserializeOwned>(conn: &Connection, key: &str) -> Resul
 
 fn load(conn: &Connection) -> Result<Settings> {
     Ok(Settings {
-        timezone: stored::<Option<Tz>>(conn, TIMEZONE)?.flatten(),
-        channel: stored(conn, CHANNEL)?.unwrap_or(Channel::Stable),
+        timezone: stored::<Option<Tz>>(TIMEZONE)?.flatten(),
+        channel: stored(CHANNEL)?.unwrap_or(Channel::Stable),
         release_sources: release_source::load(conn)?,
-        auto_update: stored(conn, AUTO_UPDATE)?.unwrap_or(false),
-        config_repo: repo::load(conn)?,
+        auto_update: stored(AUTO_UPDATE)?.unwrap_or(false),
+        config_repo: repo::load()?,
         secret_sources: Vec::new(),
         allowed_refs: contract::secrets_backend::providers()
             .iter()
             .map(|provider| {
                 let source = provider.name().to_owned();
-                secrets::allowed_refs::load(db::table::Tx::on(conn), &source)
+                db::table::in_transaction(|tx| secrets::allowed_refs::load(tx, &source))
                     .map(|entries| (source, entries))
             })
             .collect::<Result<_>>()?,
-        trusted_proxies: ::settings::get_in(
-            db::table::Tx::on(conn),
-            auth::client_addr::TRUSTED_PROXIES_SETTING,
-        )?
-        .unwrap_or_default(),
-        second_factor_policy: SecondFactorPolicy::load(conn),
-        webauthn_rp_id: ::settings::get_in(db::table::Tx::on(conn), auth::passkeys::RP_ID_SETTING)?,
-        webauthn_origin: ::settings::get_in(
-            db::table::Tx::on(conn),
-            auth::passkeys::ORIGIN_SETTING,
-        )?,
+        trusted_proxies: ::settings::get(auth::client_addr::TRUSTED_PROXIES_SETTING)?
+            .unwrap_or_default(),
+        second_factor_policy: SecondFactorPolicy::load(),
+        webauthn_rp_id: ::settings::get(auth::passkeys::RP_ID_SETTING)?,
+        webauthn_origin: ::settings::get(auth::passkeys::ORIGIN_SETTING)?,
     })
 }
 
 fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &str) -> Result<()> {
-    ::settings::set_in(db::table::Tx::on(conn), TIMEZONE, &json(&next.timezone))?;
-    ::settings::set_in(db::table::Tx::on(conn), CHANNEL, &json(&next.channel))?;
+    ::settings::set(TIMEZONE, &json(&next.timezone))?;
+    ::settings::set(CHANNEL, &json(&next.channel))?;
     release_source::store(conn, next.release_sources.clone())?;
-    ::settings::set_in(
-        db::table::Tx::on(conn),
-        AUTO_UPDATE,
-        &json(&next.auto_update),
-    )?;
+    ::settings::set(AUTO_UPDATE, &json(&next.auto_update))?;
     next.allowed_refs.iter().try_for_each(|(source, entries)| {
-        secrets::allowed_refs::store(db::table::Tx::on(conn), source, entries)
+        db::table::in_transaction(|tx| secrets::allowed_refs::store(tx, source, entries))
     })?;
-    let old_proxies = ::settings::get_in(
-        db::table::Tx::on(conn),
-        auth::client_addr::TRUSTED_PROXIES_SETTING,
-    )?
-    .unwrap_or_default();
+    let old_proxies =
+        ::settings::get(auth::client_addr::TRUSTED_PROXIES_SETTING)?.unwrap_or_default();
     if old_proxies != next.trusted_proxies {
-        ::settings::set_in(
-            db::table::Tx::on(conn),
+        ::settings::set(
             auth::client_addr::TRUSTED_PROXIES_SETTING,
             &next.trusted_proxies,
         )?;
         tracing::info!(target: "audit", caller = %actor, old = %old_proxies, new = %next.trusted_proxies, "trusted proxies update");
     }
-    let old_policy = SecondFactorPolicy::load(conn);
+    let old_policy = SecondFactorPolicy::load();
     if old_policy != next.second_factor_policy {
-        ::settings::set_in(
-            db::table::Tx::on(conn),
+        ::settings::set(
             auth::second_factor::POLICY_SETTING,
             &json(&next.second_factor_policy),
         )?;
@@ -560,9 +540,9 @@ fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &s
         (auth::passkeys::ORIGIN_SETTING, &next.webauthn_origin),
     ] {
         match value {
-            Some(value) => ::settings::set_in(db::table::Tx::on(conn), key, value)?,
+            Some(value) => ::settings::set(key, value)?,
             None => {
-                ::settings::delete_in(db::table::Tx::on(conn), key)?;
+                ::settings::delete(key)?;
             }
         }
     }
@@ -661,7 +641,7 @@ mod tests {
         db::with_db_path(tmp.path().join("orca.db"), async {
             let loaded = db::pool::Db::process()
                 .write_async(|c| {
-                    ::settings::set_in(db::table::Tx::on(c), TIMEZONE, "\"america/chicago\"")?;
+                    ::settings::set(TIMEZONE, "\"america/chicago\"")?;
                     load(c)
                 })
                 .await

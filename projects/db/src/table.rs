@@ -383,13 +383,6 @@ pub async fn in_transaction_async<T: Send + 'static>(
     .await?
 }
 
-impl<'a> Tx<'a> {
-    #[must_use]
-    pub const fn on(conn: &'a rusqlite::Connection) -> Self {
-        Self(conn)
-    }
-}
-
 impl Tx<'_> {
     pub fn matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<Vec<R>> {
         let sql = format!("{}{}", select::<R>(), where_clause::<R>(columns)?);

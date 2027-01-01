@@ -1872,9 +1872,9 @@ fn load_config(home: Option<&Path>) -> anyhow::Result<(Option<Loaded>, Vec<Strin
             Ok((
                 stored,
                 ignored,
-                ::settings::get_in(db::table::Tx::on(conn), CONFIG_KEY)?,
-                ::settings::get_in(db::table::Tx::on(conn), LEGACY_RUNNER_CACHE_DIR_KEY)?,
-                ::settings::get_in(db::table::Tx::on(conn), LEGACY_RUNNER_CACHE_CAP_KEY)?,
+                ::settings::get(CONFIG_KEY)?,
+                ::settings::get(LEGACY_RUNNER_CACHE_DIR_KEY)?,
+                ::settings::get(LEGACY_RUNNER_CACHE_CAP_KEY)?,
             ))
         })?;
     if !ignored.is_empty() {

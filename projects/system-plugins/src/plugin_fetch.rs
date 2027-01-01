@@ -46,8 +46,7 @@ pub enum SignaturePolicy {
 impl SignaturePolicy {
     #[must_use]
     pub fn current() -> Self {
-        db::pool::Db::process()
-            .read(|conn| ::settings::get_in(db::table::Tx::on(conn), SIGNATURE_POLICY_KEY))
+        ::settings::get(SIGNATURE_POLICY_KEY)
             .ok()
             .flatten()
             .and_then(|v| Self::parse(v.trim()).ok())

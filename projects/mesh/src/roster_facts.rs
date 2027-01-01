@@ -21,7 +21,7 @@ pub fn current() -> Arc<RosterFacts> {
 pub fn refresh() {
     let facts = RosterFacts {
         last_roll: system::fleet::last_roll(),
-        remediation: ::db::pool::with_read_pooled_or_open(system::remediation::policy).ok(),
+        remediation: system::remediation::policy().ok(),
         asleep_since: crate::power_state::all_asleep_since().unwrap_or_default(),
         wake_macs: crate::power_state::all_wake_macs().unwrap_or_default(),
         leaf: crate::cert_rotation::leaf_state(),

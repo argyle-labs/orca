@@ -108,8 +108,7 @@ impl std::fmt::Debug for UserRecoveryCodes {
 
 fn regenerate(key: &UserKey, ctx: &ToolCtx) -> anyhow::Result<UserRecoveryCodes> {
     let caller = crate::second_factor::own_caller(key, ctx)?;
-    let conn = db::open_default()?;
-    if !crate::second_factor::enrolled(&conn, &caller.user_id)? {
+    if !crate::second_factor::enrolled(&caller.user_id)? {
         return Err(OrcaError::invalid("enroll a TOTP factor first").into());
     }
     Ok(UserRecoveryCodes {

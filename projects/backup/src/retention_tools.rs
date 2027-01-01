@@ -123,14 +123,8 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
             hosts::host_status::set_retention_max_mb(conn, &local_host, None)?;
             hosts::host_status::set_retention_max_rows(conn, &local_host, None)?;
             if args.peer.is_none() {
-                ::settings::delete_in(
-                    db::table::Tx::on(conn),
-                    system::scheduler_runs::RETAIN_SETTING,
-                )?;
-                ::settings::delete_in(
-                    db::table::Tx::on(conn),
-                    system::session_events::RETENTION_SETTING,
-                )?;
+                ::settings::delete(system::scheduler_runs::RETAIN_SETTING)?;
+                ::settings::delete(system::session_events::RETENTION_SETTING)?;
             }
         } else {
             if let Some(d) = args.days {
@@ -143,18 +137,10 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
                 hosts::host_status::set_retention_max_rows(conn, &local_host, Some(r))?;
             }
             if let Some(n) = args.scheduler_runs_per_job {
-                ::settings::set_in(
-                    db::table::Tx::on(conn),
-                    system::scheduler_runs::RETAIN_SETTING,
-                    &n.to_string(),
-                )?;
+                ::settings::set(system::scheduler_runs::RETAIN_SETTING, &n.to_string())?;
             }
             if let Some(d) = args.session_events_days {
-                ::settings::set_in(
-                    db::table::Tx::on(conn),
-                    system::session_events::RETENTION_SETTING,
-                    &d.to_string(),
-                )?;
+                ::settings::set(system::session_events::RETENTION_SETTING, &d.to_string())?;
             }
         }
         Ok(())
