@@ -1,7 +1,5 @@
 [advisories]
 ignore = [
-    { id = "RUSTSEC-2025-0012", reason = "backoff via rust_socketio, unmaintained with no known vulnerability; cleared by #1402" },
-    { id = "RUSTSEC-2024-0384", reason = "instant via backoff via rust_socketio, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2025-0141", reason = "bincode via syntect, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2024-0320", reason = "yaml-rust via syntect, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2026-0543", reason = "chrono via schemars 0.8, unmaintained with no known vulnerability; cleared by #1402" },
