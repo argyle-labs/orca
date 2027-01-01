@@ -254,6 +254,10 @@ pub fn suppress(key: &str) -> Result<Option<Notification>> {
     set_state(key, State::Suppressed)
 }
 
+pub fn delete(key: &str) -> Result<bool> {
+    AlertRows::delete(&key)
+}
+
 pub fn get(key: &str) -> Result<Option<Notification>> {
     AlertRows::get(&key)
 }
