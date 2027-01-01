@@ -457,6 +457,32 @@ impl TableSpec {
         Ok(outcome)
     }
 
+    fn compare_delete(
+        &self,
+        conn: &Connection,
+        table: &str,
+        key: &Cell,
+        expected: &[Cell],
+    ) -> rusqlite::Result<WriteOutcome> {
+        let matches = self
+            .written
+            .iter()
+            .enumerate()
+            .map(|(i, column)| format!("{column} IS ?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let sql = format!("{} AND {matches}", delete_sql(table, self.key));
+        let mut bound = vec![Value::from(key.clone())];
+        bound.extend(values(expected));
+        match Self::run(conn, &sql, bound)? {
+            WriteOutcome::Missing if self.exists(conn, table, key)? => Ok(WriteOutcome::Conflict),
+            outcome @ (WriteOutcome::Applied
+            | WriteOutcome::Conflict
+            | WriteOutcome::Missing
+            | WriteOutcome::Rejected) => Ok(outcome),
+        }
+    }
+
     fn apply_op(
         &self,
         conn: &Connection,
@@ -514,25 +540,7 @@ impl TableSpec {
                 Self::run(conn, &sql, bound)
             }
             RowOp::CompareDelete { key, expected } if expected.len() == arity => {
-                let matches = self
-                    .written
-                    .iter()
-                    .enumerate()
-                    .map(|(i, column)| format!("{column} IS ?{}", i + 2))
-                    .collect::<Vec<_>>()
-                    .join(" AND ");
-                let sql = format!("{} AND {matches}", delete_sql(table, self.key));
-                let mut bound = vec![Value::from(key.clone())];
-                bound.extend(values(expected));
-                match Self::run(conn, &sql, bound)? {
-                    WriteOutcome::Missing if self.exists(conn, table, key)? => {
-                        Ok(WriteOutcome::Conflict)
-                    }
-                    outcome @ (WriteOutcome::Applied
-                    | WriteOutcome::Conflict
-                    | WriteOutcome::Missing
-                    | WriteOutcome::Rejected) => Ok(outcome),
-                }
+                self.compare_delete(conn, table, key, expected)
             }
             RowOp::Delete { key } | RowOp::SealedDelete { key, .. } => {
                 Self::run(conn, &delete_sql(table, self.key), vec![key.clone().into()])
