@@ -149,6 +149,13 @@ fn register_sql_functions(conn: &Connection) -> Result<()> {
         |_ctx| Ok(utils::id::new()),
     )
     .context("failed to register uuidv7() SQL function")?;
+    conn.create_scalar_function(
+        "sha256_hex",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(utils::hash::sha256_hex(ctx.get::<String>(0)?.as_bytes())),
+    )
+    .context("failed to register sha256_hex() SQL function")?;
     cron_dow::register(conn).context("failed to register cron day-of-week SQL functions")?;
     Ok(())
 }

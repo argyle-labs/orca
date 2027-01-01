@@ -21,6 +21,7 @@ fn make_ctx(h: &Fixture) -> ToolCtx {
 }
 
 fn fixture_home() -> anyhow::Result<Fixture> {
+    auth::testing::member_pki()?;
     db::consistent::testing::solo();
     let dir = tempfile::tempdir()?;
     let db_path = dir.path().join("orca.db");

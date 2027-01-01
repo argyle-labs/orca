@@ -599,7 +599,7 @@ async fn authenticate_session(req: &mut Request, path: &str) -> bool {
     let Some(ident) = try_session_auth(&sid, SessionCarrier::Cookie).await else {
         tracing::warn!(
             path = %path,
-            sid_prefix = %&sid.chars().take(8).collect::<String>(),
+            sid_hash = %sha256_hex(sid.as_bytes()),
             "cookie session present but try_session_auth returned None (revoked, expired, or no matching row)"
         );
         return false;
@@ -1315,6 +1315,7 @@ mod tests {
     fn insert_session(user_id: &str, expires_at: &str) -> String {
         let now = utils::time::now_rfc3339();
         let sid = utils::id::new();
+        auth::testing::member_pki().unwrap();
         auth::sessions::insert(&sid, user_id, &now, expires_at).unwrap();
         sid
     }

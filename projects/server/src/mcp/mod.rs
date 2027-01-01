@@ -974,6 +974,7 @@ mod tests {
             .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
         db::consistent::testing::solo();
+        auth::testing::member_pki().unwrap();
         in_isolated_db(&dir, || {
             auth::sessions::insert("sess-abc", "user-7", &created, &future)
         })
@@ -1011,6 +1012,7 @@ mod tests {
         )
         .expect("seed user");
         db::consistent::testing::solo();
+        auth::testing::member_pki().unwrap();
         in_isolated_db(&dir, || {
             auth::sessions::insert("sess-old", "user-9", &created, "2000-01-01T00:00:00Z")
         })

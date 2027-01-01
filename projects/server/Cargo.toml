@@ -123,6 +123,7 @@ environment = { workspace = true }
 link-all = { workspace = true }
 
 [dev-dependencies]
+auth = { workspace = true, features = ["testing"] }
 system = { workspace = true, features = ["test-util"] }
 db = { workspace = true, features = ["test-util"] }
 scrub = { workspace = true, features = ["sink"] }

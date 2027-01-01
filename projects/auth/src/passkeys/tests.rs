@@ -819,14 +819,8 @@ async fn a_counter_that_does_not_grow_marks_the_passkey_suspect_until_confirmed(
 
 fn member_pki() -> std::path::PathBuf {
     static PKI: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    PKI.get_or_init(|| {
-        let pki = contract::config::paths::pki_dir().unwrap();
-        if !pki::mesh_server_cert_path(&pki).exists() {
-            pki::init_mesh_ca(&pki, "member-a").unwrap();
-        }
-        pki
-    })
-    .clone()
+    PKI.get_or_init(|| crate::testing::member_pki().unwrap())
+        .clone()
 }
 
 async fn in_db<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
