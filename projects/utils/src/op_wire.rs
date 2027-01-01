@@ -19,3 +19,7 @@ pub fn decode_args<T: DeserializeOwned>(op: &str, args: JsonRpcValue) -> Result<
 pub fn encode_reply<T: Serialize>(out: &T) -> OpReply {
     serde_json::to_value(out).map_err(|e| op_error(e.to_string()))
 }
+
+pub fn reply<T: Serialize, E: std::fmt::Display>(out: Result<T, E>) -> OpReply {
+    encode_reply(&out.map_err(op_failed)?)
+}

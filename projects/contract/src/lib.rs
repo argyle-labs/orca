@@ -267,9 +267,12 @@ pub mod vpn;
 
 pub mod area;
 pub mod automation;
+pub mod cert;
 pub mod device;
+pub mod dns;
 pub mod network;
 pub mod provider_registry;
+pub mod proxy;
 pub mod route;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
