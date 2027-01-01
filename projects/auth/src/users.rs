@@ -863,15 +863,21 @@ async fn signup(
     };
     let value = match body.token {
         Some(token) => {
+            let client =
+                db::pool::Db::process().read(|conn| Ok(crate::signin::client_key(conn, ctx)))?;
             let (id, path) = (id.clone(), db::db_path_override_snapshot());
-            utils::task::blocking(
+            let attempt = utils::task::blocking(
                 || "users bootstrap".to_owned(),
                 move || {
                     let claim = || bootstrap(&id, &token, &draft);
                     path.map_or_else(claim, |path| db::with_thread_db_path(&path, claim))
                 },
             )
-            .await??
+            .await?;
+            if attempt.is_err() {
+                crate::signin::failure_counted(&crate::signin::INVITE_FAILURES, &client, ctx)?;
+            }
+            attempt?
         }
         None => sign_up_as(id.as_str(), &draft, |conn| {
             open_signup(conn).map(|()| RoleName::Member)
@@ -915,10 +921,11 @@ async fn redeem_invite(
     invite: &str,
     ctx: &ToolCtx,
 ) -> anyhow::Result<Mutation<OrcaUser>> {
-    let mut conn = db::open_default()?;
-    let key = crate::signin::client_key(&conn, ctx);
+    let key = db::pool::Db::process().read(|conn| Ok(crate::signin::client_key(conn, ctx)))?;
     let now_ms = utils::time::now_millis_since_epoch();
-    let redeemed = match crate::invites::redeem(&mut conn, invite, username, now_ms) {
+    let redeemed = match db::pool::Db::process()
+        .write(|conn| Ok(crate::invites::redeem(conn, invite, username, now_ms)))?
+    {
         Ok(r) => r,
         Err(crate::invites::RedeemError::Invalid) => {
             tracing::warn!(target: "audit", client = %key, "invite sign-up refused");
@@ -944,7 +951,7 @@ async fn redeem_invite(
         })
         .await;
     let mut value = load(&redeemed.user.id.parse()?)?;
-    start_session_unless_signed_in(&conn, ctx, &value)?;
+    db::pool::Db::process().write(|conn| start_session_unless_signed_in(conn, ctx, &value))?;
     let (identity, passkey_setup_url) = match identity {
         contract::identity_provision::ProvisionOutcome::NotAvailable => ("not_available", None),
         contract::identity_provision::ProvisionOutcome::Provisioned { setup_url } => {
@@ -965,15 +972,22 @@ async fn redeem_invite(
 }
 
 fn signup_status(key: &SignupKey, ctx: &ToolCtx) -> anyhow::Result<SignupStatus> {
-    let conn = db::open_default()?;
+    db::pool::Db::process().read(|conn| signup_status_in(conn, key, ctx))
+}
+
+fn signup_status_in(
+    conn: &Connection,
+    key: &SignupKey,
+    ctx: &ToolCtx,
+) -> anyhow::Result<SignupStatus> {
     if let Some(invite) = key.invite.as_deref() {
         let inviter = crate::invites::redeemable_inviter(
-            &conn,
+            conn,
             invite,
             utils::time::now_millis_since_epoch(),
         )?;
         if inviter.is_none() {
-            let client = crate::signin::client_key(&conn, ctx);
+            let client = crate::signin::client_key(conn, ctx);
             crate::signin::failure_counted(&crate::signin::INVITE_FAILURES, &client, ctx)?;
         }
         return Ok(SignupStatus {
@@ -987,9 +1001,9 @@ fn signup_status(key: &SignupKey, ctx: &ToolCtx) -> anyhow::Result<SignupStatus>
             inviter,
         });
     }
-    let (allowed, reason) = if identities::users::count(&conn)? == 0 {
+    let (allowed, reason) = if identities::users::count(conn)? == 0 {
         (false, "bootstrap")
-    } else if public_signup_enabled(&conn) {
+    } else if public_signup_enabled(conn) {
         (true, "public_signup_enabled")
     } else {
         (false, "closed")
@@ -1627,6 +1641,22 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn repeated_wrong_bootstrap_tokens_are_rate_limited() {
+        with_db(|| async {
+            issued_token();
+            let mut last = String::new();
+            for _ in 0..16 {
+                last = claim_first(first("orca_boot_wrong", "root"), &loopback_ctx())
+                    .await
+                    .unwrap_err()
+                    .to_string();
+            }
+            assert!(last.contains("too many signin attempts"), "{last}");
+        })
+        .await;
+    }
+
     fn session_count() -> i64 {
         db::pool::Db::process()
             .read(|c| Ok(c.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?))
@@ -1688,6 +1718,32 @@ mod tests {
                 .to_string();
             assert!(err.contains("bootstrap token"), "{err}");
             assert_eq!(user_count(), 0);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_empty_mesh_with_a_used_token_gets_a_fresh_one() {
+        with_db(|| async {
+            let token = issued_token();
+            claim_first(first(&token, "root"), &loopback_ctx())
+                .await
+                .unwrap();
+            db::pool::Db::process()
+                .write(|conn| {
+                    conn.execute("DELETE FROM users", [])?;
+                    Ok(())
+                })
+                .unwrap();
+            let fresh = db::pool::Db::process()
+                .tx(|tx| crate::bootstrap::issue(tx, 1))
+                .unwrap()
+                .expect("a fresh token once no user exists");
+            assert_ne!(fresh, token);
+            claim_first(first(&fresh, "again"), &loopback_ctx())
+                .await
+                .unwrap();
+            assert_eq!(user_count(), 1);
         })
         .await;
     }

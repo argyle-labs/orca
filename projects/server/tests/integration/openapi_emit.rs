@@ -19,10 +19,13 @@ mod openapi_emit_tests {
     ];
 
     fn emitted() -> String {
+        let home = tempfile::tempdir().expect("sandbox home");
         let out = utils::command::new(
             contract::bin_exe!(nextest_bin_exe_orca, "orca").expect("test environment"),
         )
         .args(["openapi", "emit"])
+        .env("HOME", home.path())
+        .env("ORCA_HOME", home.path().join(".orca"))
         .output()
         .expect("run orca openapi emit");
         assert!(

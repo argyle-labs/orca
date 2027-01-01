@@ -230,22 +230,22 @@ fn authorize_call(
         ));
     }
     let caller = inv.caller().clone();
-    if !dispatch::tool_roles::authorize(
-        dispatch::tool_roles::CallerGrant::new(&caller.role, caller.can_mutate),
-        dispatch::tool_roles::ToolRequirement::new(
-            required,
+    let needs = dispatch::tool_roles::CallNeeds {
+        factors: dispatch::tool_roles::Needs {
+            step_up: dispatch::tool_roles::requires_fresh_step_up(tool),
+            second_factor: dispatch::tool_roles::requires_fresh_second_factor(tool),
+        },
+        ..dispatch::tool_roles::CallNeeds::role(
+            dispatch::tool_roles::RoleName::parse(required)?,
             dispatch::tool_roles::is_data_mutation(tool),
-        ),
-    ) {
-        return Err(forbidden(
-            principal,
-            tool,
-            &format!(
-                "requires role {required}; caller '{}' has role '{}'",
-                caller.username, caller.role
-            ),
-        ));
-    }
+        )
+    };
+    let view = dispatch::tool_roles::CallerView {
+        identity: Some(caller.clone()),
+        ..dispatch::tool_roles::CallerView::default()
+    };
+    dispatch::tool_roles::authorize_call(tool, needs, &view)
+        .map_err(|e| forbidden(principal, tool, &e.to_string()))?;
     Ok(caller)
 }
 
@@ -263,6 +263,7 @@ fn child_ctx(mut ctx: ToolCtx, inv: &spec::surfaces::Invocation, call: ChildCall
     ctx.set_verified_caller(Some(call.caller.clone()));
     ctx.set_caller(Some(call.caller));
     ctx.set_unbound(false);
+    ctx.set_step_up(false);
     ctx.set_second_factor(false);
     ctx.set_owner_cli(false);
     ctx.set_local_transport(false);
@@ -508,10 +509,11 @@ mod tests {
     }
 
     #[test]
-    fn a_supplied_ctx_cannot_carry_owner_cli_or_second_factor() {
+    fn a_supplied_ctx_cannot_carry_owner_cli_step_up_or_second_factor() {
         install_roles();
         let mut supplied = ctx();
         supplied.set_owner_cli(true);
+        supplied.set_step_up(true);
         supplied.set_second_factor(true);
         let (_, _, ctx) = prepare(
             call("tcall.detail", &json!({})),
@@ -521,6 +523,7 @@ mod tests {
         )
         .unwrap();
         assert!(!ctx.owner_cli());
+        assert!(!ctx.step_up());
         assert!(!ctx.second_factor());
     }
 

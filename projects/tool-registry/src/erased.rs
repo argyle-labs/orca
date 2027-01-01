@@ -252,7 +252,10 @@ fn authorize_call<T: OrcaTool>(args: &Value, ctx: &ToolCtx) -> Result<()> {
             let check: crate::OwnerCheck<'_> = check;
             check
         }),
-        ..crate::CallNeeds::role(T::REQUIRED_ROLE, T::DATA_MUTATION)
+        ..crate::CallNeeds::role(
+            contract::roles::RoleName::parse(T::REQUIRED_ROLE)?,
+            T::DATA_MUTATION,
+        )
     };
     crate::authorize_call(T::NAME, needs, &crate::CallerView::of(ctx))
 }

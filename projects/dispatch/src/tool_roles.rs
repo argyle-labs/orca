@@ -306,10 +306,11 @@ pub fn is_custody(tool: &str) -> bool {
     !is_remote_admin_safe(tool)
 }
 
-pub use contract::roles::{effective_role, role_rank, satisfies};
+pub use contract::roles::{RoleName, effective_role, role_rank, satisfies};
 
 pub use tool_registry::{
-    CallNeeds, CallerGrant, CallerView, ToolRequirement, authorize, authorize_call, missing_factor,
+    CallNeeds, CallerGrant, CallerView, Needs, ToolRequirement, authorize, authorize_call,
+    missing_factor,
 };
 
 #[cfg(test)]

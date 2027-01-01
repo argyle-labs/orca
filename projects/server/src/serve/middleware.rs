@@ -799,12 +799,14 @@ pub(crate) fn requirement_allows(
     can_mutate: bool,
 ) -> bool {
     requirement.is_none_or(|required| {
-        dispatch::tool_roles::authorize_call(
-            "",
-            dispatch::tool_roles::CallNeeds::role(required.role, required.data_mutation),
-            &dispatch::tool_roles::CallerView::with_role(caller_role, can_mutate),
-        )
-        .is_ok()
+        dispatch::tool_roles::RoleName::parse(required.role).is_ok_and(|role| {
+            dispatch::tool_roles::authorize_call(
+                "",
+                dispatch::tool_roles::CallNeeds::role(role, required.data_mutation),
+                &dispatch::tool_roles::CallerView::with_role(caller_role, can_mutate),
+            )
+            .is_ok()
+        })
     })
 }
 

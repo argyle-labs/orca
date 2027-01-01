@@ -9,7 +9,7 @@ const PASSKEYS: &str = "user_passkeys";
 const CEREMONY_TTL_MS: i64 = 5 * 60 * 1000;
 const MAX_OPEN_CEREMONIES: usize = 1024;
 const MAX_FIRST_SEEN_SIGN_COUNT: i64 = 1_000_000;
-const MAX_SIGNS_PER_SECOND: i64 = 100;
+const MAX_PEER_SIGN_COUNT_STEP: i64 = 1_000;
 
 #[orca::object(
     no_schema,
@@ -40,6 +40,15 @@ pub struct StoredPasskey {
 
 type Passkeys = Table<StoredPasskey>;
 
+const PASSKEYS_SINCE: &str = "0.2.28";
+
+inventory::submit! {
+    db::replicate::PeerVersionGate {
+        table: PASSKEYS,
+        since: PASSKEYS_SINCE,
+    }
+}
+
 fn is_admissible_from_peer(conn: &Connection, row: &StoredPasskey) -> bool {
     owner_is_a_local_user(conn, row) && sign_count_is_plausible(conn, row)
 }
@@ -59,25 +68,54 @@ fn sign_count_is_plausible(conn: &Connection, row: &StoredPasskey) -> bool {
         return false;
     }
     conn.query_row(
-        "SELECT sign_count, updated_at FROM user_passkeys WHERE id = ?1",
+        "SELECT sign_count, last_used_at FROM user_passkeys WHERE id = ?1",
         params![row.id],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
     )
     .optional()
-    .is_ok_and(|local| {
-        let ceiling = local.map_or(MAX_FIRST_SEEN_SIGN_COUNT, |(count, updated_at)| {
-            count.saturating_add(signs_possible_since(&updated_at))
-        });
-        row.sign_count <= ceiling
+    .is_ok_and(|local| match local {
+        None => row.sign_count <= MAX_FIRST_SEEN_SIGN_COUNT,
+        Some((count, _)) if row.sign_count <= count => true,
+        Some((count, last_used_at)) => {
+            used_later(row.last_used_at.as_deref(), last_used_at.as_deref())
+                && row.sign_count - count <= MAX_PEER_SIGN_COUNT_STEP
+        }
     })
 }
 
-fn signs_possible_since(updated_at: &str) -> i64 {
-    let elapsed_secs =
-        utils::time::Timestamp::parse_stored(updated_at).map_or(0, |at| at.elapsed_seconds());
-    elapsed_secs
-        .saturating_add(1)
-        .saturating_mul(MAX_SIGNS_PER_SECOND)
+fn used_later(peer: Option<&str>, local: Option<&str>) -> bool {
+    let at = |stamp: Option<&str>| stamp.and_then(|s| utils::time::Timestamp::parse_stored(s).ok());
+    match (at(peer), at(local)) {
+        (Some(peer), Some(local)) => peer > local,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+pub fn verified_here(id: &str) -> Result<Option<u32>> {
+    let id = id.to_owned();
+    db::pool::Db::process().read(move |conn| {
+        let count = conn
+            .query_row(
+                "SELECT sign_count FROM passkey_verified_counts WHERE passkey_id = ?1",
+                params![id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(count.map(u32::try_from).transpose()?)
+    })
+}
+
+pub fn note_verified(id: &str, sign_count: u32) -> Result<()> {
+    let id = id.to_owned();
+    db::pool::Db::process().write(move |conn| {
+        conn.execute(
+            "INSERT INTO passkey_verified_counts (passkey_id, sign_count) VALUES (?1, ?2)
+             ON CONFLICT(passkey_id) DO UPDATE SET sign_count = excluded.sign_count",
+            params![id, sign_count],
+        )?;
+        Ok(())
+    })
 }
 
 #[orca::object(no_schema, copy, eq, rename_all = "snake_case")]
@@ -198,6 +236,10 @@ pub fn delete(id: &str) -> Result<bool> {
     if deleted {
         let id = id.to_owned();
         db::pool::Db::process().write(move |conn| {
+            conn.execute(
+                "DELETE FROM passkey_verified_counts WHERE passkey_id = ?1",
+                params![id],
+            )?;
             db::replication_ops::note_delete(
                 conn,
                 PASSKEYS,
