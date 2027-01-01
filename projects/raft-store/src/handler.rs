@@ -23,6 +23,7 @@ const STALE_UPLOAD: Duration = CALL_TIMEOUT;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Caller {
+    Node,
     Operator,
     Peer(String),
 }
@@ -35,7 +36,7 @@ enum PeerAccess {
     VoterClaiming(NodeId),
     LeaderClaiming(NodeId),
     Leader,
-    Operator,
+    Node,
 }
 
 impl PeerAccess {
@@ -54,7 +55,7 @@ impl PeerAccess {
             | RaftRequest::PreVote(VoteRequest { vote, .. }) => {
                 Self::VoterClaiming(*vote.leader_id().node_id())
             }
-            RaftRequest::Initialize(_) => Self::Operator,
+            RaftRequest::Initialize(_) => Self::Node,
             RaftRequest::Lead(LeaderOp::AddLearner { .. } | LeaderOp::ChangeMembership(_))
             | RaftRequest::AtLeader(LeaderOp::AddLearner { .. } | LeaderOp::ChangeMembership(_)) => {
                 Self::Voter
@@ -121,10 +122,19 @@ impl RaftHandler {
     }
 
     fn authorize(&self, caller: &Caller, request: &RaftRequest) -> anyhow::Result<()> {
-        let Caller::Peer(system) = caller else {
-            return Ok(());
-        };
         let access = PeerAccess::required(request);
+        let system = match caller {
+            Caller::Node => return Ok(()),
+            Caller::Operator => {
+                anyhow::ensure!(
+                    matches!(access, PeerAccess::Anyone | PeerAccess::Participant)
+                        && !matches!(request, RaftRequest::AtLeader(_)),
+                    "the operator lacks {access:?} access"
+                );
+                return Ok(());
+            }
+            Caller::Peer(system) => system,
+        };
         let metrics = self.raft.metrics();
         let watched = metrics.borrow_watched();
         let membership = watched.membership_config.membership();
@@ -136,7 +146,7 @@ impl RaftHandler {
         let expected = |id: &NodeId| self.expected_members.get(id) == Some(system);
         let allowed = if membership.nodes().next().is_none() {
             match access {
-                PeerAccess::Operator | PeerAccess::Voter => false,
+                PeerAccess::Node | PeerAccess::Voter => false,
                 PeerAccess::VoterClaiming(claimed) | PeerAccess::LeaderClaiming(claimed) => {
                     expected(&claimed)
                 }
@@ -157,7 +167,7 @@ impl RaftHandler {
                     membership.voter_ids().any(|voter| voter == claimed) && is(&claimed)
                 }
                 PeerAccess::Leader => watched.current_leader.as_ref().is_some_and(is),
-                PeerAccess::Operator => false,
+                PeerAccess::Node => false,
             }
         };
         drop(watched);
@@ -195,12 +205,12 @@ impl RaftHandler {
             } => RaftResponse::Installed(self.install(caller, transfer, vote, meta).await?),
             RaftRequest::Lead(LeaderOp::Write(mut command)) => {
                 command.request.via = crate::store::node_id(&self.system);
-                command.request.owner = self.owner_of(caller);
+                command.request.owner = Self::owner_of(caller);
                 self.lead(LeaderOp::Write(command)).await?
             }
             RaftRequest::Lead(op) => self.lead(op).await?,
             RaftRequest::AtLeader(LeaderOp::Write(command))
-                if *caller != Caller::Operator && command.request.via != self.owner_of(caller) =>
+                if *caller != Caller::Node && command.request.via != Self::owner_of(caller) =>
             {
                 anyhow::bail!(
                     "client {} is not owned by the caller",
@@ -217,9 +227,10 @@ impl RaftHandler {
         })
     }
 
-    fn owner_of(&self, caller: &Caller) -> u64 {
+    fn owner_of(caller: &Caller) -> u64 {
         match caller {
-            Caller::Operator => 0,
+            Caller::Node => 0,
+            Caller::Operator => 1,
             Caller::Peer(system) => crate::store::node_id(system),
         }
     }

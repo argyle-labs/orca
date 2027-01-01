@@ -34,6 +34,7 @@ pub struct NodeConfig {
     pub max_snapshot_bytes: u64,
     pub expected_members: BTreeMap<NodeId, String>,
     pub tables: ConsistentTables,
+    pub operator_socket: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for NodeConfig {
@@ -62,12 +63,19 @@ impl NodeConfig {
             max_snapshot_bytes: 1 << 30,
             expected_members: BTreeMap::new(),
             tables: ConsistentTables::default(),
+            operator_socket: None,
         }
     }
 
     #[must_use]
     pub fn with_tables(mut self, tables: ConsistentTables) -> Self {
         self.tables = tables;
+        self
+    }
+
+    #[must_use]
+    pub fn with_operator_socket(mut self, socket: PathBuf) -> Self {
+        self.operator_socket = Some(socket);
         self
     }
 
@@ -131,6 +139,7 @@ impl NodeConfig {
 pub struct RaftNode {
     handler: Arc<RaftHandler>,
     serving: Serving,
+    operator: Option<Serving>,
     addr: String,
 }
 
@@ -156,9 +165,16 @@ impl RaftNode {
         .await?;
         let handler = Arc::new(RaftHandler::new(raft, state, transport.clone(), &config));
         let (serving, addr) = transport.serve(&config.addr, Arc::clone(&handler)).await?;
+        let operator = config
+            .operator_socket
+            .as_deref()
+            .map(|socket| crate::operator_socket::serve(socket, Arc::clone(&handler)))
+            .transpose()?
+            .map(Serving::Local);
         Ok(Self {
             handler,
             serving,
+            operator,
             addr,
         })
     }
@@ -310,6 +326,9 @@ impl RaftNode {
 
     pub async fn shutdown(mut self) -> anyhow::Result<()> {
         self.serving.stop().await;
+        if let Some(operator) = &mut self.operator {
+            operator.stop().await;
+        }
         self.handler.raft.shutdown().await?;
         Ok(())
     }
@@ -347,8 +366,12 @@ mod tests {
     }
 
     async fn refusal(node: &RaftNode, system: &str, request: RaftRequest) -> String {
+        refusal_as(node, &Caller::Peer(system.to_owned()), request).await
+    }
+
+    async fn refusal_as(node: &RaftNode, caller: &Caller, request: RaftRequest) -> String {
         node.handler
-            .handle(&Caller::Peer(system.to_owned()), request)
+            .handle(caller, request)
             .await
             .expect(done)
             .err()
@@ -470,7 +493,7 @@ mod tests {
         assert!(
             refusal(&node, "node-1", RaftRequest::Initialize(members))
                 .await
-                .contains("lacks Operator access")
+                .contains("lacks Node access")
         );
         node.shutdown().await
     }
@@ -626,10 +649,7 @@ mod tests {
         for command in [huge_serial.clone(), not_null.clone(), mismatch] {
             let response = node
                 .handler
-                .handle(
-                    &Caller::Operator,
-                    RaftRequest::Lead(LeaderOp::Write(command)),
-                )
+                .handle(&Caller::Node, RaftRequest::Lead(LeaderOp::Write(command)))
                 .await;
             assert!(matches!(response, RaftResponse::Failed(_)), "{response:?}");
         }
@@ -680,5 +700,43 @@ mod tests {
         ));
         learner.shutdown().await?;
         voter.shutdown().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_operator_may_write_but_never_change_membership() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let socket = root.path().join("operator.sock");
+        let config = NodeConfig::new(1, system(1), root.path().join(system(1)))
+            .with_system(system(1))
+            .with_operator_socket(socket.clone())
+            .with_probe();
+        let node =
+            RaftNode::start(config, RaftTransport::InProcess(InProcessRouter::default())).await?;
+        node.client()
+            .initialize(BTreeMap::from([(1, member(1))]))
+            .await?;
+        node.wait_for_leader(Duration::from_secs(10), |id| id == 1)
+            .await?;
+        let operator = RaftClient::operator(&socket);
+        operator
+            .write(TableOp::upsert(&crate::probe::ProbeEntry::new("k", "v"))?)
+            .await?;
+        let refused = operator
+            .change_membership(std::collections::BTreeSet::from([1]))
+            .await
+            .err()
+            .map(|error| format!("{error:#}"))
+            .unwrap_or_default();
+        assert!(refused.contains("operator lacks Voter access"), "{refused}");
+        assert!(
+            refusal_as(
+                &node,
+                &Caller::Operator,
+                RaftRequest::Initialize(BTreeMap::new())
+            )
+            .await
+            .contains("lacks Node access")
+        );
+        node.shutdown().await
     }
 }

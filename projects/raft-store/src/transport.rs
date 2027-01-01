@@ -91,7 +91,7 @@ impl Conn {
                         expect,
                     } => {
                         let handler = router.member(addr, expect.as_deref())?;
-                        Ok(handler.handle(&Caller::Operator, request).await)
+                        Ok(handler.handle(&Caller::Node, request).await)
                     }
                     Self::Tls(conn) => conn.call(request).await,
                 }
@@ -108,13 +108,14 @@ pub(crate) enum Serving {
         addr: String,
     },
     Tls(JoinHandle<()>),
+    Local(JoinHandle<()>),
 }
 
 impl Serving {
     pub(crate) async fn stop(&mut self) {
         match self {
             Self::InProcess { router, addr } => router.set_route(addr, None),
-            Self::Tls(task) => {
+            Self::Tls(task) | Self::Local(task) => {
                 task.abort();
                 drop(task.await);
             }
@@ -126,7 +127,7 @@ impl Drop for Serving {
     fn drop(&mut self) {
         match self {
             Self::InProcess { router, addr } => router.set_route(addr, None),
-            Self::Tls(task) => task.abort(),
+            Self::Tls(task) | Self::Local(task) => task.abort(),
         }
     }
 }

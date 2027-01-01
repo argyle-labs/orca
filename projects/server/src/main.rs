@@ -569,9 +569,8 @@ async fn run_command(command: Option<Command>, config: std::sync::Arc<Config>) -
     if !matches!(
         command,
         Some(Command::Serve { .. } | Command::Daemon { .. } | Command::Dev { .. })
-    ) && let Ok(pki_dir) = contract::config::paths::pki_dir()
-    {
-        serve::install_daemon_client(&pki_dir);
+    ) {
+        serve::install_daemon_client();
     }
     match command {
         Some(Command::McpServe) => {

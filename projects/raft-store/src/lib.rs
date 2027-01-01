@@ -3,6 +3,7 @@ mod handler;
 mod log_store;
 mod network;
 mod node;
+mod operator_socket;
 pub mod probe;
 mod protocol;
 mod state_machine;

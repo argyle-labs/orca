@@ -4,8 +4,8 @@ use std::time::Duration;
 use fleet_config::doc::{DocName, parse_doc};
 use fleet_config::fleet::{FleetFile, MeshStore, StoreReads};
 use raft_store::{
-    ConsistentStore, MemberRole, Members, MeshNode, NodeConfig, RaftTls, RaftTransport, ReadPolicy,
-    RemoteStore,
+    ConsistentStore, MemberRole, Members, MeshNode, NodeConfig, RaftClient, RaftTls, RaftTransport,
+    ReadPolicy, RemoteStore,
 };
 
 const FLEET_DOCUMENT: &str = "fleet.toml";
@@ -122,14 +122,17 @@ fn install(consensus: Arc<dyn db::consistent::Consensus>) {
     db::consistent::install(consensus);
 }
 
-pub fn install_daemon_client(pki_dir: &std::path::Path) {
-    let client = RaftTls::from_mesh_pki(pki_dir).and_then(|tls| {
-        RemoteStore::new(
-            &RaftTransport::Tls(tls),
-            &format!("127.0.0.1:{}", raft_port()),
-            NOT_RUNNING,
-        )
-    });
+fn raft_dir() -> anyhow::Result<std::path::PathBuf> {
+    Ok(contract::config::state_dir()?.join("raft"))
+}
+
+fn operator_socket() -> anyhow::Result<std::path::PathBuf> {
+    Ok(raft_dir()?.join("operator.sock"))
+}
+
+pub fn install_daemon_client() {
+    let client = operator_socket()
+        .and_then(|socket| RemoteStore::new(RaftClient::operator(socket), NOT_RUNNING));
     match client {
         Ok(store) => install(Arc::new(store)),
         Err(e) => tracing::debug!("[raft] no daemon client: {e:#}"),
@@ -154,14 +157,11 @@ async fn start_node(
     listen: String,
 ) -> anyhow::Result<Arc<ConsistentStore>> {
     let own = system::host_identity::machine_id();
-    let config = NodeConfig::new(
-        raft_store::node_id(own),
-        listen,
-        contract::config::state_dir()?.join("raft"),
-    )
-    .with_system(own)
-    .with_db(Arc::new(db::open_default))
-    .with_tables(db::consistent::ConsistentTables::registered());
+    let config = NodeConfig::new(raft_store::node_id(own), listen, raft_dir()?)
+        .with_system(own)
+        .with_operator_socket(operator_socket()?)
+        .with_db(Arc::new(db::open_default))
+        .with_tables(db::consistent::ConsistentTables::registered());
     let transport = RaftTransport::Tls(RaftTls::from_mesh_pki(pki_dir)?);
     Ok(Arc::new(ConsistentStore::start(config, transport).await?))
 }
@@ -175,9 +175,10 @@ pub(super) async fn start(pki_dir: &std::path::Path, env: &contract::config::Orc
         .ok()
         .and_then(|roster| excluded_here(&policy, &roster))
     {
-        match RaftTls::from_mesh_pki(pki_dir)
-            .and_then(|tls| RemoteStore::new(&RaftTransport::Tls(tls), &voter.addr, NOT_RUNNING))
-        {
+        match RaftTls::from_mesh_pki(pki_dir).and_then(|tls| {
+            let client = RaftClient::remote(&RaftTransport::Tls(tls), &voter.addr);
+            RemoteStore::new(client, NOT_RUNNING)
+        }) {
             Ok(store) => install(Arc::new(store)),
             Err(e) => tracing::warn!("[raft] excluded system has no store client: {e:#}"),
         }

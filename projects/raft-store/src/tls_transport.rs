@@ -205,7 +205,7 @@ const fn source_key(ip: IpAddr) -> IpAddr {
     }
 }
 
-async fn read_response_unless_closed<R: AsyncRead + Unpin>(
+pub(crate) async fn read_response_unless_closed<R: AsyncRead + Unpin>(
     r: &mut R,
 ) -> anyhow::Result<Option<RaftResponse>> {
     let mut first = [0; 1];
@@ -216,7 +216,7 @@ async fn read_response_unless_closed<R: AsyncRead + Unpin>(
     Ok(Some(serde_json::from_slice(&frame)?))
 }
 
-async fn write_request<W: AsyncWrite + Unpin>(
+pub(crate) async fn write_request<W: AsyncWrite + Unpin>(
     w: &mut W,
     request: &RaftRequest,
 ) -> anyhow::Result<()> {
@@ -227,7 +227,7 @@ async fn write_request<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> anyhow::Result<RaftRequest> {
+pub(crate) async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> anyhow::Result<RaftRequest> {
     let mut request: RaftRequest = serde_json::from_slice(&read_frame(r).await?)?;
     if let RaftRequest::SnapshotChunk { bytes, .. } = &mut request {
         *bytes = read_frame(r).await?;

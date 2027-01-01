@@ -229,14 +229,10 @@ impl fmt::Debug for RemoteStore {
 }
 
 impl RemoteStore {
-    pub fn new(
-        transport: &RaftTransport,
-        addr: &str,
-        down: impl Into<String>,
-    ) -> anyhow::Result<Self> {
+    pub fn new(client: RaftClient, down: impl Into<String>) -> anyhow::Result<Self> {
         Ok(Self {
             bridge: Bridge::new(1)?,
-            client: Arc::new(RaftClient::remote(transport, addr)),
+            client: Arc::new(client),
             down: down.into(),
         })
     }

@@ -79,6 +79,7 @@ impl std::error::Error for SessionEvicted {}
 enum ClientTarget {
     Local(Arc<RaftHandler>),
     Remote(Mutex<Conn>),
+    Operator(std::path::PathBuf),
 }
 
 impl fmt::Debug for RaftClient {
@@ -97,6 +98,11 @@ impl RaftClient {
         Self::new(ClientTarget::Remote(Mutex::new(transport.connect(addr))))
     }
 
+    #[must_use]
+    pub fn operator(socket: impl Into<std::path::PathBuf>) -> Self {
+        Self::new(ClientTarget::Operator(socket.into()))
+    }
+
     fn new(target: ClientTarget) -> Self {
         Self {
             target,
@@ -106,8 +112,9 @@ impl RaftClient {
 
     async fn call(&self, request: RaftRequest) -> anyhow::Result<RaftResponse> {
         match &self.target {
-            ClientTarget::Local(handler) => Ok(handler.handle(&Caller::Operator, request).await),
+            ClientTarget::Local(handler) => Ok(handler.handle(&Caller::Node, request).await),
             ClientTarget::Remote(conn) => conn.lock().await.call(request).await,
+            ClientTarget::Operator(socket) => crate::operator_socket::call(socket, request).await,
         }
     }
 
