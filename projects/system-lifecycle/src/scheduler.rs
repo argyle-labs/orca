@@ -19,7 +19,7 @@ struct ScheduleRow {
 }
 
 fn job_caller(row: &db::config_store::ConfigRow) -> Result<contract::CallerIdentity> {
-    db::Db::process().read(|conn| {
+    db::pool::Db::process().read(|conn| {
         let owner = db::schedule_owners::get(conn, &row.name)?
             .context("schedule has no local owner; re-save it to run as yourself")?;
         anyhow::ensure!(
@@ -95,8 +95,8 @@ pub fn spawn(ctx: Arc<ToolCtx>) -> tokio::task::JoinHandle<()> {
 }
 
 async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
-    let rows =
-        db::Db::process().read(|conn| db::config_store::list(conn, Some("schedule"), None))?;
+    let rows = db::pool::Db::process()
+        .read(|conn| db::config_store::list(conn, Some("schedule"), None))?;
 
     let now = time::now();
 
@@ -144,7 +144,7 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
             info!("[scheduler] {job_name}: ok");
         }
 
-        drop(db::Db::process().write(|conn| {
+        drop(db::pool::Db::process().write(|conn| {
             db::scheduler_runs::record(
                 conn,
                 db::scheduler_runs::RunRecord {
@@ -167,7 +167,7 @@ fn is_due(
     daemon_start: Timestamp,
     now: Timestamp,
 ) -> Result<bool> {
-    let last = db::Db::process().read(|conn| db::scheduler_runs::last(conn, job_name))?;
+    let last = db::pool::Db::process().read(|conn| db::scheduler_runs::last(conn, job_name))?;
 
     let baseline = match last {
         Some(r) => Timestamp::parse_rfc3339(&r.finished_at)
@@ -197,7 +197,7 @@ mod tests {
     }
 
     fn saved(json: &str, role: &str) -> db::config_store::ConfigRow {
-        db::Db::process()
+        db::pool::Db::process()
             .write(|conn| {
                 db::config_store::set(
                     conn,
@@ -232,7 +232,7 @@ mod tests {
     fn jobs_run_as_their_owner_never_above_the_owners_current_role() {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("sched.db"), || {
-            db::Db::process()
+            db::pool::Db::process()
                 .write(|conn| {
                     identities::users::insert(
                         conn,
@@ -294,7 +294,7 @@ mod tests {
     fn a_peer_planted_schedule_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("sched.db"), || {
-            db::Db::process().write(|conn| {
+            db::pool::Db::process().write(|conn| {
             identities::users::insert(
                 conn,
                 &identities::users::NewUser {

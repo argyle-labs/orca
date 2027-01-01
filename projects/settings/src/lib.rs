@@ -1,5 +1,5 @@
 use anyhow::Result;
-use db::store::{Filter, Store};
+use db::store::{Store, StoreFilter};
 
 pub mod secret;
 
@@ -30,7 +30,7 @@ pub fn delete(key: &str) -> Result<bool> {
 
 pub fn list_prefix(prefix: &str) -> Result<Vec<(String, String)>> {
     let mut found: Vec<(String, String)> =
-        Store::<Setting>::find(&Filter::all().starts_with(SettingColumn::Key, prefix))?
+        Store::<Setting>::find(&StoreFilter::all().starts_with(SettingColumn::Key, prefix))?
             .into_iter()
             .map(|setting| (setting.key, setting.value))
             .collect();

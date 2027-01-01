@@ -107,6 +107,7 @@ pub fn retention_max_rows() -> i64 {
     resolve_global("host_status", "retention_max_rows", parse_i64_json).unwrap_or(DEFAULT_MAX_ROWS)
 }
 
+#[must_use]
 pub fn retention_for() -> RetentionPolicy {
     RetentionPolicy {
         age_secs: retention_seconds(),

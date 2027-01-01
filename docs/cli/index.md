@@ -29,25 +29,28 @@ Errors go to stderr with a non-zero exit code.
 | [`orca activities`](activities.md) | Manage activities |
 | [`orca admin`](admin.md) | Local-only administration: user recovery and the root-only privileged appliers the daemon calls via `sudo -n`. Never exposed over REST/MCP. |
 | [`orca alerts`](alerts.md) | Manage alerts |
+| [`orca approvals`](approvals.md) | Manage approvals |
 | [`orca areas`](areas.md) | Manage areas |
 | [`orca automations`](automations.md) | Manage automations |
 | [`orca certs`](certs.md) | Manage certs |
 | [`orca daemon`](daemon.md) | Run the orca daemon (REST, MCP and mesh) in the foreground. |
 | [`orca db`](db.md) | Schema migrations generated from the declared tables |
-| [`orca dev`](dev.md) | Dev mode. With no subcommand: start an in-process dev server that parks the stable daemon on the port and reclaims on exit. Subcommands manage an ISOLATED working-checkout overlay that runs alongside prod (own home + port), leaving the prod daemon untouched. |
+| [`orca dev`](dev.md) | Manage dev |
+| [`orca dev-park`](dev-park.md) | Start an in-process dev server that parks the stable daemon on the port and reclaims it on exit. The isolated working-checkout overlay is the `dev` resource. |
 | [`orca dev-serve`](dev-serve.md) | Serve a locally built linux binary so fleet members can hot-reload it. |
 | [`orca devices`](devices.md) | Manage devices |
 | [`orca docs`](docs.md) | Generate the REST, MCP, CLI and seam references |
 | [`orca hook`](hook.md) | Handlers invoked by agent host hooks (session-start, bash-guard, pii-scan, …) |
 | [`orca install`](install.md) | Install orca on this host: binary, PKI, agent hosts and the daemon supervisor |
+| [`orca instances`](instances.md) | Manage instances |
 | [`orca mcp-serve`](mcp-serve.md) | Start the MCP stdio server exposing orca tools to MCP clients |
-| [`orca mesh`](mesh.md) | Mesh networking — bootstrap, pairing, trust, peer management |
 | [`orca meshes`](meshes.md) | Manage meshes |
 | [`orca models`](models.md) | Manage models |
 | [`orca networks`](networks.md) | Manage networks |
 | [`orca openapi`](openapi.md) | Print orca's OpenAPI 3 spec to stdout as raw JSON, with no envelope |
 | [`orca plugins`](plugins.md) | Manage plugins |
 | [`orca profiles`](profiles.md) | Manage profiles |
+| [`orca releases`](releases.md) | Manage releases |
 | [`orca routes`](routes.md) | Manage routes |
 | [`orca rules`](rules.md) | Manage rules |
 | [`orca secrets`](secrets.md) | Manage secrets |
@@ -56,6 +59,7 @@ Errors go to stderr with a non-zero exit code.
 | [`orca settings`](settings.md) | Manage settings |
 | [`orca shares`](shares.md) | Manage shares |
 | [`orca signup`](signup.md) | Manage signup |
+| [`orca spec`](spec.md) | Maintain the spec/since field baseline |
 | [`orca system`](system.md) | Manage system |
 | [`orca systems`](systems.md) | Manage systems |
 | [`orca titles`](titles.md) | Manage titles |

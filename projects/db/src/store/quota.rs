@@ -49,13 +49,13 @@ pub const DEFAULT_BUDGET: usize = 64 * 1024 * 1024;
 const ROW_OVERHEAD: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Slot {
+pub(crate) struct QuotaSlot {
     pub space: Space,
     pub table: &'static str,
     pub id: String,
 }
 
-impl Slot {
+impl QuotaSlot {
     pub(crate) fn of(space: Space, table: &'static str, key: &[Value]) -> Self {
         Self {
             space,
@@ -67,13 +67,13 @@ impl Slot {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Victim {
-    pub slot: Slot,
+    pub slot: QuotaSlot,
     pub key: Vec<Value>,
     pub key_cols: &'static [&'static str],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Usage {
+pub struct QuotaUsage {
     pub table: &'static str,
     pub space: Space,
     pub rows: usize,
@@ -90,7 +90,7 @@ pub struct Pressure {
 }
 
 #[derive(Debug)]
-struct Held {
+struct HeldBytes {
     used: u64,
     born: u64,
     at: Instant,
@@ -104,7 +104,7 @@ struct Table {
     key_cols: &'static [&'static str],
     by_use: BTreeMap<u64, String>,
     by_birth: BTreeMap<u64, String>,
-    usage: Usage,
+    usage: QuotaUsage,
 }
 
 #[derive(Debug)]
@@ -169,17 +169,17 @@ pub(crate) fn weight(values: &[Value]) -> usize {
 }
 
 #[derive(Debug)]
-pub(crate) struct Ledger {
+pub(crate) struct QuotaLedger {
     budget: usize,
     used: usize,
     tick: u64,
-    held: HashMap<Slot, Held>,
-    order: BTreeMap<u64, Slot>,
+    held: HashMap<QuotaSlot, HeldBytes>,
+    order: BTreeMap<u64, QuotaSlot>,
     tables: HashMap<(Space, &'static str), Table>,
     deferred: Vec<Victim>,
 }
 
-impl Ledger {
+impl QuotaLedger {
     pub(crate) fn new(budget: usize) -> Self {
         Self {
             budget,
@@ -197,7 +197,7 @@ impl Ledger {
         self.tick
     }
 
-    fn remove(&mut self, slot: &Slot) -> Option<Victim> {
+    fn remove(&mut self, slot: &QuotaSlot) -> Option<Victim> {
         let held = self.held.remove(slot)?;
         self.order.remove(&held.used);
         self.used = self.used.saturating_sub(held.bytes);
@@ -213,7 +213,7 @@ impl Ledger {
         })
     }
 
-    pub(crate) fn charge(&mut self, slot: &Slot, keep: Keep, now: Instant) -> Vec<Victim> {
+    pub(crate) fn charge(&mut self, slot: &QuotaSlot, keep: Keep, now: Instant) -> Vec<Victim> {
         let Keep {
             key,
             key_cols,
@@ -230,7 +230,7 @@ impl Ledger {
                 key_cols,
                 by_use: BTreeMap::new(),
                 by_birth: BTreeMap::new(),
-                usage: Usage {
+                usage: QuotaUsage {
                     table: slot.table,
                     space: slot.space,
                     rows: 0,
@@ -248,7 +248,7 @@ impl Ledger {
         self.used += bytes;
         self.held.insert(
             slot.clone(),
-            Held {
+            HeldBytes {
                 used: tick,
                 born: tick,
                 at: now,
@@ -261,7 +261,7 @@ impl Ledger {
         victims
     }
 
-    fn over_quota(&mut self, keep: &Slot) -> Vec<Victim> {
+    fn over_quota(&mut self, keep: &QuotaSlot) -> Vec<Victim> {
         let mut victims = Vec::new();
         while let Some(table) = self.tables.get(&(keep.space, keep.table)) {
             let Quota { cap, max_bytes, .. } = table.quota;
@@ -272,7 +272,7 @@ impl Ledger {
             let (true, Some(id)) = (over, oldest) else {
                 break;
             };
-            let slot = Slot {
+            let slot = QuotaSlot {
                 space: keep.space,
                 table: keep.table,
                 id,
@@ -285,7 +285,7 @@ impl Ledger {
         victims
     }
 
-    fn over_budget(&mut self, keep: &Slot) -> Vec<Victim> {
+    fn over_budget(&mut self, keep: &QuotaSlot) -> Vec<Victim> {
         let mut victims = Vec::new();
         while self.used > self.budget {
             let Some(slot) = self.order.values().find(|slot| *slot != keep).cloned() else {
@@ -299,7 +299,7 @@ impl Ledger {
         victims
     }
 
-    fn counted(&mut self, slot: &Slot, budget: bool) {
+    fn counted(&mut self, slot: &QuotaSlot, budget: bool) {
         if let Some(table) = self.tables.get_mut(&(slot.space, slot.table)) {
             if budget {
                 table.usage.budget_evictions += 1;
@@ -309,11 +309,11 @@ impl Ledger {
         }
     }
 
-    pub(crate) fn release(&mut self, slot: &Slot) {
+    pub(crate) fn release(&mut self, slot: &QuotaSlot) {
         self.remove(slot);
     }
 
-    pub(crate) fn touch(&mut self, slot: &Slot) {
+    pub(crate) fn touch(&mut self, slot: &QuotaSlot) {
         let tick = self.next();
         let Some(held) = self.held.get_mut(slot) else {
             return;
@@ -334,7 +334,7 @@ impl Ledger {
                 continue;
             };
             for id in table.by_birth.values() {
-                let slot = Slot {
+                let slot = QuotaSlot {
                     space,
                     table: name,
                     id: id.clone(),
@@ -350,8 +350,8 @@ impl Ledger {
         doomed.iter().filter_map(|slot| self.remove(slot)).collect()
     }
 
-    pub(crate) fn usage(&self) -> Vec<Usage> {
-        let mut all: Vec<Usage> = self.tables.values().map(|t| t.usage).collect();
+    pub(crate) fn usage(&self) -> Vec<QuotaUsage> {
+        let mut all: Vec<QuotaUsage> = self.tables.values().map(|t| t.usage).collect();
         all.sort_by(|a, b| (a.space, a.table).cmp(&(b.space, b.table)));
         all
     }
@@ -369,9 +369,9 @@ impl Ledger {
     }
 }
 
-fn ledger() -> &'static Mutex<Ledger> {
-    static LEDGER: OnceLock<Mutex<Ledger>> = OnceLock::new();
-    LEDGER.get_or_init(|| Mutex::new(Ledger::new(DEFAULT_BUDGET)))
+fn ledger() -> &'static Mutex<QuotaLedger> {
+    static LEDGER: OnceLock<Mutex<QuotaLedger>> = OnceLock::new();
+    LEDGER.get_or_init(|| Mutex::new(QuotaLedger::new(DEFAULT_BUDGET)))
 }
 
 pub fn set_budget(bytes: usize) {
@@ -379,7 +379,7 @@ pub fn set_budget(bytes: usize) {
 }
 
 #[must_use]
-pub fn usage() -> Vec<Usage> {
+pub fn usage() -> Vec<QuotaUsage> {
     ledger().lock().usage()
 }
 
@@ -389,14 +389,14 @@ pub fn pressure(at_least: u64) -> Vec<Pressure> {
 }
 
 pub(crate) fn touch(space: Space, table: &'static str, key: &[Value]) {
-    ledger().lock().touch(&Slot::of(space, table, key));
+    ledger().lock().touch(&QuotaSlot::of(space, table, key));
 }
 
-pub(crate) fn touch_slot(slot: &Slot) {
+pub(crate) fn touch_slot(slot: &QuotaSlot) {
     ledger().lock().touch(slot);
 }
 
-pub(crate) fn release_all(slots: &[Slot]) {
+pub(crate) fn release_all(slots: &[QuotaSlot]) {
     let mut ledger = ledger().lock();
     for slot in slots {
         ledger.release(slot);
@@ -414,7 +414,7 @@ pub(crate) fn expired_cache() -> Vec<Victim> {
     ledger().lock().expired(Space::Cache, Instant::now())
 }
 
-pub(crate) fn charge_cache(slot: &Slot, keep: Keep) -> Vec<Victim> {
+pub(crate) fn charge_cache(slot: &QuotaSlot, keep: Keep) -> Vec<Victim> {
     let mut ledger = ledger().lock();
     let (memory, cache): (Vec<Victim>, Vec<Victim>) = ledger
         .charge(slot, keep, Instant::now())
@@ -432,11 +432,11 @@ pub(crate) fn settle(conn: &Connection, charges: Vec<Charge>) {
         for charge in charges {
             match charge {
                 Charge::Kept { table, keep } => {
-                    let slot = Slot::of(Space::Memory, table, &keep.key);
+                    let slot = QuotaSlot::of(Space::Memory, table, &keep.key);
                     victims.extend(ledger.charge(&slot, keep, now));
                 }
                 Charge::Dropped { table, key } => {
-                    ledger.release(&Slot::of(Space::Memory, table, &key));
+                    ledger.release(&QuotaSlot::of(Space::Memory, table, &key));
                 }
             }
         }
@@ -472,15 +472,15 @@ mod tests {
 
     use rusqlite::types::Value;
 
-    use super::{Keep, Ledger, Quota, Slot, Space};
+    use super::{Keep, Quota, QuotaLedger, QuotaSlot, Space};
 
-    fn slot(table: &'static str, n: i64) -> (Slot, Vec<Value>) {
+    fn slot(table: &'static str, n: i64) -> (QuotaSlot, Vec<Value>) {
         let key = vec![Value::Integer(n)];
-        (Slot::of(Space::Memory, table, &key), key)
+        (QuotaSlot::of(Space::Memory, table, &key), key)
     }
 
     fn put(
-        ledger: &mut Ledger,
+        ledger: &mut QuotaLedger,
         (table, n): (&'static str, i64),
         bytes: usize,
         quota: Quota,
@@ -506,7 +506,7 @@ mod tests {
     #[test]
     fn a_type_cap_evicts_its_least_recently_used_row() {
         let now = Instant::now();
-        let mut ledger = Ledger::new(usize::MAX);
+        let mut ledger = QuotaLedger::new(usize::MAX);
         let cap = Quota::rows(2);
         assert!(put(&mut ledger, ("a", 1), 10, cap, now).is_empty());
         assert!(put(&mut ledger, ("a", 2), 10, cap, now).is_empty());
@@ -518,7 +518,7 @@ mod tests {
     #[test]
     fn max_bytes_bounds_a_type() {
         let now = Instant::now();
-        let mut ledger = Ledger::new(usize::MAX);
+        let mut ledger = QuotaLedger::new(usize::MAX);
         let quota = Quota::rows(0).max_bytes(25);
         put(&mut ledger, ("a", 1), 10, quota, now);
         put(&mut ledger, ("a", 2), 10, quota, now);
@@ -528,7 +528,7 @@ mod tests {
     #[test]
     fn the_budget_evicts_lru_across_types_and_reports_pressure() {
         let now = Instant::now();
-        let mut ledger = Ledger::new(30);
+        let mut ledger = QuotaLedger::new(30);
         let open = Quota::rows(0);
         put(&mut ledger, ("a", 1), 10, open, now);
         put(&mut ledger, ("b", 1), 10, open, now);
@@ -543,11 +543,21 @@ mod tests {
     #[test]
     fn rows_past_their_ttl_expire() {
         let now = Instant::now();
-        let mut ledger = Ledger::new(usize::MAX);
+        let mut ledger = QuotaLedger::new(usize::MAX);
         let quota = Quota::rows(0).ttl(Duration::from_secs(5));
         put(&mut ledger, ("a", 1), 10, quota, now);
-        put(&mut ledger, ("a", 2), 10, quota, now + Duration::from_secs(3));
-        assert!(ledger.expired(Space::Memory, now + Duration::from_secs(4)).is_empty());
+        put(
+            &mut ledger,
+            ("a", 2),
+            10,
+            quota,
+            now + Duration::from_secs(3),
+        );
+        assert!(
+            ledger
+                .expired(Space::Memory, now + Duration::from_secs(4))
+                .is_empty()
+        );
         let gone = ledger.expired(Space::Memory, now + Duration::from_secs(6));
         assert_eq!(gone.len(), 1);
         assert_eq!(ledger.usage()[0].rows, 1);

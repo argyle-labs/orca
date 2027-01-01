@@ -177,6 +177,7 @@ REST: `DELETE /v1/systems/{id}` (`systems_delete`)
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `id` | `string (uuid)` | yes |  |
 | `mesh` | `string or null` | no | The row's home mesh; this mesh when absent. |
+| `wipe` | `LeaveWipe or null` | no | `secrets` also wipes the secrets; `all` also wipes every plugin and credential table. One of: `membership`, `secrets`, `all`. |
 
 ### Output (`Mutation_for_MeshInstance`)
 
@@ -185,6 +186,29 @@ REST: `DELETE /v1/systems/{id}` (`systems_delete`)
 | `kind` | `"applied"` | no |  |
 | `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
 | `value` | `MeshInstance` | no | An orca system in this mesh, answered from the mesh cache: identity, version, update state, health and routes. |
+
+## `systems_discovered_list`
+
+List the discovered of one of systems by `id`, paged.
+
+REST: `GET /v1/systems/{id}/discovered` (`systems_discovered_list`)
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cursor` | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `id` | `string (uuid)` | yes |  |
+| `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
+
+### Output (`Page_for_MeshDiscoveryRowDto`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
+| `items` | `MeshDiscoveryRowDto[]` | yes | Rows for this page (already limited to the effective page size). |
+| `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
+| `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
 
 ## `systems_forget_asleep_create`
 
@@ -302,6 +326,27 @@ REST: `POST /v1/systems/{id}/grant` (`systems_grant_create`)
 | `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
 | `value` | `MeshUpdateOutput` | no | Tagged result of `system.mesh.update`, one variant per action. |
 
+## `systems_init_create`
+
+Record one of the init of systems by `id`.
+
+REST: `POST /v1/systems/{id}/init` (`systems_init_create`)
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
+| `id` | `string (uuid)` | yes |  |
+
+### Output (`Mutation_for_MeshFounding`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `MeshFounding` | no | A mesh founded on this system: its id, and this system as the first secure member. |
+
 ## `systems_join_token_create`
 
 Record one of the join_token of systems by `id`.
@@ -346,6 +391,29 @@ REST: `GET /v1/systems` (`systems_list`)
 |---|---|---|---|
 | `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
 | `items` | `Tagged_for_MeshInstance[]` | yes | Rows for this page (already limited to the effective page size). |
+| `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
+| `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
+
+## `systems_offers_list`
+
+List the offers of one of systems by `id`, paged.
+
+REST: `GET /v1/systems/{id}/offers` (`systems_offers_list`)
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cursor` | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `id` | `string (uuid)` | yes |  |
+| `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
+
+### Output (`Page_for_MeshPendingOfferDto`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
+| `items` | `MeshPendingOfferDto[]` | yes | Rows for this page (already limited to the effective page size). |
 | `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
 | `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
 
@@ -819,27 +887,6 @@ REST: `GET /v1/systems/{id}/status` (`systems_status_list`)
 | `items` | `SystemDetailOutput[]` | yes | Rows for this page (already limited to the effective page size). |
 | `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
 | `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
-
-## `systems_sync_create`
-
-Record one of the sync of systems by `id`.
-
-REST: `POST /v1/systems/{id}/sync` (`systems_sync_create`)
-
-### Input
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
-| `id` | `string (uuid)` | yes |  |
-
-### Output (`Mutation_for_MeshUpdateOutput`)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `"applied"` | no |  |
-| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
-| `value` | `MeshUpdateOutput` | no | Tagged result of `system.mesh.update`, one variant per action. |
 
 ## `systems_unpin_create`
 

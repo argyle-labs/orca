@@ -627,7 +627,7 @@ fn relations(
         .collect()
 }
 
-pub(crate) enum StoreKind {
+pub(crate) enum StoreAttr {
     Persistent,
     Ephemeral(TokenStream2),
     Replicated {
@@ -672,7 +672,7 @@ fn ephemeral_cap(args: &[&Expr]) -> syn::Result<TokenStream2> {
     Ok(cap)
 }
 
-pub(crate) fn parse_store(value: &Expr) -> syn::Result<StoreKind> {
+pub(crate) fn parse_store(value: &Expr) -> syn::Result<StoreAttr> {
     if let Expr::Array(kinds) = value {
         let mut kinds = kinds.elems.iter();
         return match (kinds.next(), kinds.next()) {
@@ -686,10 +686,10 @@ pub(crate) fn parse_store(value: &Expr) -> syn::Result<StoreKind> {
     }
     let (kind, args) = kind_of(value)?;
     if kind.is_ident("persistent") && args.is_empty() {
-        return Ok(StoreKind::Persistent);
+        return Ok(StoreAttr::Persistent);
     }
     if kind.is_ident("ephemeral") {
-        return Ok(StoreKind::Ephemeral(ephemeral_cap(&args)?));
+        return Ok(StoreAttr::Ephemeral(ephemeral_cap(&args)?));
     }
     if kind.is_ident("replicated") {
         if let Some(unknown) = args.iter().find(|arg| {
@@ -700,7 +700,7 @@ pub(crate) fn parse_store(value: &Expr) -> syn::Result<StoreKind> {
             return Err(syn::Error::new_spanned(unknown, STORE));
         }
         let has = |name: &str| args.iter().any(|arg| named(arg, name));
-        return Ok(StoreKind::Replicated {
+        return Ok(StoreAttr::Replicated {
             admit: has("admit"),
             verify: has("verify"),
             on_apply: has("on_apply"),
@@ -725,18 +725,18 @@ fn stored(
     db: &TokenStream2,
     ident: &syn::Ident,
     table: &LitStr,
-    store: &StoreKind,
+    store: &StoreAttr,
     searched: &[String],
 ) -> TokenStream2 {
     let (kind, cap) = match store {
-        StoreKind::Persistent => (quote!(Persistent), quote!(0)),
-        StoreKind::Ephemeral(cap) => (quote!(Ephemeral), cap.clone()),
-        StoreKind::Replicated { .. } => (quote!(Replicated), quote!(0)),
+        StoreAttr::Persistent => (quote!(Persistent), quote!(0)),
+        StoreAttr::Ephemeral(cap) => (quote!(Ephemeral), cap.clone()),
+        StoreAttr::Replicated { .. } => (quote!(Replicated), quote!(0)),
     };
     let contract = crate::crate_path("contract");
     quote! {
         impl #db::store::Stored for #ident {
-            type Kind = #db::store::#kind;
+            type Tier = #db::store::#kind;
             const TABLES: &'static [&'static str] = &[#table];
             const SEARCH: &'static [&'static str] = &[#(#searched),*];
             const CAP: usize = #cap;
@@ -757,9 +757,9 @@ struct StoredRow<'a> {
     searched: &'a [String],
 }
 
-fn store_tokens(db: &TokenStream2, row: &StoredRow<'_>, store: Option<&StoreKind>) -> TokenStream2 {
+fn store_tokens(db: &TokenStream2, row: &StoredRow<'_>, store: Option<&StoreAttr>) -> TokenStream2 {
     let StoredRow { ident, table, .. } = *row;
-    let registered = (!matches!(store, Some(StoreKind::Ephemeral(_)))).then(|| {
+    let registered = (!matches!(store, Some(StoreAttr::Ephemeral(_)))).then(|| {
         quote! {
             #db::schema::inventory::submit! {
                 #db::schema::RegisteredTable(&<#ident as #db::schema::DeclaredTable>::SCHEMA)
@@ -768,12 +768,12 @@ fn store_tokens(db: &TokenStream2, row: &StoredRow<'_>, store: Option<&StoreKind
     });
     let declared = store.map(|store| stored(db, ident, table, store, row.searched));
     let consistent = match store {
-        Some(StoreKind::Replicated {
+        Some(StoreAttr::Replicated {
             admit,
             verify,
             on_apply,
         }) => Some(replicated(db, row, (*admit, *verify, *on_apply))),
-        Some(StoreKind::Persistent | StoreKind::Ephemeral(_)) | None => None,
+        Some(StoreAttr::Persistent | StoreAttr::Ephemeral(_)) | None => None,
     };
     quote! {
         #registered

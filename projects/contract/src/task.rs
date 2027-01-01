@@ -173,7 +173,7 @@ mod tests {
     }
 
     impl TaskHost for OneTask {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "task-wire"
         }
 

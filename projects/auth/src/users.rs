@@ -668,21 +668,22 @@ fn sign_up_as(
     db::table::in_transaction(|_| {
         let role = role_of()?;
         db::pool::Db::process().write(|tx| {
-        if identities::users::find_auth_by_username(tx, username)?.is_some() {
-            return Err(
-                OrcaError::conflict(format!("a user named `{username}` already exists")).into(),
-            );
-        }
-        identities::users::insert(
-            tx,
-            &identities::users::NewUser {
-                id,
-                username,
-                password_hash: &hash,
-                role: role.as_str(),
-                now: &now,
-            },
-        )?;
+            if identities::users::find_auth_by_username(tx, username)?.is_some() {
+                return Err(OrcaError::conflict(format!(
+                    "a user named `{username}` already exists"
+                ))
+                .into());
+            }
+            identities::users::insert(
+                tx,
+                &identities::users::NewUser {
+                    id,
+                    username,
+                    password_hash: &hash,
+                    role: role.as_str(),
+                    now: &now,
+                },
+            )?;
             identities::users::set_email(tx, id, email, &now)
         })?;
         load(&id.parse()?)
@@ -906,7 +907,9 @@ async fn signup(
             }
             attempt?
         }
-        None => sign_up_as(id.as_str(), &draft, || open_signup().map(|()| RoleName::Member))?,
+        None => sign_up_as(id.as_str(), &draft, || {
+            open_signup().map(|()| RoleName::Member)
+        })?,
     };
     start_session_unless_signed_in(ctx, &value)?;
     tracing::info!(target: "audit", user_id = %value.id.as_str(), role = %value.role.as_str(), "user signed up");
@@ -1372,7 +1375,10 @@ mod tests {
             let refused = <SubPostTool<UserTokenSecret> as OrcaTool>::run(mint("  "), &ctx)
                 .await
                 .unwrap_err();
-            assert!(refused.to_string().contains("needs a `reason`"), "{refused}");
+            assert!(
+                refused.to_string().contains("needs a `reason`"),
+                "{refused}"
+            );
             let minted = applied(
                 <SubPostTool<UserTokenSecret> as OrcaTool>::run(mint("ci runner"), &ctx).await,
             );

@@ -1194,7 +1194,7 @@ mod tests {
         let (kept, demoted, never) = (utils::id::new(), utils::id::new(), utils::id::new());
         crate::trust_registry::grant(&conn, &pki, &kept).unwrap();
         crate::trust_registry::grant(&conn, &pki, &demoted).unwrap();
-        crate::trust_registry::revoke(&conn, &pki, &demoted).unwrap();
+        crate::trust_registry::revoke(&pki, &demoted).unwrap();
         let candidates =
             ca_rotation_candidates(&conn, &pki, vec![row(&kept), row(&demoted), row(&never)]);
         let asked: Vec<String> = candidates.iter().map(|p| p.peer_id.clone()).collect();

@@ -18,12 +18,12 @@ enum Off {
 }
 
 #[derive(Default)]
-struct Overrides {
+struct InferredOverrides {
     off: Vec<Off>,
     declared: Override,
 }
 
-impl Overrides {
+impl InferredOverrides {
     fn is(&self, off: Off) -> bool {
         self.off.contains(&off)
     }
@@ -47,8 +47,8 @@ fn camel(snake: &str) -> String {
         .collect()
 }
 
-fn overrides(field: &mut syn::Field) -> syn::Result<Overrides> {
-    let mut out = Overrides::default();
+fn overrides(field: &mut syn::Field) -> syn::Result<InferredOverrides> {
+    let mut out = InferredOverrides::default();
     split_orca_metas(&mut field.attrs, |meta| {
         match &meta {
             Meta::Path(p) if p.is_ident("not_unique") => out.off.push(Off::Unique),

@@ -28,31 +28,6 @@ Create plugins; `dryRun` returns the plan.
 | `--source` | `catalog \| manifest` | yes |  |  |
 | `--from` | `FROM` | yes |  | `catalog`: the entry name. `manifest`: the manifest's path, or its TOML text. |
 
-## `orca plugins data`
-
-Manage data
-
-### `orca plugins data create`
-
-Record one of the data of plugins by `id`.
-
-| Arg | Type | Required | Default | Help |
-|---|---|---|---|---|
-| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
-| `--id` | `ID` | yes |  |  |
-| `--key` | `KEY` | yes |  |  |
-| `--value` | `VALUE` | no |  | The JSON to store; omit it to remove the entry. |
-
-### `orca plugins data list`
-
-List the data of one of plugins by `id`, paged.
-
-| Arg | Type | Required | Default | Help |
-|---|---|---|---|---|
-| `--id` | `ID` | yes |  |  |
-| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
-| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
-
 ## `orca plugins delete`
 
 Delete plugins; `dryRun` returns the plan.
@@ -61,6 +36,21 @@ Delete plugins; `dryRun` returns the plan.
 |---|---|---|---|---|
 | `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
+
+## `orca plugins files`
+
+Manage files
+
+### `orca plugins files get`
+
+Get one of the files of one of plugins by `id`.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--id` | `ID` | yes |  |  |
+| `--target` | `TARGET` | yes |  | Rust target triple of the REQUESTER (e.g. `x86_64-unknown-linux-musl`). The holder may be a different arch, so the caller MUST specify the asset it needs. |
+| `--version` | `VERSION` | no |  | Explicit version/tag (leading `v` optional). Omit for the newest release. |
+| `--prerelease` | `flag` | no | `false` | Include prerelease (`-rc`) tags when resolving the newest release. |
 
 ## `orca plugins get`
 
@@ -97,6 +87,7 @@ Set fields of plugins; `dryRun` returns the plan.
 | `--enabled` | `true \| false` | no |  | Offer or withhold the plugin's tools. |
 | `--pin` | `PIN` | no |  | Hold fleet updates at this version; an empty value releases the hold. |
 | `--version` | `VERSION` | no |  | Update the plugin on this system to this version now. |
+| `--settings` | `SETTINGS` | no |  | Replace the plugin's settings; validated against the type it declares. |
 
 ## `orca plugins updates`
 

@@ -49,6 +49,10 @@ operation in its row; the MCP input is that operation's request body.
 | [`alerts_get`](alerts.md) | Read alerts. | `GET /v1/alerts/{id}` |
 | [`alerts_list`](alerts.md) | List alerts: paged, searchable, filterable and sortable. | `GET /v1/alerts` |
 | [`alerts_patch`](alerts.md) | Set fields of alerts; `dryRun` returns the plan. | `PATCH /v1/alerts/{id}` |
+| [`approvals_bulk_patch`](approvals.md) | Plan a PATCH of every approvals a filter matches, then apply the plan by `planId`. | `PATCH /v1/approvals` |
+| [`approvals_get`](approvals.md) | Read approvals. | `GET /v1/approvals/{id}` |
+| [`approvals_list`](approvals.md) | List approvals: paged, searchable, filterable and sortable. | `GET /v1/approvals` |
+| [`approvals_patch`](approvals.md) | Set fields of approvals; `dryRun` returns the plan. | `PATCH /v1/approvals/{id}` |
 | [`areas_bulk_patch`](areas.md) | Plan a PATCH of every areas a filter matches, then apply the plan by `planId`. | `PATCH /v1/areas` |
 | [`areas_create`](areas.md) | Create areas; `dryRun` returns the plan. | `POST /v1/areas` |
 | [`areas_delete`](areas.md) | Delete areas; `dryRun` returns the plan. | `DELETE /v1/areas/{id}` |
@@ -64,10 +68,18 @@ operation in its row; the MCP input is that operation's request body.
 | [`certs_create`](certs.md) | Create certs; `dryRun` returns the plan. | `POST /v1/certs` |
 | [`certs_get`](certs.md) | Read certs. | `GET /v1/certs/{id}` |
 | [`certs_list`](certs.md) | List certs: paged, searchable, filterable and sortable. | `GET /v1/certs` |
+| [`dev_get`](dev.md) | Read dev. | `GET /v1/dev` |
+| [`dev_patch`](dev.md) | Set fields of dev; `dryRun` returns the plan. | `PATCH /v1/dev` |
 | [`devices_bulk_patch`](devices.md) | Plan a PATCH of every devices a filter matches, then apply the plan by `planId`. | `PATCH /v1/devices` |
 | [`devices_get`](devices.md) | Read devices. | `GET /v1/devices/{id}` |
 | [`devices_list`](devices.md) | List devices: paged, searchable, filterable and sortable. | `GET /v1/devices` |
 | [`devices_patch`](devices.md) | Set fields of devices; `dryRun` returns the plan. | `PATCH /v1/devices/{id}` |
+| [`instances_bulk_patch`](instances.md) | Plan a PATCH of every instances a filter matches, then apply the plan by `planId`. | `PATCH /v1/instances` |
+| [`instances_create`](instances.md) | Create instances; `dryRun` returns the plan. | `POST /v1/instances` |
+| [`instances_delete`](instances.md) | Delete instances; `dryRun` returns the plan. | `DELETE /v1/instances/{id}` |
+| [`instances_get`](instances.md) | Read instances. | `GET /v1/instances/{id}` |
+| [`instances_list`](instances.md) | List instances: paged, searchable, filterable and sortable. | `GET /v1/instances` |
+| [`instances_patch`](instances.md) | Set fields of instances; `dryRun` returns the plan. | `PATCH /v1/instances/{id}` |
 | [`meshes_bulk_patch`](meshes.md) | Plan a PATCH of every meshes a filter matches, then apply the plan by `planId`. | `PATCH /v1/meshes` |
 | [`meshes_create`](meshes.md) | Create meshes; `dryRun` returns the plan. | `POST /v1/meshes` |
 | [`meshes_delete`](meshes.md) | Delete meshes; `dryRun` returns the plan. | `DELETE /v1/meshes/{id}` |
@@ -88,12 +100,10 @@ operation in its row; the MCP input is that operation's request body.
 | [`networks_get`](networks.md) | Read networks. | `GET /v1/networks/{id}` |
 | [`networks_list`](networks.md) | List networks: paged, searchable, filterable and sortable. | `GET /v1/networks` |
 | [`networks_patch`](networks.md) | Set fields of networks; `dryRun` returns the plan. | `PATCH /v1/networks/{id}` |
-| [`plugin.serve_asset`](plugin.md) | Serve a plugin release asset from GitHub on behalf of a peer that lacks the `github_token` secret. Fetches the asset for the requested `target` using the holder's own token, then returns the verified bytes base64-encoded. | — |
 | [`plugins_bulk_patch`](plugins.md) | Plan a PATCH of every plugins a filter matches, then apply the plan by `planId`. | `PATCH /v1/plugins` |
 | [`plugins_create`](plugins.md) | Create plugins; `dryRun` returns the plan. | `POST /v1/plugins` |
-| [`plugins_data_create`](plugins.md) | Record one of the data of plugins by `id`. | `POST /v1/plugins/{id}/data` |
-| [`plugins_data_list`](plugins.md) | List the data of one of plugins by `id`, paged. | `GET /v1/plugins/{id}/data` |
 | [`plugins_delete`](plugins.md) | Delete plugins; `dryRun` returns the plan. | `DELETE /v1/plugins/{id}` |
+| [`plugins_files_get`](plugins.md) | Get one of the files of one of plugins by `id`. | `GET /v1/plugins/{id}/files` |
 | [`plugins_get`](plugins.md) | Read plugins. | `GET /v1/plugins/{id}` |
 | [`plugins_list`](plugins.md) | List plugins: paged, searchable, filterable and sortable. | `GET /v1/plugins` |
 | [`plugins_patch`](plugins.md) | Set fields of plugins; `dryRun` returns the plan. | `PATCH /v1/plugins/{id}` |
@@ -104,6 +114,10 @@ operation in its row; the MCP input is that operation's request body.
 | [`profiles_get`](profiles.md) | Read profiles. | `GET /v1/profiles/{id}` |
 | [`profiles_list`](profiles.md) | List profiles: paged, searchable, filterable and sortable. | `GET /v1/profiles` |
 | [`profiles_patch`](profiles.md) | Set fields of profiles; `dryRun` returns the plan. | `PATCH /v1/profiles/{id}` |
+| [`releases_bulk_patch`](releases.md) | Plan a PATCH of every releases a filter matches, then apply the plan by `planId`. | `PATCH /v1/releases` |
+| [`releases_get`](releases.md) | Read releases. | `GET /v1/releases/{id}` |
+| [`releases_list`](releases.md) | List releases: paged, searchable, filterable and sortable. | `GET /v1/releases` |
+| [`releases_patch`](releases.md) | Set fields of releases; `dryRun` returns the plan. | `PATCH /v1/releases/{id}` |
 | [`routes_bulk_patch`](routes.md) | Plan a PATCH of every routes a filter matches, then apply the plan by `planId`. | `PATCH /v1/routes` |
 | [`routes_create`](routes.md) | Create routes; `dryRun` returns the plan. | `POST /v1/routes` |
 | [`routes_delete`](routes.md) | Delete routes; `dryRun` returns the plan. | `DELETE /v1/routes/{id}` |
@@ -154,12 +168,15 @@ operation in its row; the MCP input is that operation's request body.
 | [`systems_cron_create`](systems.md) | Record one of the cron of systems by `id`. | `POST /v1/systems/{id}/cron` |
 | [`systems_crontab_create`](systems.md) | Record one of the crontab of systems by `id`. | `POST /v1/systems/{id}/crontab` |
 | [`systems_delete`](systems.md) | Delete systems; `dryRun` returns the plan. | `DELETE /v1/systems/{id}` |
+| [`systems_discovered_list`](systems.md) | List the discovered of one of systems by `id`, paged. | `GET /v1/systems/{id}/discovered` |
 | [`systems_forget_asleep_create`](systems.md) | Record one of the forget_asleep of systems by `id`. | `POST /v1/systems/{id}/forget_asleep` |
 | [`systems_forget_create`](systems.md) | Record one of the forget of systems by `id`. | `POST /v1/systems/{id}/forget` |
 | [`systems_get`](systems.md) | Read systems. | `GET /v1/systems/{id}` |
 | [`systems_grant_create`](systems.md) | Record one of the grant of systems by `id`. | `POST /v1/systems/{id}/grant` |
+| [`systems_init_create`](systems.md) | Record one of the init of systems by `id`. | `POST /v1/systems/{id}/init` |
 | [`systems_join_token_create`](systems.md) | Record one of the join_token of systems by `id`. | `POST /v1/systems/{id}/join_token` |
 | [`systems_list`](systems.md) | List systems: paged, searchable, filterable and sortable. | `GET /v1/systems` |
+| [`systems_offers_list`](systems.md) | List the offers of one of systems by `id`, paged. | `GET /v1/systems/{id}/offers` |
 | [`systems_patch`](systems.md) | Set fields of systems; `dryRun` returns the plan. | `PATCH /v1/systems/{id}` |
 | [`systems_pin_create`](systems.md) | Record one of the pin of systems by `id`. | `POST /v1/systems/{id}/pin` |
 | [`systems_power_list`](systems.md) | List the power of one of systems by `id`, paged. | `GET /v1/systems/{id}/power` |
@@ -179,7 +196,6 @@ operation in its row; the MCP input is that operation's request body.
 | [`systems_schedules_list`](systems.md) | List the schedules of one of systems by `id`, paged. | `GET /v1/systems/{id}/schedules` |
 | [`systems_sleep_create`](systems.md) | Record one of the sleep of systems by `id`. | `POST /v1/systems/{id}/sleep` |
 | [`systems_status_list`](systems.md) | List the status of one of systems by `id`, paged. | `GET /v1/systems/{id}/status` |
-| [`systems_sync_create`](systems.md) | Record one of the sync of systems by `id`. | `POST /v1/systems/{id}/sync` |
 | [`systems_unpin_create`](systems.md) | Record one of the unpin of systems by `id`. | `POST /v1/systems/{id}/unpin` |
 | [`systems_update_create`](systems.md) | Record one of the update of systems by `id`. | `POST /v1/systems/{id}/update` |
 | [`systems_wake_create`](systems.md) | Record one of the wake of systems by `id`. | `POST /v1/systems/{id}/wake` |
@@ -200,6 +216,7 @@ operation in its row; the MCP input is that operation's request body.
 | [`users_list`](users.md) | List users: paged, searchable, filterable and sortable. | `GET /v1/users` |
 | [`users_passkeys_create`](users.md) | Record one of the passkeys of users by `id`. | `POST /v1/users/{id}/passkeys` |
 | [`users_passkeys_list`](users.md) | List the passkeys of one of users by `id`, paged. | `GET /v1/users/{id}/passkeys` |
+| [`users_password_create`](users.md) | Record one of the password of users by `id`. | `POST /v1/users/{id}/password` |
 | [`users_patch`](users.md) | Set fields of users; `dryRun` returns the plan. | `PATCH /v1/users/{id}` |
 | [`users_recovery_codes_create`](users.md) | Record one of the recovery_codes of users by `id`. | `POST /v1/users/{id}/recovery_codes` |
 | [`users_second_factor_create`](users.md) | Record one of the second_factor of users by `id`. | `POST /v1/users/{id}/second_factor` |

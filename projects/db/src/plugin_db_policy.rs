@@ -113,9 +113,12 @@ pub fn exec_db_op_policed(conn: &crate::Conn, op: &DbOp, principal: &str) -> Res
     };
     let is_read = matches!(op, DbOp::List { .. } | DbOp::Get { .. });
     match access {
-        CoreTableAccess::ReadWrite => crate::plugin_tables::exec_db_op(conn, op),
-        CoreTableAccess::ReadOnly if is_read => crate::plugin_tables::exec_db_op(conn, op),
-        CoreTableAccess::ReadOnly => Err(deny(principal, op, table, "table is read-only")),
+        CoreTableAccess::ReadOnly if !is_read => {
+            Err(deny(principal, op, table, "table is read-only"))
+        }
+        CoreTableAccess::ReadWrite | CoreTableAccess::ReadOnly => {
+            crate::plugin_tables::exec_db_op(conn, op)
+        }
         CoreTableAccess::InstalledPluginCredentials if is_read => {
             let enabled = enabled_plugin_ids(conn)?;
             let mut reply = crate::plugin_tables::exec_db_op(conn, op)?;

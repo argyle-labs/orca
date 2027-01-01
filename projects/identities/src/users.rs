@@ -245,19 +245,19 @@ pub fn count(conn: &Conn) -> Result<i64> {
 }
 
 pub fn count_admins(conn: &Conn) -> Result<i64> {
-    Ok(
-        counted(conn, &Where::new().is(ReplicaUserColumn::Role, "admin")?)?
-            + counted(
-                conn,
-                &Where::new().is(ReplicaUserColumn::Role, "super-admin")?,
-            )?,
-    )
+    Ok(counted(
+        conn,
+        &Where::<ReplicaUser>::new().is(ReplicaUserColumn::Role, "admin")?,
+    )? + counted(
+        conn,
+        &Where::<ReplicaUser>::new().is(ReplicaUserColumn::Role, "super-admin")?,
+    )?)
 }
 
 pub fn count_super_admins(conn: &Conn) -> Result<i64> {
     counted(
         conn,
-        &Where::new()
+        &Where::<ReplicaUser>::new()
             .is(ReplicaUserColumn::Role, "super-admin")?
             .is(ReplicaUserColumn::Disabled, &false)?,
     )

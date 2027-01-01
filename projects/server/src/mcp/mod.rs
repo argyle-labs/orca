@@ -943,8 +943,8 @@ mod tests {
 
     fn write_isolated<R>(
         dir: &std::path::Path,
-        f: impl FnOnce(&db::Conn) -> anyhow::Result<R>,
-    ) -> anyhow::Result<R> {
+        f: impl FnOnce(&db::Conn) -> Result<R>,
+    ) -> Result<R> {
         in_isolated_db(dir, || db::pool::Db::process().write(f))
     }
 

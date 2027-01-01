@@ -1129,7 +1129,7 @@ mod tests {
     struct DemoDiagnostics;
 
     impl contract::diagnostics::DiagnosticsProvider for DemoDiagnostics {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "demo-diag"
         }
         fn kinds(&self) -> Vec<contract::diagnostics::FindingKind> {

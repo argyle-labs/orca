@@ -247,7 +247,7 @@ Boundaries:
 - Secrets never sit in the config repo — only handles do. Resolved
   values live in memory on a holder node at projection time and are
   zeroed after the write.
-- Replicated tables ([`replication.md`](replication.md)) are the only state
+- Replicated tables ([`raft-store.md`](raft-store.md)) are the only state
   synced between members; everything else is per-peer-local or backend-owned.
 - Escrow is the **only** state where a key is intentionally split
   across peers without a single owner — k-of-n unlock by design.
@@ -256,7 +256,6 @@ Boundaries:
 
 - [`single-binary.md`](single-binary.md) — why one binary, build sequence
 - [`mesh.md`](mesh.md) — membership, PKI and transport
-- [`replication.md`](replication.md) — how replicated tables merge across the mesh
 - [`raft-store.md`](raft-store.md) — the raft-replicated store
 - [`repo-structure.md`](repo-structure.md) — directory-level map
 - [`planned/`](planned/README.md) "Cross-cutting standing rules" — dev + deploy + hard rules

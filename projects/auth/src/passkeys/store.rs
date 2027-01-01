@@ -167,11 +167,7 @@ impl StoredPasskey {
 const MAX_FIRST_SEEN_SIGN_COUNT: i64 = 1_000_000;
 const MAX_SIGN_COUNT_STEP: i64 = 1_000;
 
-fn seal_holds(
-    conn: &db::Conn,
-    before: Option<&StoredPasskey>,
-    row: &StoredPasskey,
-) -> bool {
+fn seal_holds(conn: &db::Conn, before: Option<&StoredPasskey>, row: &StoredPasskey) -> bool {
     (0..=i64::from(u32::MAX)).contains(&row.sign_count)
         && owner_is_a_user(conn, &row.user_id)
         && before.map_or(row.sign_count <= MAX_FIRST_SEEN_SIGN_COUNT, |before| {

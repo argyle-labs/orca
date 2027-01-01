@@ -37,7 +37,7 @@ pub enum LinkHealth {
     resource = "meshes",
     verbs(list, get, create(step_up), patch(step_up), delete(step_up), watch),
     sublist(grants = GrantView),
-    sub(invite = Invite),
+    sub(invite = MeshInvite),
     step_up(invite),
 )]
 pub struct MeshView {
@@ -351,9 +351,9 @@ impl Resource for MeshView {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Invite;
+pub struct MeshInvite;
 
-impl SubResource for Invite {
+impl SubResource for MeshInvite {
     type Of = MeshView;
     type Body = InviteArgs;
     type Output = InviteToken;

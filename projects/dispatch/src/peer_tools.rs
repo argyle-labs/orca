@@ -60,15 +60,15 @@ pub struct PeerTool {
     pub system_ids: Vec<String>,
 }
 
-type Cache = BTreeMap<String, Vec<PeerPluginTool>>;
+type PeerToolCache = BTreeMap<String, Vec<PeerPluginTool>>;
 
-static CACHE: RwLock<Cache> = RwLock::new(BTreeMap::new());
+static CACHE: RwLock<PeerToolCache> = RwLock::new(BTreeMap::new());
 
-fn read() -> RwLockReadGuard<'static, Cache> {
+fn read() -> RwLockReadGuard<'static, PeerToolCache> {
     CACHE.read_now()
 }
 
-fn write() -> RwLockWriteGuard<'static, Cache> {
+fn write() -> RwLockWriteGuard<'static, PeerToolCache> {
     CACHE.write_now()
 }
 pub fn record(system_id: &str, tools: Vec<PeerPluginTool>) {

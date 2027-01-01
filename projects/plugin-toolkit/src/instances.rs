@@ -13,7 +13,7 @@ pub trait InstanceConfig: DeserializeOwned + schemars::JsonSchema {
 }
 
 #[derive(Debug, Clone)]
-pub struct Instance<T> {
+pub struct PluginInstance<T> {
     pub id: String,
     pub name: String,
     pub config: T,
@@ -21,7 +21,7 @@ pub struct Instance<T> {
     pub enabled: bool,
 }
 
-pub fn instances<T: InstanceConfig>(ctx: &ToolCtx) -> Result<Vec<Instance<T>>> {
+pub fn instances<T: InstanceConfig>(ctx: &ToolCtx) -> Result<Vec<PluginInstance<T>>> {
     let plugin = ctx
         .plugin_principal()
         .ok_or_else(|| OrcaError::forbidden("instances are read only by a dispatched plugin"))?;
@@ -44,11 +44,11 @@ pub fn instances<T: InstanceConfig>(ctx: &ToolCtx) -> Result<Vec<Instance<T>>> {
     reply.rows.iter().map(typed).collect()
 }
 
-fn typed<T: InstanceConfig>(row: &DbRow) -> Result<Instance<T>> {
+fn typed<T: InstanceConfig>(row: &DbRow) -> Result<PluginInstance<T>> {
     let name: String = field_from_row(row, "name")?;
     let config: String = field_from_row(row, "config")?;
     let secrets: String = field_from_row(row, "secrets")?;
-    Ok(Instance {
+    Ok(PluginInstance {
         id: field_from_row(row, "id")?,
         config: serde_json::from_str(&config)
             .with_context(|| format!("instance `{name}` config does not fit its type"))?,

@@ -1181,7 +1181,7 @@ async fn apply_host_identity(args: &SystemUpdateArgs, log: &mut UpdateLog) -> Id
         ("tailscale_v6", args.tailscale_v6.as_deref()),
     ] {
         if let Some(v) = non_blank(val) {
-            match db::Db::process()
+            match db::pool::Db::process()
                 .write(|c| db::host_addressing::upsert_host_addressing(c, label, v, "manual"))
             {
                 Ok(()) => {
@@ -1518,7 +1518,7 @@ pub(crate) fn fetch_capability(env: &contract::config::OrcaEnv) -> (bool, Option
     if !system::update::source_is_github() || !resolve_github_token(env).is_empty() {
         return (false, None);
     }
-    let Ok(peers) = db::Db::process().read(db::mesh::peerdb::list_peers) else {
+    let Ok(peers) = db::pool::Db::process().read(db::mesh::peerdb::list_peers) else {
         return (false, None);
     };
     if peers.iter().any(|p| p.departed_at.is_none()) {
@@ -1540,7 +1540,7 @@ async fn delegate_fetch_and_apply(
         .map(normalise_version);
     let target = build_target().to_owned();
 
-    let candidates: Vec<db::mesh::peerdb::PeerRow> = db::Db::process()
+    let candidates: Vec<db::mesh::peerdb::PeerRow> = db::pool::Db::process()
         .read(db::mesh::peerdb::list_peers)
         .context("list paired peers")?
         .into_iter()
@@ -3241,7 +3241,7 @@ mod tests {
         let dbp = scratch_db_path("secure-no-transport");
         let peer_id = utils::id::new();
         let err = db::with_db_path(dbp, async {
-            db::Db::process()
+            db::pool::Db::process()
                 .write(|conn| {
                     db::mesh::peerdb::upsert_peer(
                         conn,

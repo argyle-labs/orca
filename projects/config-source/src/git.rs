@@ -75,7 +75,7 @@ pub struct Tree {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Range {
+pub enum CommitRange {
     Attributable(Vec<String>),
     Unattributable(String),
 }
@@ -404,9 +404,9 @@ impl<'a> Git<'a> {
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
     }
 
-    pub fn range(&self, base: &str, head: &str) -> Result<Range> {
+    pub fn range(&self, base: &str, head: &str) -> Result<CommitRange> {
         if base == head {
-            return Ok(Range::Attributable(vec![head.to_owned()]));
+            return Ok(CommitRange::Attributable(vec![head.to_owned()]));
         }
         let present = self
             .output(
@@ -416,12 +416,12 @@ impl<'a> Git<'a> {
             .status
             .success();
         if !present {
-            return Ok(Range::Unattributable(format!(
+            return Ok(CommitRange::Unattributable(format!(
                 "the last applied commit {base} is not an ancestor of {head}; it is not in the repository"
             )));
         }
         if !self.is_ancestor(base, head)? {
-            return Ok(Range::Unattributable(format!(
+            return Ok(CommitRange::Unattributable(format!(
                 "the last applied commit {base} is not an ancestor of {head}"
             )));
         }
@@ -441,7 +441,7 @@ impl<'a> Git<'a> {
             .map(str::to_owned)
             .collect();
         if chain.len() > MAX_RANGE_COMMITS {
-            return Ok(Range::Unattributable(format!(
+            return Ok(CommitRange::Unattributable(format!(
                 "more than {MAX_RANGE_COMMITS} commits since the last applied commit"
             )));
         }
@@ -449,7 +449,7 @@ impl<'a> Git<'a> {
             if let [child, parent] = pair
                 && self.first_parent(child)?.as_deref() != Some(parent.as_str())
             {
-                return Ok(Range::Unattributable(format!(
+                return Ok(CommitRange::Unattributable(format!(
                     "{child} does not descend from the last applied commit along its first parent"
                 )));
             }
@@ -459,11 +459,11 @@ impl<'a> Git<'a> {
             None => false,
         };
         if chain.first().map(String::as_str) != Some(head) || !reaches_base {
-            return Ok(Range::Unattributable(format!(
+            return Ok(CommitRange::Unattributable(format!(
                 "the first-parent history of {head} does not pass through the last applied commit {base}"
             )));
         }
-        Ok(Range::Attributable(chain))
+        Ok(CommitRange::Attributable(chain))
     }
 
     pub fn commit(&self, sha: &str) -> Result<CommitMeta> {

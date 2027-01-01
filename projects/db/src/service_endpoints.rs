@@ -144,11 +144,17 @@ pub fn insert(row: &ServiceEndpointRow) -> Result<()> {
 }
 
 pub fn update(row: &ServiceEndpointRow) -> Result<bool> {
-    changed(Consistent::<ServiceEndpointRow>::update(row)?, "service endpoint")
+    changed(
+        Consistent::<ServiceEndpointRow>::update(row)?,
+        "service endpoint",
+    )
 }
 
 pub fn delete(id: &str) -> Result<bool> {
-    changed(Consistent::<ServiceEndpointRow>::delete(id)?, "service endpoint delete")
+    changed(
+        Consistent::<ServiceEndpointRow>::delete(id)?,
+        "service endpoint delete",
+    )
 }
 
 fn changed(outcome: WriteOutcome, what: &str) -> Result<bool> {

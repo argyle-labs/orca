@@ -194,9 +194,11 @@ fn scheme_of(ref_path: &str) -> anyhow::Result<&str> {
 
 async fn load_allowlist(backend: &str) -> anyhow::Result<Vec<String>> {
     let backend = backend.to_owned();
-    db::pool::Db::process()
-        .read_async(move |c| secrets::allowed_refs::load(&backend))
-        .await
+    utils::task::blocking(
+        || "secret allowlist load".to_owned(),
+        move || secrets::allowed_refs::load(&backend),
+    )
+    .await?
 }
 
 fn authorize(
@@ -885,9 +887,7 @@ mod tests {
         .await
         .expect("seed alpha");
         let entries: Vec<String> = allowlist.iter().map(|e| (*e).to_owned()).collect();
-        db::pool::Db::process()
-            .write(|c| secrets::allowed_refs::store(BACKEND, &entries))
-            .expect("seed allowlist");
+        secrets::allowed_refs::store(BACKEND, &entries).expect("seed allowlist");
     }
 
     static FAKE_BACKEND_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

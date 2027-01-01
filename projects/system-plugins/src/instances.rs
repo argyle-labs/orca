@@ -114,7 +114,7 @@ pub fn schema_noun(plugin: &str) -> String {
 fn validate_config(plugin: &str, config: &ConfigJson) -> Result<()> {
     let noun = schema_noun(plugin);
     let Some(declared) =
-        db::pool::Db::process().read(|conn| Ok(db::config_store::get_schema(conn, &noun)?))?
+        db::pool::Db::process().read(|conn| db::config_store::get_schema(conn, &noun))?
     else {
         return Err(OrcaError::invalid_field(
             "plugin",
@@ -131,20 +131,25 @@ fn validate_config(plugin: &str, config: &ConfigJson) -> Result<()> {
         .map_err(|errs| OrcaError::invalid_field("config", errs.join("; ")))
 }
 
+static NO_SCHEMA: ConfigJson = ConfigJson::Null;
+
 fn refuse_inline_secrets(config: &ConfigJson, schema: &ConfigJson, at: &str) -> Result<()> {
     let Some(fields) = config.as_object() else {
         return Ok(());
     };
     for (key, value) in fields {
-        let declared = &schema["properties"][key];
+        let declared = schema
+            .get("properties")
+            .and_then(|p| p.get(key))
+            .unwrap_or(&NO_SCHEMA);
         let path = if at.is_empty() {
             key.clone()
         } else {
             format!("{at}.{key}")
         };
         if scrub::is_sensitive_key(key)
-            || declared["x-orca-secret"] == true
-            || declared["format"] == "password"
+            || declared.get("x-orca-secret") == Some(&ConfigJson::Bool(true))
+            || declared.get("format").and_then(ConfigJson::as_str) == Some("password")
         {
             return Err(OrcaError::invalid_field(
                 "config",
@@ -224,7 +229,9 @@ fn written(instance: &Instance, outcome: WriteOutcome) -> Result<()> {
         WriteOutcome::Missing => {
             Err(OrcaError::not_found(format!("no instance has the id `{}`", instance.id)).into())
         }
-        other => other.require(format_args!("instance `{}`", instance.id)),
+        other @ (WriteOutcome::Applied | WriteOutcome::Rejected) => {
+            other.require(format_args!("instance `{}`", instance.id))
+        }
     }
 }
 
@@ -315,7 +322,7 @@ impl Resource for Instance {
             let mut instance = one(&key.id)?;
             if let Some(name) = changes.name {
                 validate_name(&name)?;
-                instance.name = name.trim().to_owned();
+                name.trim().clone_into(&mut instance.name);
             }
             if let Some(config) = changes.config {
                 validate_config(&instance.plugin, &config)?;
@@ -475,8 +482,11 @@ mod tests {
             }
             let first = Instance::list(
                 ListQuery {
+                    cursor: None,
                     limit: Some(2),
-                    ..ListQuery::default()
+                    q: None,
+                    filter: InstanceFilter::default(),
+                    sort: None,
                 },
                 &ctx(),
             )
@@ -487,7 +497,9 @@ mod tests {
                 ListQuery {
                     cursor: first.next_cursor,
                     limit: Some(2),
-                    ..ListQuery::default()
+                    q: None,
+                    filter: InstanceFilter::default(),
+                    sort: None,
                 },
                 &ctx(),
             )

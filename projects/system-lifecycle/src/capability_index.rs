@@ -16,7 +16,7 @@ enum PluginState {
 
 #[must_use]
 pub fn session_context() -> String {
-    let plugin_tools = db::Db::process()
+    let plugin_tools = db::pool::Db::process()
         .read(db::plugin_tools::list_all)
         .map_or(PluginTools::Unavailable, PluginTools::Loaded);
     let builtin = dispatch::names().into_iter().map(str::to_owned);

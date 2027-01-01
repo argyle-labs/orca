@@ -492,7 +492,10 @@ mod tests {
             MediaType::Comics
         }
         fn capabilities(&self) -> Vec<crate::MediaCapability> {
-            vec![crate::MediaCapability::DownloadedBy, crate::MediaCapability::Want]
+            vec![
+                crate::MediaCapability::DownloadedBy,
+                crate::MediaCapability::Want,
+            ]
         }
         fn endpoint(&self) -> String {
             String::new()

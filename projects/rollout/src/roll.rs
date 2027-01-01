@@ -676,6 +676,7 @@ mod tests {
                 plan: stored.plan.clone(),
                 seq: stored.seq + 1,
             };
+            drop(held);
             Ok(true)
         }
 

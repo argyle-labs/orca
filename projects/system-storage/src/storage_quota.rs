@@ -588,23 +588,23 @@ fn mtime_unix(md: &std::fs::Metadata) -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-struct Measured {
+struct MeasuredUsage {
     id: Option<FileId>,
     bytes: u64,
     newest: u64,
     crosses: bool,
 }
 
-fn measure(path: &Path, dev: Option<u64>, seen: &Mutex<HashSet<(u64, u64)>>) -> Measured {
+fn measure(path: &Path, dev: Option<u64>, seen: &Mutex<HashSet<(u64, u64)>>) -> MeasuredUsage {
     let Ok(md) = std::fs::symlink_metadata(path) else {
-        return Measured {
+        return MeasuredUsage {
             id: None,
             bytes: 0,
             newest: 0,
             crosses: false,
         };
     };
-    let mut out = Measured {
+    let mut out = MeasuredUsage {
         id: id_of(path),
         bytes: unshared_bytes(&md, seen),
         newest: mtime_unix(&md),
@@ -2594,7 +2594,7 @@ mod tests {
 
     use super::*;
     use crate::storage_lease::own_store;
-    use system::policy_scope::{LOCAL_WRITER, scope_write_check};
+    use system::policy_scope::scope_write_check;
 
     const OPEN: FloorLimits = FloorLimits {
         floor_pct: 0,

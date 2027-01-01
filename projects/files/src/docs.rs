@@ -40,7 +40,8 @@ pub struct IgnorePatternRow {
 }
 
 pub fn enabled_roots() -> Result<Vec<RootRow>> {
-    let mut roots = Table::<RootRow>::matching(&Where::<RootRow>::new().is(RootRowColumn::Enabled, &true)?)?;
+    let mut roots =
+        Table::<RootRow>::matching(&Where::<RootRow>::new().is(RootRowColumn::Enabled, &true)?)?;
     roots.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(roots)
 }
@@ -78,7 +79,12 @@ mod tests {
                 uuidv7: None,
             })
             .unwrap();
-            assert!(enabled_roots().unwrap().iter().any(|r| r.name == "myproject"));
+            assert!(
+                enabled_roots()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.name == "myproject")
+            );
         });
     }
 }

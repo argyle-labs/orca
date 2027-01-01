@@ -524,9 +524,7 @@ async fn try_token_auth(token: &str) -> Option<ResolvedCredential> {
     if let AuthKind::Token { id, .. } = &resolved.ident.kind {
         let id = id.clone();
         let last_used = now.to_rfc3339();
-        touch_in_background(key, move |conn| {
-            auth::api_tokens::touch(&id, &last_used)
-        });
+        touch_in_background(key, move |_| auth::api_tokens::touch(&id, &last_used));
     }
     Some(resolved)
 }
@@ -589,7 +587,7 @@ pub(crate) fn caller_from_token(token: &str) -> Option<contract::CallerIdentity>
     if let AuthKind::Token { id, .. } = &resolved.ident.kind {
         let id = id.clone();
         let last_used = now.to_rfc3339();
-        let touch = move |conn: &db::Conn| auth::api_tokens::touch(&id, &last_used);
+        let touch = move |_: &db::Conn| auth::api_tokens::touch(&id, &last_used);
         if tokio::runtime::Handle::try_current().is_ok() {
             let key = format!("token:{}", sha256_hex(token.as_bytes()));
             touch_in_background(key, touch);
@@ -1076,7 +1074,9 @@ mod tests {
         };
         assert_eq!(call().await.unwrap().status(), StatusCode::OK);
 
-        write(|conn| identities::users::set_role(conn, &uid, "read-only", &utils::time::now_rfc3339()));
+        write(|conn| {
+            identities::users::set_role(conn, &uid, "read-only", &utils::time::now_rfc3339())
+        });
         assert!(token_ident(token, utils::time::now()).is_none());
         assert_eq!(call().await.unwrap().status(), StatusCode::UNAUTHORIZED);
 
@@ -1380,19 +1380,17 @@ mod tests {
     ) -> String {
         let now = utils::time::now_rfc3339();
         let id = utils::id::new();
-        write(|conn| {
-            auth::api_tokens::insert(
-                &auth::api_tokens::NewApiToken {
-                    id: &id,
-                    name: "test-token",
-                    token_hash: hash,
-                    role,
-                    created_at: &now,
-                    expires_at,
-                    user_id,
-                    can_mutate: false,
-                },
-            )
+        write(|_| {
+            auth::api_tokens::insert(&auth::api_tokens::NewApiToken {
+                id: &id,
+                name: "test-token",
+                token_hash: hash,
+                role,
+                created_at: &now,
+                expires_at,
+                user_id,
+                can_mutate: false,
+            })
         });
         id
     }
@@ -1496,10 +1494,7 @@ mod tests {
         let ident = caller_from_token_with(token, utils::time::now()).unwrap();
         assert_eq!(ident.user_id, uid);
         assert_eq!(ident.role, "read");
-        assert_eq!(
-            token_ident(token, utils::time::now()).unwrap().role,
-            "read"
-        );
+        assert_eq!(token_ident(token, utils::time::now()).unwrap().role, "read");
         assert!(!ident.can_mutate);
     }
 
@@ -2026,7 +2021,9 @@ mod tests {
         insert_token_for_user("admin", &sha256_hex(token.as_bytes()), Some(&uid));
         assert_eq!(try_token_auth(token).await.unwrap().ident.role, "admin");
 
-        write(|conn| identities::users::set_role(conn, &uid, "read-only", &utils::time::now_rfc3339()));
+        write(|conn| {
+            identities::users::set_role(conn, &uid, "read-only", &utils::time::now_rfc3339())
+        });
         assert!(try_token_auth(token).await.is_none());
     }
 
@@ -2039,7 +2036,9 @@ mod tests {
         assert_eq!(status_with("cookie", cookie()).await, StatusCode::OK);
 
         let now = utils::time::now_rfc3339();
-        assert!(write(|conn| identities::users::set_password_hash(conn, &uid, "new_hash", &now)));
+        assert!(write(|conn| identities::users::set_password_hash(
+            conn, &uid, "new_hash", &now
+        )));
         auth::sessions::revoke_all_for_user(&uid, &now).unwrap();
         assert_eq!(
             status_with("cookie", cookie()).await,

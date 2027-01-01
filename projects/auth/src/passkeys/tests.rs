@@ -1117,7 +1117,7 @@ async fn a_sign_count_out_of_range_or_jumping_is_refused_at_apply() {
             );
         }
         assert_eq!(
-            upsert(&used(row.clone(), 10 + 1_000, 0)),
+            upsert(&used(row, 10 + 1_000, 0)),
             db::consistent::WriteOutcome::Applied
         );
     })

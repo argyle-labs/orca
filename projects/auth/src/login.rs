@@ -17,8 +17,7 @@ pub fn verify_credentials(
         return Ok(VerifyOutcome::Throttled { retry_after_secs });
     }
 
-    let Some(row) =
-        db::pool::Db::process().read(|c| users::find_auth_by_username(c, username))?
+    let Some(row) = db::pool::Db::process().read(|c| users::find_auth_by_username(c, username))?
     else {
         throttle::record_failure(ip, username);
         return Ok(VerifyOutcome::Invalid);

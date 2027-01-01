@@ -909,7 +909,7 @@ pub fn revoke_member(target: &str) -> Result<bool> {
             &pki,
             system::host_identity::machine_id(),
         )?;
-        crate::trust_registry::revoke(conn, &pki, target)
+        crate::trust_registry::revoke(&pki, target)
     })?;
     Ok(false)
 }

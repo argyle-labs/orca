@@ -765,8 +765,8 @@ fn attribution(
         ));
     };
     let chain = match git.range(base, &plan.commit)? {
-        crate::git::Range::Attributable(chain) => chain,
-        crate::git::Range::Unattributable(why) => return Ok(RangeBlame::Unattributable(why)),
+        crate::git::CommitRange::Attributable(chain) => chain,
+        crate::git::CommitRange::Unattributable(why) => return Ok(RangeBlame::Unattributable(why)),
     };
     let mut head: BodyHashes = plan
         .desired
@@ -1384,9 +1384,9 @@ fn apply(
         .filter(|o| changed.contains(&o.key))
         .map(|o| (&o.key, o.body.to_string()))
         .collect();
-    let rows: Vec<db::config_store::Change<'_>> = bodies
+    let rows: Vec<db::config_store::ConfigChange<'_>> = bodies
         .iter()
-        .map(|(key, body)| db::config_store::Change::Set {
+        .map(|(key, body)| db::config_store::ConfigChange::Set {
             key: row_key(key),
             payload_json: body,
         })
@@ -1394,7 +1394,7 @@ fn apply(
             plan.changes
                 .iter()
                 .filter(|c| c.action == ChangeAction::Delete && !is_fleet(&c.key))
-                .map(|c| db::config_store::Change::Delete {
+                .map(|c| db::config_store::ConfigChange::Delete {
                     key: row_key(&c.key),
                 }),
         )

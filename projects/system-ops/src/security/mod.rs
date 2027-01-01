@@ -8,7 +8,7 @@ use contract::security::{
 use notifications::dismissable::{self as alerts, AUDIT_SOURCE, RaiseInput, State};
 use utils::id::Id;
 
-const RESOLVED_RETENTION: Duration = Duration::from_secs(30 * 86_400);
+const RESOLVED_RETENTION: Duration = Duration::from_hours(30 * 24);
 
 #[orca::object]
 pub struct ScannerOutcome {
@@ -43,7 +43,7 @@ const fn alert_severity(s: Severity) -> alerts::Severity {
     }
 }
 
-pub fn record(unit_id: &Id, scanner: &str, report: ScanReport) -> Result<ScannerOutcome> {
+pub fn record(unit_id: &Id, scanner: &str, report: &ScanReport) -> Result<ScannerOutcome> {
     let source = alert_source(scanner);
     let mut seen = HashSet::new();
     for f in &report.findings {
@@ -108,10 +108,13 @@ pub async fn scan(unit_id: &Id, scanner: Option<&str>) -> Result<Vec<ScannerOutc
     let registered = scanners();
     let selected: Vec<_> = match scanner {
         Some(query) => {
-            let names = resolve_scanners(registered.iter().map(|s| s.name()), query)?;
+            let names: Vec<String> = resolve_scanners(registered.iter().map(|s| s.name()), query)?
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
             registered
                 .into_iter()
-                .filter(|s| names.contains(&s.name()))
+                .filter(|s| names.iter().any(|n| n == s.name()))
                 .collect()
         }
         None => registered,
@@ -133,7 +136,7 @@ pub async fn scan(unit_id: &Id, scanner: Option<&str>) -> Result<Vec<ScannerOutc
         {
             Ok(report) => {
                 let (unit_id, name) = (unit_id.clone(), name.clone());
-                tokio::task::spawn_blocking(move || record(&unit_id, &name, report))
+                tokio::task::spawn_blocking(move || record(&unit_id, &name, &report))
                     .await
                     .unwrap_or_else(|e| Err(anyhow::anyhow!("record task failed: {e}")))
             }
@@ -195,12 +198,12 @@ mod tests {
     fn scans_raise_resolve_and_reopen_findings_in_place() {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("orca.db"), || {
-            db::Db::process().write(|_| Ok(())).unwrap();
+            db::pool::Db::process().write(|_| Ok(())).unwrap();
             let u = unit();
             record(
                 &u,
                 "s",
-                report(vec![finding("A", "a"), finding("B", "b")], false, None),
+                &report(vec![finding("A", "a"), finding("B", "b")], false, None),
             )
             .unwrap();
             let first_seen = || {
@@ -213,17 +216,17 @@ mod tests {
             };
             let first = first_seen();
 
-            let partial = record(&u, "s", report(vec![], false, None)).unwrap();
+            let partial = record(&u, "s", &report(vec![], false, None)).unwrap();
             assert_eq!(partial.resolved, 0, "an incomplete report only adds");
 
-            let scoped = record(&u, "s", report(vec![], false, Some(&["a"]))).unwrap();
+            let scoped = record(&u, "s", &report(vec![], false, Some(&["a"]))).unwrap();
             assert_eq!(scoped.resolved, 1, "coverage limits what resolves");
             assert_eq!(
                 states(),
                 [("A".into(), State::Resolved), ("B".into(), State::Active)]
             );
 
-            record(&u, "s", report(vec![finding("A", "a")], true, None)).unwrap();
+            record(&u, "s", &report(vec![finding("A", "a")], true, None)).unwrap();
             assert_eq!(
                 states(),
                 [("A".into(), State::Active), ("B".into(), State::Resolved)]

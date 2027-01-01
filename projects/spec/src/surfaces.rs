@@ -692,13 +692,12 @@ fn endpoint_row(plugin: &str, binding: &EndpointBinding, endpoint: &str) -> Resu
         key_col: binding.key.clone(),
         key: endpoint.to_owned(),
     };
-    db::pool::Db::process().write(|conn| {
-        db::plugin_db_policy::exec_db_op_policed(conn, &op, plugin)
-    })?
-    .rows
-    .into_iter()
-    .next()
-    .ok_or_else(|| anyhow!("plugin `{plugin}` has no endpoint `{endpoint}`"))
+    db::pool::Db::process()
+        .write(|conn| db::plugin_db_policy::exec_db_op_policed(conn, &op, plugin))?
+        .rows
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("plugin `{plugin}` has no endpoint `{endpoint}`"))
 }
 
 fn auth_columns(surface: &ApiSurface, row: &DbRow) -> Result<BTreeMap<String, String>> {

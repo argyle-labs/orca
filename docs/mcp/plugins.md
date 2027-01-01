@@ -46,52 +46,6 @@ REST: `POST /v1/plugins` (`plugins_create`)
 | `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
 | `value` | `Plugin` | no | A plugin: its catalog entry joined with what is installed and loaded on this system. |
 
-## `plugins_data_create`
-
-Record one of the data of plugins by `id`.
-
-REST: `POST /v1/plugins/{id}/data` (`plugins_data_create`)
-
-### Input
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
-| `id` | `string (uuid)` | yes |  |
-| `key` | `string` | yes |  |
-| `value` | `string or null` | no | The JSON to store; omit it to remove the entry. |
-
-### Output (`Mutation_for_PluginDataWrite`)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `"applied"` | no |  |
-| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
-| `value` | `PluginDataWrite` | no | Set or remove one value a plugin stores. |
-
-## `plugins_data_list`
-
-List the data of one of plugins by `id`, paged.
-
-REST: `GET /v1/plugins/{id}/data` (`plugins_data_list`)
-
-### Input
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `cursor` | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
-| `id` | `string (uuid)` | yes |  |
-| `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
-
-### Output (`Page_for_PluginDatum`)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
-| `items` | `PluginDatum[]` | yes | Rows for this page (already limited to the effective page size). |
-| `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
-| `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
-
 ## `plugins_delete`
 
 Delete plugins; `dryRun` returns the plan.
@@ -112,6 +66,31 @@ REST: `DELETE /v1/plugins/{id}` (`plugins_delete`)
 | `kind` | `"applied"` | no |  |
 | `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
 | `value` | `Plugin` | no | A plugin: its catalog entry joined with what is installed and loaded on this system. |
+
+## `plugins_files_get`
+
+Get one of the files of one of plugins by `id`.
+
+REST: `GET /v1/plugins/{id}/files` (`plugins_files_get`)
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string (uuid)` | yes |  |
+| `prerelease` | `boolean` | no | Include prerelease (`-rc`) tags when resolving the newest release. |
+| `target` | `string` | yes | Rust target triple of the REQUESTER (e.g. `x86_64-unknown-linux-musl`). The holder may be a different arch, so the caller MUST specify the asset it needs. |
+| `version` | `string or null` | no | Explicit version/tag (leading `v` optional). Omit for the newest release. |
+
+### Output (`PluginAsset`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `asset_b64` | `string` | yes |  |
+| `minisig` | `string or null` | no | The release's `<asset>.minisig`, unchecked by the holder; the caller verifies it before installing. |
+| `sha256` | `string` | yes |  |
+| `size` | `integer (uint64)` | yes |  |
+| `version` | `string` | yes |  |
 
 ## `plugins_get`
 
@@ -136,6 +115,7 @@ REST: `GET /v1/plugins/{id}` (`plugins_get`)
 | `name` | `string` | yes | The plugin's name, also the software it manages. |
 | `pin` | `string or null` | no | The version fleet updates hold this plugin at. |
 | `remedy` | `Remedy or null` | no | Cause and fixes when the plugin is installed but not loaded. |
+| `settings` | `JsonAny or null` | no | The plugin's settings, shaped by the type it declares. |
 | `sideloaded` | `boolean` | yes | Installed from a file rather than the catalog. |
 | `status` | `PluginLoadStatus` | yes | Whether a plugin is installed and loaded here. One of: `loaded`, `notInstalled`, `installedNotLoaded`, `manifest`. |
 | `toolCount` | `integer (uint)` | yes | How many tools the loaded plugin contributes. |
@@ -179,6 +159,7 @@ REST: `PATCH /v1/plugins/{id}` (`plugins_patch`)
 | `enabled` | `boolean or null` | no | Offer or withhold the plugin's tools. |
 | `id` | `string (uuid)` | yes |  |
 | `pin` | `string or null` | no | Hold fleet updates at this version; an empty value releases the hold. |
+| `settings` | `JsonAny or null` | no | Replace the plugin's settings; validated against the type it declares. |
 | `version` | `string or null` | no | Update the plugin on this system to this version now. |
 
 ### Output (`Mutation_for_Plugin`)

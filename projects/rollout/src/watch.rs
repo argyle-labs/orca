@@ -665,7 +665,8 @@ mod tests {
                 crate::machine::apply_control(
                     &mut paused.plan,
                     crate::machine::ControlAction::Pause,
-                )?;
+                )
+                .map_err(anyhow::Error::msg)?;
                 assert!(store::save_plan(tx, &paused)?);
                 let recorded2 = record(tx, &second, 60)?;
                 assert_eq!(

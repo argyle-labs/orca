@@ -12,7 +12,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### accounts
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/accounts` | built | account.list |
 | `POST /v1/accounts` | built | account.create |
@@ -31,7 +31,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### activities
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/activities` | built |  |
 | `PATCH /v1/activities` | built |  |
@@ -42,7 +42,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### agents
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/agents` | planned | agent.list |
 | `GET /v1/agents/{id}` | planned | agent.detail |
@@ -51,7 +51,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### alerts
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/alerts` | built |  |
 | `POST /v1/alerts` | built |  |
@@ -60,9 +60,18 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `PATCH /v1/alerts/{id}` | built |  |
 | `GET /v1/alerts?watch=true` | planned | disk.guard.config.upsert, security.scan, system.refusal_detail |
 
+### approvals
+
+| Endpoint | CutoverStatus | Absorbs |
+|---|---|---|
+| `GET /v1/approvals` | built |  |
+| `PATCH /v1/approvals` | built |  |
+| `GET /v1/approvals/{id}` | built |  |
+| `PATCH /v1/approvals/{id}` | built |  |
+
 ### areas
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/areas` | built |  |
 | `POST /v1/areas` | built |  |
@@ -73,7 +82,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### automations
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/automations` | built |  |
 | `POST /v1/automations` | built |  |
@@ -85,7 +94,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### certs
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/certs` | built |  |
 | `POST /v1/certs` | built |  |
@@ -93,18 +102,36 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `GET /v1/workloads/{id}/certs` | planned | system.certs.list, pki.list |
 | `POST /v1/workloads/{id}/certs` | planned | pki.create |
 
+### dev
+
+| Endpoint | CutoverStatus | Absorbs |
+|---|---|---|
+| `GET /v1/dev` | built |  |
+| `PATCH /v1/dev` | built |  |
+
 ### devices
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/devices` | built |  |
 | `PATCH /v1/devices` | built |  |
 | `GET /v1/devices/{id}` | built |  |
 | `PATCH /v1/devices/{id}` | built |  |
 
+### instances
+
+| Endpoint | CutoverStatus | Absorbs |
+|---|---|---|
+| `GET /v1/instances` | built |  |
+| `POST /v1/instances` | built |  |
+| `PATCH /v1/instances` | built |  |
+| `GET /v1/instances/{id}` | built |  |
+| `PATCH /v1/instances/{id}` | built |  |
+| `DELETE /v1/instances/{id}` | built |  |
+
 ### meshes
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/meshes` | built |  |
 | `POST /v1/meshes` | built |  |
@@ -117,7 +144,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### models
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/models` | built |  |
 | `POST /v1/models` | built |  |
@@ -128,7 +155,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### networks
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/networks` | built |  |
 | `POST /v1/networks` | built |  |
@@ -139,13 +166,13 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### openapi
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/openapi.json` | built |  |
 
 ### plugins
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/plugins` | built | plugin.list, plugin.update.pin.list |
 | `POST /v1/plugins` | built | plugin.create |
@@ -153,16 +180,16 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `GET /v1/plugins/{id}` | built | plugin.detail |
 | `PATCH /v1/plugins/{id}` | built | plugin.update, plugin.update.pin.set, plugin.update.pin.clear |
 | `DELETE /v1/plugins/{id}` | built | plugin.delete |
-| `GET /v1/plugins/{id}/data` | built | plugin.data.list, plugin.data.detail |
-| `POST /v1/plugins/{id}/data` | built | plugin.data.create |
+| `GET /v1/plugins/{id}/files` | built | plugin.file_fetch, plugin.serve_asset |
 | `POST /v1/plugins/{id}/updates` | built |  |
+| `GET /v1/plugins/{id}/data` | planned | plugin.data.list, plugin.data.detail |
+| `POST /v1/plugins/{id}/data` | planned | plugin.data.create |
 | `PATCH /v1/plugins/{id}/data/{key}` | planned | plugin.data.update |
 | `DELETE /v1/plugins/{id}/data/{key}` | planned | plugin.data.delete |
-| `GET /v1/plugins/{id}/files/{path}` | planned | plugin.file_fetch, plugin.serve_asset |
 
 ### profiles
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/profiles` | built | namespace.list |
 | `POST /v1/profiles` | built | namespace.create |
@@ -171,9 +198,18 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `PATCH /v1/profiles/{id}` | built |  |
 | `DELETE /v1/profiles/{id}` | built | namespace.delete |
 
+### releases
+
+| Endpoint | CutoverStatus | Absorbs |
+|---|---|---|
+| `GET /v1/releases` | built |  |
+| `PATCH /v1/releases` | built |  |
+| `GET /v1/releases/{id}` | built |  |
+| `PATCH /v1/releases/{id}` | built |  |
+
 ### rollouts
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/workloads/{id}/rollouts` | planned | rollout.list, rollout.detail |
 | `PATCH /v1/workloads/{id}/rollouts/{rollout}` | planned | rollout.control |
@@ -181,7 +217,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### routes
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/routes` | built |  |
 | `POST /v1/routes` | built |  |
@@ -193,7 +229,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### rules
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/rules` | built |  |
 | `POST /v1/rules` | built |  |
@@ -204,7 +240,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### schemas
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/schemas` | planned | schema.list |
 | `GET /v1/schemas/{id}` | planned | schema.detail |
@@ -213,7 +249,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### secrets
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/secrets` | built |  |
 | `POST /v1/secrets` | built |  |
@@ -225,7 +261,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### sessions
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `POST /v1/sessions` | built |  |
 | `PATCH /v1/sessions` | built | namespace.use |
@@ -238,7 +274,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### settings
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/settings` | built |  |
 | `PATCH /v1/settings` | built |  |
@@ -258,7 +294,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### shares
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/shares` | built |  |
 | `POST /v1/shares` | built |  |
@@ -273,13 +309,13 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### signup
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/signup` | built |  |
 
 ### specs
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/specs` | planned | spec.list |
 | `POST /v1/specs` | planned | spec.create |
@@ -289,7 +325,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### systems
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/systems` | built |  |
 | `POST /v1/systems` | built |  |
@@ -302,10 +338,13 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `POST /v1/systems/{id}/cancel_offer` | built |  |
 | `POST /v1/systems/{id}/cron` | built |  |
 | `POST /v1/systems/{id}/crontab` | built |  |
+| `GET /v1/systems/{id}/discovered` | built |  |
 | `POST /v1/systems/{id}/forget` | built |  |
 | `POST /v1/systems/{id}/forget_asleep` | built |  |
 | `POST /v1/systems/{id}/grant` | built |  |
+| `POST /v1/systems/{id}/init` | built |  |
 | `POST /v1/systems/{id}/join_token` | built |  |
+| `GET /v1/systems/{id}/offers` | built |  |
 | `POST /v1/systems/{id}/pin` | built |  |
 | `GET /v1/systems/{id}/power` | built |  |
 | `POST /v1/systems/{id}/recover` | built |  |
@@ -324,14 +363,13 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `GET /v1/systems/{id}/schedules` | built |  |
 | `POST /v1/systems/{id}/sleep` | built |  |
 | `GET /v1/systems/{id}/status` | built |  |
-| `POST /v1/systems/{id}/sync` | built |  |
 | `POST /v1/systems/{id}/unpin` | built |  |
 | `POST /v1/systems/{id}/update` | built |  |
 | `POST /v1/systems/{id}/wake` | built |  |
 
 ### titles
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/titles` | built |  |
 | `POST /v1/titles` | built |  |
@@ -345,7 +383,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### tunnels
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/tunnels` | planned | tunnel.list |
 | `PATCH /v1/tunnels/{id}` | planned | tunnel.apply |
@@ -353,14 +391,14 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### ups
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/ups` | planned | ups.state, ups.config |
 | `PATCH /v1/ups` | planned | ups.configure |
 
 ### users
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/users` | built |  |
 | `POST /v1/users` | built |  |
@@ -372,6 +410,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `POST /v1/users/{id}/credentials` | built |  |
 | `GET /v1/users/{id}/passkeys` | built |  |
 | `POST /v1/users/{id}/passkeys` | built |  |
+| `POST /v1/users/{id}/password` | built |  |
 | `POST /v1/users/{id}/recovery_codes` | built |  |
 | `POST /v1/users/{id}/second_factor` | built |  |
 | `POST /v1/users/{id}/tokens` | built |  |
@@ -381,14 +420,14 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 
 ### vpn-sessions
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `POST /v1/vpn-sessions` | planned | vpn.session |
 | `POST /v1/vpn-sessions/{id}/port-forward` | planned | vpn.port_forward |
 
 ### workloads
 
-| Endpoint | Status | Absorbs |
+| Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/workloads` | built |  |
 | `GET /v1/workloads/{id}` | built |  |
@@ -428,7 +467,6 @@ Kept because deleting them breaks startup, mesh join or self-update.
 | `system.mesh.tier.update` | secure-tier promotion/demotion | `workloads.patch` (tier) |
 | `plugin.list` | self-update per member | `plugins.list` |
 | `plugin.update` | self-update per member | `plugins.patch` (`version`) |
-| `plugin.serve_asset` | plugin installs without a GitHub token | `plugins/{id}/files` |
 | `GET /v1/meshes` | built |  |
 | `POST /v1/meshes` | built |  |
 | `PATCH /v1/meshes` | built |  |

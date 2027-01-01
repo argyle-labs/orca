@@ -167,7 +167,9 @@ impl db::table::TableRow for EndpointRow {
             active_route: row.get("active_route")?,
             active_options: row.get("active_options")?,
             drift: OptionsDrift::of(row.get::<_, Option<bool>>("drift")?.unwrap_or_default()),
-            multi_mounted: row.get::<_, Option<bool>>("multi_mounted")?.unwrap_or_default(),
+            multi_mounted: row
+                .get::<_, Option<bool>>("multi_mounted")?
+                .unwrap_or_default(),
             enabled: row.get("enabled")?,
             guest: row.get("guest")?,
         })
@@ -184,9 +186,12 @@ pub mod endpoint_db {
     }
 
     pub fn get_by_id(id: &str) -> Result<Option<EndpointRow>> {
-        Ok(Consistent::<EndpointRow>::matching(&[("id", db::table::SqlValue::Text(id.to_owned()))])?
-            .into_iter()
-            .next())
+        Ok(Consistent::<EndpointRow>::matching(&[(
+            "id",
+            db::table::SqlValue::Text(id.to_owned()),
+        )])?
+        .into_iter()
+        .next())
     }
 
     pub fn get_by_host_name(host: &str, name: &str) -> Result<Option<EndpointRow>> {
@@ -206,7 +211,10 @@ pub mod endpoint_db {
         let Some(ep) = get_by_id(id)? else {
             return Ok(false);
         };
-        Ok(Consistent::<EndpointRow>::delete(&(ep.host.as_str(), ep.name.as_str()))? == WriteOutcome::Applied)
+        Ok(
+            Consistent::<EndpointRow>::delete(&(ep.host.as_str(), ep.name.as_str()))?
+                == WriteOutcome::Applied,
+        )
     }
 }
 
@@ -241,35 +249,37 @@ mod tests {
     #[test]
     fn mounts_write_through_the_consistent_store_and_keep_local_state() {
         with_db(|| {
-        endpoint_db::insert(&mount("m-1", "willow", "media")).unwrap();
-        let stored = endpoint_db::get_by_host_name("willow", "media").unwrap().unwrap();
-        assert_eq!(stored.id, "m-1");
-        assert_eq!(stored.health, MountHealth::Ok);
-        assert_eq!(stored.drift, OptionsDrift::Drifted);
-        assert_eq!(stored.active_route.as_deref(), Some("lan_v4"));
+            endpoint_db::insert(&mount("m-1", "willow", "media")).unwrap();
+            let stored = endpoint_db::get_by_host_name("willow", "media")
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.id, "m-1");
+            assert_eq!(stored.health, MountHealth::Ok);
+            assert_eq!(stored.drift, OptionsDrift::Drifted);
+            assert_eq!(stored.active_route.as_deref(), Some("lan_v4"));
 
-        let mut moved = stored;
-        moved.target = "/mnt/elsewhere".to_owned();
-        moved.health = MountHealth::Missing;
-        assert!(endpoint_db::update(&moved).unwrap());
-        let stored = endpoint_db::get_by_id("m-1").unwrap().unwrap();
-        assert_eq!(stored.target, "/mnt/elsewhere");
-        assert_eq!(stored.health, MountHealth::Missing);
+            let mut moved = stored;
+            moved.target = "/mnt/elsewhere".to_owned();
+            moved.health = MountHealth::Missing;
+            assert!(endpoint_db::update(&moved).unwrap());
+            let stored = endpoint_db::get_by_id("m-1").unwrap().unwrap();
+            assert_eq!(stored.target, "/mnt/elsewhere");
+            assert_eq!(stored.health, MountHealth::Missing);
 
-        assert!(endpoint_db::remove("m-1").unwrap());
-        assert!(endpoint_db::list().unwrap().is_empty());
-        assert!(!endpoint_db::remove("m-1").unwrap());
+            assert!(endpoint_db::remove("m-1").unwrap());
+            assert!(endpoint_db::list().unwrap().is_empty());
+            assert!(!endpoint_db::remove("m-1").unwrap());
         });
     }
 
     #[test]
     fn host_and_name_identify_a_mount_and_ids_stay_unique() {
         with_db(|| {
-        endpoint_db::insert(&mount("m-1", "willow", "media")).unwrap();
-        assert!(endpoint_db::insert(&mount("m-2", "willow", "media")).is_err());
-        assert!(endpoint_db::insert(&mount("m-1", "maple", "media")).is_err());
-        endpoint_db::insert(&mount("m-2", "maple", "media")).unwrap();
-        assert_eq!(endpoint_db::list().unwrap().len(), 2);
+            endpoint_db::insert(&mount("m-1", "willow", "media")).unwrap();
+            assert!(endpoint_db::insert(&mount("m-2", "willow", "media")).is_err());
+            assert!(endpoint_db::insert(&mount("m-1", "maple", "media")).is_err());
+            endpoint_db::insert(&mount("m-2", "maple", "media")).unwrap();
+            assert_eq!(endpoint_db::list().unwrap().len(), 2);
         });
     }
 }

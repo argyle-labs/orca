@@ -180,7 +180,9 @@ pub fn insert(a: &Account) -> Result<()> {
 }
 
 pub fn get(id: &Id) -> Result<Option<Account>> {
-    Table::<AccountRow>::get(id)?.map(AccountRow::account).transpose()
+    Table::<AccountRow>::get(id)?
+        .map(AccountRow::account)
+        .transpose()
 }
 
 pub fn require(id: &Id) -> Result<Account> {
@@ -390,7 +392,8 @@ pub fn record_rotation(id: &Id, entry: RotationJournalEntry<'_>, now: i64) -> Re
 pub fn running_rotation(account_id: &Id) -> Result<Option<Rotation>> {
     let secret_ref = Table::<AccountRow>::get(account_id)?.map(|a| a.secret_ref);
     Table::<RotationRow>::matching(
-        &Where::<RotationRow>::new().is(RotationRowColumn::Status, &text(JournalStatus::Running)?)?,
+        &Where::<RotationRow>::new()
+            .is(RotationRowColumn::Status, &text(JournalStatus::Running)?)?,
     )?
     .into_iter()
     .find(|r| &r.account_id == account_id || secret_ref.as_ref() == Some(&r.secret_ref))

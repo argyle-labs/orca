@@ -426,9 +426,9 @@ async fn serve_until_parked(
         "[orca] daemon listening on http://localhost:{} + https://localhost:{}",
         listen.port, listen.https_port
     );
-    contract::release_host::set_approval_flow(contract::release_host::ApprovalFlow(
-        std::sync::Arc::new(system_plugins::releases::DbApprovalStore),
-    ));
+    contract::release_host::set_approval_flow(contract::release_host::ApprovalFlow(Arc::new(
+        system_plugins::releases::DbApprovalStore,
+    )));
     if let Err(e) = utils::state::set_mode(DaemonMode::Daemon) {
         tracing::warn!("failed to set daemon mode: {e}");
     }
@@ -1106,7 +1106,7 @@ inventory::submit! {
 
 fn applied_fleet_document(env: &contract::config::OrcaEnv) -> Option<String> {
     let db = db::pool::Db::process();
-    let repo = db.read(config_source::sync::configured).ok()?;
+    let repo = config_source::sync::configured().ok()?;
     let git = config_source::sync::open_git(&repo, env).ok()?;
     db.read(|conn| {
         config_source::fleet_docs::applied_document(

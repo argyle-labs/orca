@@ -119,7 +119,12 @@ mod tests {
     use super::*;
     use crate::testing::{seed_user, with_db};
 
-    fn token<'a>(id: &'a str, name: &'a str, hash: &'a str, user: Option<&'a str>) -> NewApiToken<'a> {
+    fn token<'a>(
+        id: &'a str,
+        name: &'a str,
+        hash: &'a str,
+        user: Option<&'a str>,
+    ) -> NewApiToken<'a> {
         NewApiToken {
             id,
             name,

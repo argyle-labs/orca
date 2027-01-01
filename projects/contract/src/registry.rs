@@ -61,7 +61,7 @@ pub struct GcRequest {
     pub dry_run: bool,
 }
 
-#[orca_macros::object(eq)]
+#[orca_macros::object(copy, eq)]
 pub struct GcReport {
     pub removed_blobs: u64,
     pub reclaimed_bytes: u64,
@@ -152,7 +152,7 @@ mod tests {
     struct OneRepo;
 
     impl RegistryHost for OneRepo {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "registry-wire"
         }
 

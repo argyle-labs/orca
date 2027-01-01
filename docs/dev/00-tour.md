@@ -88,7 +88,7 @@ automatically — the macro generates the dispatch for all three surfaces.
 make dev
 ```
 
-`make dev` runs `orca dev` which:
+`make dev` runs `orca dev-park` which:
 1. Parks any running daemon (sends `SIGUSR1` to release the port)
 2. Starts the Rust server in dev mode on port `12000`
 3. peacock runs its own Vite dev server on port `12004` and declares it to orca

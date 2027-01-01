@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 pub use schemars::Schema;
 use serde::Serialize;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[orca_macros::object(serialize_only, no_schema, eq, verbatim)]
 pub struct Invalid {
     pub path: Vec<String>,
     pub message: Cow<'static, str>,
@@ -81,8 +81,8 @@ pub trait Chain: Sized {
         When(self, applies)
     }
 
-    fn message(self, message: &'static str) -> Message<Self> {
-        Message(self, message)
+    fn message(self, message: &'static str) -> WithMessage<Self> {
+        WithMessage(self, message)
     }
 }
 
@@ -93,7 +93,7 @@ macro_rules! chains {
 }
 
 chains!(
-    And<A, B>, Or<A, B>, Not<A>, When<A, P>, Message<A>, Range<B>, Len<B>, NonEmpty, Matches,
+    And<A, B>, Or<A, B>, Not<A>, When<A, P>, WithMessage<A>, Range<B>, Len<B>, NonEmpty, Matches,
     OneOf, NotIn, Email, Url, Host, Cidr, Mac, Duration, Cron, Semver, Port,
 );
 
@@ -106,7 +106,7 @@ pub struct Not<A>(A);
 #[derive(Debug, Clone, Copy)]
 pub struct When<A, P>(A, P);
 #[derive(Debug, Clone, Copy)]
-pub struct Message<A>(A, &'static str);
+pub struct WithMessage<A>(A, &'static str);
 
 impl<T: ?Sized, A: Rule<T>, B: Rule<T>> Rule<T> for And<A, B> {
     fn check(&self, value: &T) -> Result<(), Invalid> {
@@ -183,7 +183,7 @@ impl<T: ?Sized, A: Rule<T>, P: Fn(&T) -> bool> Rule<T> for When<A, P> {
     }
 }
 
-impl<T: ?Sized, A: Rule<T>> Rule<T> for Message<A> {
+impl<T: ?Sized, A: Rule<T>> Rule<T> for WithMessage<A> {
     fn check(&self, value: &T) -> Result<(), Invalid> {
         self.0.check(value).map_err(|e| Invalid {
             path: e.path,
@@ -502,24 +502,24 @@ impl Rule<u16> for Port {
 
 #[derive(Debug)]
 pub struct Before<S: ?Sized, V: ?Sized + 'static> {
-    first: Field<S, V>,
-    second: Field<S, V>,
+    first: FieldRef<S, V>,
+    second: FieldRef<S, V>,
 }
 
 impl<S: ?Sized, V: ?Sized> Before<S, V> {
     #[must_use]
-    pub const fn new(first: Field<S, V>, second: Field<S, V>) -> Self {
+    pub const fn new(first: FieldRef<S, V>, second: FieldRef<S, V>) -> Self {
         Self { first, second }
     }
 }
 
 #[derive(Debug)]
-pub struct Field<S: ?Sized, V: ?Sized + 'static> {
+pub struct FieldRef<S: ?Sized, V: ?Sized + 'static> {
     pub name: &'static str,
     pub get: fn(&S) -> &V,
 }
 
-impl<S: ?Sized, V: ?Sized> Field<S, V> {
+impl<S: ?Sized, V: ?Sized> FieldRef<S, V> {
     #[must_use]
     pub const fn new(name: &'static str, get: fn(&S) -> &V) -> Self {
         Self { name, get }
@@ -586,14 +586,14 @@ pub fn merge_root(root: &mut Schema, constraints: &Schema) {
 pub mod probe {
     #[doc(hidden)]
     #[derive(Debug)]
-    pub struct Probe<'a, T: ?Sized>(pub &'a T);
+    pub struct ValidateProbe<'a, T: ?Sized>(pub &'a T);
 
     #[doc(hidden)]
     pub trait ViaValidate {
         fn nested(&self) -> Result<(), super::Invalid>;
     }
 
-    impl<T: super::Validate + ?Sized> ViaValidate for Probe<'_, T> {
+    impl<T: super::Validate + ?Sized> ViaValidate for ValidateProbe<'_, T> {
         fn nested(&self) -> Result<(), super::Invalid> {
             super::Validate::validate(self.0)
         }
@@ -606,7 +606,7 @@ pub mod probe {
         }
     }
 
-    impl<T: ?Sized> ViaNothing for &Probe<'_, T> {}
+    impl<T: ?Sized> ViaNothing for &ValidateProbe<'_, T> {}
 }
 
 mod formats {

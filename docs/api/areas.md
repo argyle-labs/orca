@@ -270,14 +270,17 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 
 ### `Finding`
 
-Something about a resource that needs attention, with its cause and the actions that resolve it.
+One diagnosed condition, deduplicated by `(source, kind, subject)`. Stored as an alert that resolves in place once the condition clears.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cause` | `string` | yes |  |
-| `dismissed` | `boolean` | no | Dismissed by an operator; dismissing is a PATCH on the resource. |
-| `id` | `string` | yes |  |
-| `remediation` | `Remediation[]` | no |  |
+| `detail` | `string` | no |  |
+| `kind` | `FindingKind` | yes | What is wrong; one of the kinds its source declared. |
+| `remediation` | `Remediation[]` | no | The ways out. An automatic one is applied by planning its tool and applying the plan with `activities.patch`. |
+| `severity` | `DiagnosticSeverity` | yes | How serious a [`Finding`] is. Ordered least→most severe. One of: `ok`, `info`, `warn`, `crit`. |
+| `source` | `string` | no |  |
+| `subject` | `string` | yes |  |
 
 ### `Health`
 

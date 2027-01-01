@@ -35,6 +35,8 @@ Create sessions; `dryRun` returns the plan.
 | `--phase` | `begin \| finish` | no |  | A `passkey` sign-in's phase. |
 | `--ceremony` | `CEREMONY` | no |  | The ceremony `begin` returned. |
 | `--credential` | `CREDENTIAL` | no |  | The browser's reply to `navigator.credentials.get`. |
+| `--approval-client` | `cli \| mcp \| rest` | no |  | The client starting a `host` sign-in by approval, shown on the approval page. |
+| `--poll-secret` | `POLL_SECRET` | no |  | The `pollSecret` an approval start returned; waiting on its `code` needs it. |
 | `--password-stdin` | `flag` | no | `false` | Read this value from stdin, keeping it out of argv; preferred. |
 
 ## `orca sessions delete`

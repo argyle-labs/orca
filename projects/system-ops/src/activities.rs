@@ -215,7 +215,8 @@ fn admin(ctx: &ToolCtx) -> bool {
 
 fn listed(ctx: &ToolCtx) -> anyhow::Result<Vec<ActivityItem>> {
     let mut items = if admin(ctx) {
-        db::Db::process().read(|conn| db::action_items::list(conn, None))?
+        db::pool::Db::process()
+            .read(|conn| db::action_items::list(conn, None))?
             .into_iter()
             .map(of_action)
             .collect::<anyhow::Result<Vec<_>>>()?
@@ -238,7 +239,7 @@ fn find(id: &Id, ctx: &ToolCtx) -> anyhow::Result<ActivityItem> {
 }
 
 fn action_item(id: &Id) -> anyhow::Result<Option<ActionItem>> {
-    db::Db::process().read(|conn| db::action_items::get(conn, id.as_str()))
+    db::pool::Db::process().read(|conn| db::action_items::get(conn, id.as_str()))
 }
 
 fn action_now(id: &Id) -> anyhow::Result<ActivityItem> {

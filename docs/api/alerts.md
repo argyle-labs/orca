@@ -60,9 +60,11 @@ Create alerts; `dryRun` returns the plan.
 | `body` | `string or null` | no |  |
 | `fix` | `Fix or null` | no |  |
 | `key` | `string` | yes |  |
+| `kind` | `string` | no |  |
 | `severity` | `NotificationSeverity` | yes | Severity ladder. Ordered so `>= Error` is meaningful for audience routing. One of: `info`, `warn`, `error`, `critical`. |
 | `source` | `string` | yes |  |
 | `sourceRef` | `string or null` | no |  |
+| `subject` | `string` | no |  |
 | `title` | `string` | yes |  |
 | `userId` | `string or null` | no |  |
 
@@ -145,10 +147,12 @@ Read alerts.
 | `fix` | `Fix or null` | no |  |
 | `id` | `string (uuid)` | yes |  |
 | `key` | `string` | yes | Stable dedup id, e.g. `unraid:<host>:<src_id>` or `diag:<provider>:<id>`. |
+| `kind` | `string` | yes | What is wrong, stable within its source. |
 | `severity` | `NotificationSeverity` | yes | Severity ladder. Ordered so `>= Error` is meaningful for audience routing. One of: `info`, `warn`, `error`, `critical`. |
 | `source` | `string` | yes | Where it came from, e.g. `unraid@<host>`. |
 | `sourceRef` | `string or null` | no | The source's own id, used to dismiss it at the source. |
-| `state` | `NotificationState` | yes | Lifecycle state. One of: `active`, `dismissed`, `suppressed`. |
+| `state` | `NotificationState` | yes | Lifecycle state. One of: `active`, `dismissed`, `suppressed`, `resolved`. |
+| `subject` | `string` | yes | What it is wrong with. |
 | `title` | `string` | yes |  |
 | `updatedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `userId` | `string or null` | no | The user it is aimed at. |
@@ -179,7 +183,8 @@ Set fields of alerts; `dryRun` returns the plan.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `state` | `NotificationState or null` | no | `dismissed` acknowledges it and dismisses it at its source when the source can; `suppressed` ignores it for good. One of: `active`, `dismissed`, `suppressed`. |
+| `remediate` | `boolean` | no | Plan the alert's automatic remediation; apply the returned plan with `activities.patch`. |
+| `state` | `NotificationState or null` | no | `dismissed` acknowledges it and dismisses it at its source when the source can; `suppressed` ignores it for good. One of: `active`, `dismissed`, `suppressed`, `resolved`. |
 
 #### Response 200 (`Mutation_for_Notification`)
 
@@ -200,11 +205,12 @@ Set fields of alerts; `dryRun` returns the plan.
 
 ### `AlertChanges`
 
-Dismiss, suppress or reactivate an alert.
+Dismiss, suppress or reactivate an alert, or plan its remediation.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `state` | `NotificationState or null` | no | `dismissed` acknowledges it and dismisses it at its source when the source can; `suppressed` ignores it for good. One of: `active`, `dismissed`, `suppressed`. |
+| `remediate` | `boolean` | no | Plan the alert's automatic remediation; apply the returned plan with `activities.patch`. |
+| `state` | `NotificationState or null` | no | `dismissed` acknowledges it and dismisses it at its source when the source can; `suppressed` ignores it for good. One of: `active`, `dismissed`, `suppressed`, `resolved`. |
 
 ### `BulkFilter_for_AlertFilter`
 
@@ -216,9 +222,11 @@ Which rows a bulk PATCH matches: the resource's typed filter, or every row with 
 | `all` | `boolean` | no | Match every row; required when no filter field is set. |
 | `audience` | `NotificationAudience or null` | no | One of: `user`, `system`. |
 | `key` | `string or null` | no |  |
+| `kind` | `string or null` | no |  |
 | `severity` | `NotificationSeverity or null` | no | One of: `info`, `warn`, `error`, `critical`. |
 | `source` | `string or null` | no |  |
-| `state` | `NotificationState or null` | no | One of: `active`, `dismissed`, `suppressed`. |
+| `state` | `NotificationState or null` | no | One of: `active`, `dismissed`, `suppressed`, `resolved`. |
+| `subject` | `string or null` | no |  |
 | `userId` | `string or null` | no |  |
 
 ### `BulkResult_for_Notification`
@@ -252,25 +260,25 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 
 ### `Finding`
 
-Something about a resource that needs attention, with its cause and the actions that resolve it.
+One diagnosed condition, deduplicated by `(source, kind, subject)`. Stored as an alert that resolves in place once the condition clears.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cause` | `string` | yes |  |
-| `dismissed` | `boolean` | no | Dismissed by an operator; dismissing is a PATCH on the resource. |
-| `id` | `string` | yes |  |
-| `remediation` | `Remediation[]` | no |  |
+| `detail` | `string` | no |  |
+| `kind` | `FindingKind` | yes | What is wrong; one of the kinds its source declared. |
+| `remediation` | `Remediation[]` | no | The ways out. An automatic one is applied by planning its tool and applying the plan with `activities.patch`. |
+| `severity` | `DiagnosticSeverity` | yes | How serious a [`Finding`] is. Ordered least→most severe. One of: `ok`, `info`, `warn`, `crit`. |
+| `source` | `string` | no |  |
+| `subject` | `string` | yes |  |
 
 ### `Fix`
 
-How to fix an alert: a URL to follow, a diagnostics repair, or an action on a unit.
+How to fix an alert: a page to follow and the remediation orca can plan and apply.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `action` | `string or null` | no | The unit action to run. |
-| `provider` | `string or null` | no | The diagnostics provider that owns the repair. |
-| `repairId` | `string or null` | no | The provider's repair to run. |
-| `unit` | `UnitId or null` | no | The unit the action runs on. |
+| `remediation` | `Remediation or null` | no |  |
 | `url` | `WebUrl or null` | no |  |
 
 ## Example

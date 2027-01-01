@@ -1,6 +1,11 @@
 {
   "Finding.cause": "0.2.25",
+  "Finding.detail": "0.2.28",
   "Finding.dismissed": "0.2.25",
   "Finding.id": "0.2.25",
-  "Finding.remediation": "0.2.25"
+  "Finding.kind": "0.2.28",
+  "Finding.remediation": "0.2.25",
+  "Finding.severity": "0.2.28",
+  "Finding.source": "0.2.28",
+  "Finding.subject": "0.2.28"
 }

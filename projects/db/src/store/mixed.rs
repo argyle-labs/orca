@@ -3,16 +3,15 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use rusqlite::types::Value;
-use serde::{Deserialize, Serialize};
 
 use super::cache::rehydrate;
 use super::{
-    Batch, Kind, KeyValues, Mode, Persistent, Scope, Store, StoreError, StoreKind, StoreResult,
-    Stored, carried, consistent, returned, settled, valid,
+    Batch, KeyValues, Persistent, Store, StoreError, StoreKind, StoreResult, StoreScope, Stored,
+    Tier, WriteMode, carried, consistent, returned, settled, valid,
 };
 use crate::table::{TableKey, Tx, reading};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[orca::object(no_schema, partial_eq, verbatim)]
 enum Cell {
     Null,
     Int(i64),
@@ -57,7 +56,7 @@ fn names(names: &[&str]) -> Vec<String> {
     names.iter().map(|n| (*n).to_owned()).collect()
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[orca::object(no_schema, verbatim, no_clone)]
 struct Expect {
     table: String,
     key_cols: Vec<String>,
@@ -66,34 +65,34 @@ struct Expect {
     row: Option<Vec<Cell>>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-enum Op {
+#[orca::object(no_schema, verbatim, no_clone)]
+enum OutboxOp {
     Save(Vec<Cell>),
     Delete(Vec<Cell>),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[orca::object(no_schema, verbatim, no_clone)]
 struct Write {
     table: String,
     key_cols: Vec<String>,
     columns: Vec<String>,
-    op: Op,
+    op: OutboxOp,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct Entry {
+#[orca::object(no_schema, verbatim, no_clone)]
+struct OutboxEntry {
     expects: Vec<Expect>,
     writes: Vec<Write>,
 }
 
-type Local = (fn(&Scope<'_>, &[Value]) -> StoreResult<()>, Vec<Value>);
+type Local = (fn(&StoreScope<'_>, &[Value]) -> StoreResult<()>, Vec<Value>);
 type Memory = (fn(&[Value]) -> StoreResult<()>, Vec<Value>);
 
-fn save_local<U: Stored>(scope: &Scope<'_>, row: &[Value]) -> StoreResult<()> {
+fn save_local<U: Stored>(scope: &StoreScope<'_>, row: &[Value]) -> StoreResult<()> {
     scope.save(&rehydrate::<U>(row)?)
 }
 
-fn delete_local<U: Stored>(scope: &Scope<'_>, key: &[Value]) -> StoreResult<()> {
+fn delete_local<U: Stored>(scope: &StoreScope<'_>, key: &[Value]) -> StoreResult<()> {
     scope.delete::<U, KeyValues>(&KeyValues(key.to_vec()))?;
     Ok(())
 }
@@ -123,14 +122,14 @@ impl std::fmt::Debug for Mixed<'_> {
 }
 
 impl Mixed<'_> {
-    const fn replicated(&self) -> Scope<'_> {
-        Scope::new(self.tx, Mode::Replicated(&self.staged))
+    const fn replicated(&self) -> StoreScope<'_> {
+        StoreScope::new(self.tx, WriteMode::Replicated(&self.staged))
     }
 
     pub fn get<U: Stored, K: TableKey + ?Sized>(&self, key: &K) -> StoreResult<Option<U>> {
-        match U::Kind::KIND {
+        match U::Tier::KIND {
             StoreKind::Replicated => self.replicated().get::<U, K>(key),
-            StoreKind::Persistent => Scope::new(self.tx, Mode::Local).get::<U, K>(key),
+            StoreKind::Persistent => StoreScope::new(self.tx, WriteMode::Local).get::<U, K>(key),
             StoreKind::Ephemeral | StoreKind::Cache => Store::<U>::get(key),
         }
     }
@@ -145,7 +144,7 @@ impl Mixed<'_> {
         });
     }
 
-    fn write<U: Stored>(&self, op: Op) {
+    fn write<U: Stored>(&self, op: OutboxOp) {
         self.writes.borrow_mut().push(Write {
             table: U::TABLE.to_owned(),
             key_cols: names(U::KEY),
@@ -157,13 +156,13 @@ impl Mixed<'_> {
     pub fn save<U: Stored>(&self, row: &U) -> StoreResult<()> {
         valid(row)?;
         let written = row.written()?;
-        match U::Kind::KIND {
+        match U::Tier::KIND {
             StoreKind::Replicated => {
                 self.replicated().save(row)?;
                 self.expect::<U>(&row.key()?, Some(&written));
             }
             StoreKind::Persistent => {
-                self.write::<U>(Op::Save(cells(&written)));
+                self.write::<U>(OutboxOp::Save(cells(&written)));
                 self.local.borrow_mut().push((save_local::<U>, written));
             }
             StoreKind::Ephemeral | StoreKind::Cache => {
@@ -174,16 +173,13 @@ impl Mixed<'_> {
     }
 
     pub fn create<U: Stored>(&self, row: &U) -> StoreResult<()> {
-        if U::Kind::KIND == StoreKind::Replicated {
+        if U::Tier::KIND == StoreKind::Replicated {
             valid(row)?;
             self.replicated().create(row)?;
             self.expect::<U>(&row.key()?, Some(&row.written()?));
             return Ok(());
         }
-        if self
-            .get::<U, KeyValues>(&KeyValues(row.key()?))?
-            .is_some()
-        {
+        if self.get::<U, KeyValues>(&KeyValues(row.key()?))?.is_some() {
             return Err(StoreError::Conflict);
         }
         self.save(row)
@@ -191,9 +187,11 @@ impl Mixed<'_> {
 
     pub fn delete<U: Stored, K: TableKey + ?Sized>(&self, key: &K) -> StoreResult<bool> {
         let key = key.values()?;
-        match U::Kind::KIND {
+        match U::Tier::KIND {
             StoreKind::Replicated => {
-                let deleted = self.replicated().delete::<U, KeyValues>(&KeyValues(key.clone()))?;
+                let deleted = self
+                    .replicated()
+                    .delete::<U, KeyValues>(&KeyValues(key.clone()))?;
                 if deleted {
                     self.expect::<U>(&key, None);
                 }
@@ -201,7 +199,7 @@ impl Mixed<'_> {
             }
             StoreKind::Persistent => {
                 let present = self.get::<U, KeyValues>(&KeyValues(key.clone()))?.is_some();
-                self.write::<U>(Op::Delete(cells(&key)));
+                self.write::<U>(OutboxOp::Delete(cells(&key)));
                 self.local.borrow_mut().push((delete_local::<U>, key));
                 Ok(present)
             }
@@ -235,7 +233,7 @@ impl Parts {
         let pending = if writes.is_empty() || !replicated {
             None
         } else {
-            outbox_write(&Entry { expects, writes })?
+            outbox_write(&OutboxEntry { expects, writes })?
         };
         if replicated {
             let outcome = consistent::transaction(|batch| {
@@ -306,7 +304,7 @@ pub fn use_outbox(dir: impl Into<PathBuf>) -> StoreResult<()> {
     Ok(())
 }
 
-fn outbox_write(entry: &Entry) -> StoreResult<Option<PathBuf>> {
+fn outbox_write(entry: &OutboxEntry) -> StoreResult<Option<PathBuf>> {
     let Some(dir) = OUTBOX.get() else {
         return Ok(None);
     };
@@ -359,7 +357,7 @@ fn apply(conn: &rusqlite::Connection, write: Write) -> StoreResult<()> {
             .join(" AND ")
     };
     match write.op {
-        Op::Save(row) => {
+        OutboxOp::Save(row) => {
             let marks = (1..=write.columns.len())
                 .map(|i| format!("?{i}"))
                 .collect::<Vec<_>>()
@@ -383,7 +381,7 @@ fn apply(conn: &rusqlite::Connection, write: Write) -> StoreResult<()> {
             );
             conn.execute(&sql, rusqlite::params_from_iter(values(row)))?;
         }
-        Op::Delete(key) => {
+        OutboxOp::Delete(key) => {
             let sql = format!("DELETE FROM {} WHERE {}", write.table, keyed(0));
             conn.execute(&sql, rusqlite::params_from_iter(values(key)))?;
         }
@@ -404,7 +402,8 @@ pub fn replay_outbox() -> StoreResult<usize> {
             continue;
         }
         let body = std::fs::read(&path).map_err(|e| StoreError::Failed(e.into()))?;
-        let entry: Entry = serde_json::from_slice(&body).map_err(|e| StoreError::Failed(e.into()))?;
+        let entry: OutboxEntry =
+            serde_json::from_slice(&body).map_err(|e| StoreError::Failed(e.into()))?;
         let committed = crate::table::in_transaction(|tx| {
             let conn = tx.conn();
             for expect in &entry.expects {

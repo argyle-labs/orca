@@ -226,6 +226,29 @@ REST: `GET /v1/users/{id}/passkeys` (`users_passkeys_list`)
 | `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
 | `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
 
+## `users_password_create`
+
+Record one of the password of users by `id`.
+
+REST: `POST /v1/users/{id}/password` (`users_password_create`)
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
+| `id` | `string (uuid)` | yes |  |
+| `password` | `string or object` | yes | At least 8 characters. Write-only: it is never returned. |
+| `revokeSessions` | `boolean` | no | Revoke every session the user holds. Defaults to true. |
+
+### Output (`Mutation_for_UserPasswordReset`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `UserPasswordReset` | no | A reset password and the sessions it ended. |
+
 ## `users_patch`
 
 Set fields of users; `dryRun` returns the plan.
@@ -311,6 +334,7 @@ REST: `POST /v1/users/{id}/tokens` (`users_tokens_create`)
 | `expiresInDays` | `integer or null` | no | Days until it expires; it never expires when omitted. |
 | `id` | `string (uuid)` | yes |  |
 | `name` | `string` | yes | A label unique on this host, e.g. `ci-runner`. |
+| `reason` | `string` | yes | Why the token is minted; recorded in the audit log. |
 | `role` | `RoleName` | yes | `super-admin`, `admin` or `read`; never above the user's role. One of: `any`, `read`, `read-only`, `member`, `user`, `admin`, `super-admin`. |
 
 ### Output (`Mutation_for_UserTokenSecret`)

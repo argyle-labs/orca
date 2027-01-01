@@ -27,10 +27,8 @@ pub fn load_agent_field(name: &str, config: &Config, field: &str) -> Option<Stri
 
 fn active_profile_agents_dir(config: &Config) -> Option<PathBuf> {
     let mgr = namespace::NamespaceManager::from_config(config);
-    let active = db::with_thread_db_path(&config.db_path, || {
-        Ok(mgr.resolve_active(LOCAL_USER)?)
-    })
-    .ok()
-    .flatten()?;
+    let active = db::with_thread_db_path(&config.db_path, || mgr.resolve_active(LOCAL_USER))
+        .ok()
+        .flatten()?;
     Some(active.agents_dir())
 }

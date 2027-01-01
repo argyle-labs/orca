@@ -63,7 +63,7 @@ impl From<Promotion> for ReleaseStage {
     resource = "releases",
     verbs(list, get, patch),
 )]
-pub struct Release {
+pub struct PluginRelease {
     pub id: String,
     #[orca(filter, sort, search)]
     pub host: String,
@@ -104,8 +104,8 @@ pub struct ReleaseChanges {
     pub approval_id: Option<String>,
 }
 
-fn of_state(host: &str, state: ReleaseState) -> Release {
-    Release {
+fn of_state(host: &str, state: ReleaseState) -> PluginRelease {
+    PluginRelease {
         id: format!("{host}:{}@{}", state.release.repo_url, state.release.tag),
         host: host.to_owned(),
         stage: state.stage().into(),
@@ -122,7 +122,7 @@ fn hosts_for(name: Option<&str>) -> Result<Vec<std::sync::Arc<dyn ReleaseHost>>>
     }
 }
 
-async fn pending_on(host: &dyn ReleaseHost, repo_url: &str) -> Result<Vec<Release>> {
+async fn pending_on(host: &dyn ReleaseHost, repo_url: &str) -> Result<Vec<PluginRelease>> {
     let mut releases = Vec::new();
     let mut cursor = None;
     loop {
@@ -168,7 +168,7 @@ fn open_approval(host: &str, release: &ForgeRelease, ctx: &ToolCtx) -> Result<Ap
     db::pool::Db::process().write(|conn| db::approvals::open_or_reuse(conn, &request))
 }
 
-impl Resource for Release {
+impl Resource for PluginRelease {
     type Item = Self;
     type Filter = ReleaseFilter;
     type SortKey = ReleaseSortKey;
@@ -258,6 +258,7 @@ impl Resource for Release {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct DbApprovalStore;
 
 impl contract::release_host::ApprovalStore for DbApprovalStore {
@@ -341,8 +342,8 @@ mod tests {
         }
     }
 
-    async fn to_stable(tag: &str, approval_id: Option<&str>) -> Result<Mutation<Release>> {
-        Release::patch(
+    async fn to_stable(tag: &str, approval_id: Option<&str>) -> Result<Mutation<PluginRelease>> {
+        PluginRelease::patch(
             key(tag),
             ReleaseChanges {
                 state: Some(Promotion::Stable),
@@ -378,7 +379,7 @@ mod tests {
                 .unwrap()
                 .block_on(async {
                     assert!(to_stable("v1.0.0", None).await.is_err());
-                    let anon = Release::patch(
+                    let anon = PluginRelease::patch(
                         key("v9.0.0"),
                         ReleaseChanges {
                             state: Some(Promotion::Stable),

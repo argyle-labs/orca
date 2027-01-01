@@ -1,7 +1,7 @@
 use anyhow::Result;
+use contract::ToolCtx;
 use contract::api::{Mutation, NoFilter, NoSortKey, Singleton};
 use contract::resource::{NoStore, Resource, ResourceDecl};
-use contract::ToolCtx;
 use utils::BoxFuture;
 
 #[orca::object(
@@ -16,7 +16,10 @@ pub struct DevInstance {
     pub checkout: Option<String>,
     #[orca(optional, description = "The `ORCA_HOME` that drives the overlay.")]
     pub dev_home: Option<String>,
-    #[orca(optional, description = "The `ORCA_HTTP_PORT` that drives the overlay.")]
+    #[orca(
+        optional,
+        description = "The `ORCA_HTTP_PORT` that drives the overlay."
+    )]
     pub http_port: Option<u16>,
     #[orca(optional)]
     pub pid: Option<u32>,
@@ -45,7 +48,10 @@ pub struct DevChanges {
     )]
     pub path: Option<std::path::PathBuf>,
     #[arg(long)]
-    #[orca(default, description = "With `enabled: false`, also remove the dev home.")]
+    #[orca(
+        default,
+        description = "With `enabled: false`, also remove the dev home."
+    )]
     pub purge: bool,
     #[arg(long)]
     #[orca(default, description = "`git pull --ff-only` the cloned dev repo.")]
@@ -71,10 +77,13 @@ async fn status() -> Result<DevInstance> {
     })
 }
 
-fn apply(changes: DevChanges) -> Result<()> {
+fn apply(changes: &DevChanges) -> Result<()> {
     let env = env();
     match changes.enabled {
-        Some(true) => drop(dev::mode::cmd_dev_overlay_enable(&env, changes.path.as_deref())?),
+        Some(true) => drop(dev::mode::cmd_dev_overlay_enable(
+            &env,
+            changes.path.as_deref(),
+        )?),
         Some(false) => drop(dev::mode::cmd_dev_overlay_disable(&env, changes.purge)?),
         None => {}
     }
@@ -115,8 +124,10 @@ impl Resource for DevInstance {
                     "patch",
                 ));
             }
-            tokio::task::spawn_blocking(move || apply(changes)).await??;
-            Ok(Mutation::Applied { value: status().await? })
+            tokio::task::spawn_blocking(move || apply(&changes)).await??;
+            Ok(Mutation::Applied {
+                value: status().await?,
+            })
         })
     }
 }

@@ -184,17 +184,21 @@ mod tests {
         crate::with_thread_db_path(&path, || test(&conn));
     }
 
+    fn insert_all(conn: &Connection, entries: &[RevocationEntry]) {
+        for e in entries {
+            conn.execute(
+                "INSERT INTO mesh_revocations (id, serial, subject, identity_fp, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                rusqlite::params![e.id, e.serial, e.subject, e.identity_fp, e.issued_before, e.expires_at, e.signer_id, e.ca_fp, e.revoked_at, e.signature],
+            )
+            .unwrap();
+        }
+    }
+
     #[test]
     fn a_revocation_is_never_deleted() {
         in_db(|conn| {
-            for e in [entry("old", 100), entry("live", 300)] {
-                conn.execute(
-                    "INSERT INTO mesh_revocations (id, serial, subject, identity_fp, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    rusqlite::params![e.id, e.serial, e.subject, e.identity_fp, e.issued_before, e.expires_at, e.signer_id, e.ca_fp, e.revoked_at, e.signature],
-                )
-                .unwrap();
-            }
+            insert_all(conn, &[entry("old", 100), entry("live", 300)]);
             assert_eq!(
                 crate::consistent::Consistent::<RevocationEntry>::delete(&"old").unwrap(),
                 crate::consistent::WriteOutcome::Rejected
@@ -209,14 +213,10 @@ mod tests {
     #[test]
     fn pruning_removes_only_revocations_whose_leaf_has_expired() {
         in_db(|conn| {
-            for e in [entry("old", 100), entry("edge", 200), entry("live", 300)] {
-                conn.execute(
-                    "INSERT INTO mesh_revocations (id, serial, subject, identity_fp, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    rusqlite::params![e.id, e.serial, e.subject, e.identity_fp, e.issued_before, e.expires_at, e.signer_id, e.ca_fp, e.revoked_at, e.signature],
-                )
-                .unwrap();
-            }
+            insert_all(
+                conn,
+                &[entry("old", 100), entry("edge", 200), entry("live", 300)],
+            );
             prune_revocations(200).unwrap();
             assert_eq!(
                 revocation_entries(conn).unwrap(),

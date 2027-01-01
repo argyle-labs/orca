@@ -1,4 +1,5 @@
 {
+  "SessionDraft.approvalClient": "0.2.28",
   "SessionDraft.ceremony": "0.2.28",
   "SessionDraft.client": "0.2.28",
   "SessionDraft.code": "0.2.28",
@@ -10,6 +11,7 @@
   "SessionDraft.kind": "0.2.28",
   "SessionDraft.password": "0.2.27",
   "SessionDraft.phase": "0.2.28",
+  "SessionDraft.pollSecret": "0.2.28",
   "SessionDraft.redirectUri": "0.2.28",
   "SessionDraft.state": "0.2.28",
   "SessionDraft.username": "0.2.27"

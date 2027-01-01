@@ -131,6 +131,7 @@ fn known_systems_in(with_db: bool) -> Vec<KnownSystem> {
     known
 }
 
+#[must_use]
 pub fn resolve(name: &str) -> Option<SystemId> {
     KnownSystems::load().resolve(name)
 }

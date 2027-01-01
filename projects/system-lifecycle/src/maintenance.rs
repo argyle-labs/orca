@@ -207,7 +207,7 @@ async fn baseline_plugin_tick() -> anyhow::Result<()> {
 async fn sweep_tick() -> anyhow::Result<()> {
     tokio::task::spawn_blocking(|| {
         system::update::prune_check_cache();
-        let r = db::Db::process().write(|conn| {
+        let r = db::pool::Db::process().write(|conn| {
             let days = db::maintenance::session_events_retention_days(conn);
             if let Err(e) = db::maintenance::sweep_session_events(conn, days) {
                 tracing::debug!("[maintenance] sweep_session_events: {e:#}");
@@ -243,7 +243,7 @@ async fn db_size_tick() -> anyhow::Result<()> {
 }
 
 fn db_size_pass() -> DbSizePass {
-    let r = db::Db::process().write(|conn| {
+    let r = db::pool::Db::process().write(|conn| {
         let warn_bytes = threshold("db.maintenance.warn_bytes", DEFAULT_WARN_BYTES);
         let max_bytes = threshold("db.maintenance.max_bytes", DEFAULT_MAX_BYTES);
         if let Err(e) = db::maintenance::incremental_vacuum(conn, INCREMENTAL_VACUUM_PAGES) {
@@ -275,7 +275,7 @@ fn db_size_pass() -> DbSizePass {
 }
 
 fn checkpoint_wal() -> bool {
-    match db::Db::process().write(db::maintenance::wal_checkpoint_truncate) {
+    match db::pool::Db::process().write(db::maintenance::wal_checkpoint_truncate) {
         Ok((busy, wal_pages, ckpt)) => {
             tracing::debug!(
                 "[maintenance] wal_checkpoint: busy={busy} wal_pages={wal_pages} checkpointed={ckpt}"
@@ -290,7 +290,7 @@ fn checkpoint_wal() -> bool {
 }
 
 fn vacuum_when_oversized(max_bytes: i64) -> anyhow::Result<()> {
-    let size = db::Db::process().read(db::maintenance::db_size)?;
+    let size = db::pool::Db::process().read(db::maintenance::db_size)?;
     let bloated =
         size.total_bytes >= DEFAULT_MIN_VACUUM_BYTES && size.free_ratio() >= FREE_RATIO_TRIGGER;
     if size.total_bytes >= max_bytes || bloated {
@@ -301,7 +301,7 @@ fn vacuum_when_oversized(max_bytes: i64) -> anyhow::Result<()> {
             size.total_bytes >= max_bytes,
             bloated
         );
-        if let Err(e) = db::Db::process().write(db::maintenance::vacuum) {
+        if let Err(e) = db::pool::Db::process().write(db::maintenance::vacuum) {
             tracing::warn!("[maintenance] full VACUUM failed: {e:#}");
         }
     }
@@ -778,7 +778,7 @@ async fn disk_tick() -> anyhow::Result<()> {
             raise_low_disk(host, &t.sample);
         }
         let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", t.sample.mount);
-        let r = db::Db::process().write(|_| {
+        let r = db::pool::Db::process().write(|_| {
             if t.sample.level == DiskLevel::Ok {
                 settings::delete(&key)?;
             } else {
@@ -953,7 +953,7 @@ fn disk_pass() -> (
     for s in samples {
         let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", s.mount);
         let prev = remembered(&s.mount).unwrap_or_else(|| {
-            db::Db::process()
+            db::pool::Db::process()
                 .write(|_| {
                     Ok(DiskLevel::parse(
                         settings::get(&key)?.as_deref().unwrap_or(""),
@@ -1072,7 +1072,7 @@ async fn guest_root_usage(vmid: &str, name: &str) -> Option<FilesystemUsage> {
 
 async fn alert_guest_disk(vmid: &str, name: &str, usage: &FilesystemUsage, new: DiskLevel) {
     let key = guest_disk_key(vmid, &usage.mount);
-    let prev = db::Db::process()
+    let prev = db::pool::Db::process()
         .write(|_| {
             Ok(DiskLevel::parse(
                 settings::get(&key)?.as_deref().unwrap_or(""),
@@ -1090,7 +1090,7 @@ async fn alert_guest_disk(vmid: &str, name: &str, usage: &FilesystemUsage, new: 
         usage.total_gb
     );
     drop(notifications::emit(&guest_disk_event(vmid, name, usage, new)).await);
-    let r = db::Db::process().write(|_| {
+    let r = db::pool::Db::process().write(|_| {
         if new == DiskLevel::Ok {
             settings::delete(&key)?;
         } else {
@@ -1231,7 +1231,7 @@ async fn runner_wedge_tick() -> anyhow::Result<()> {
     }
     let observed = observe_wedge_candidates(&cfg).await;
     let now_unix = utils::time::now_secs_since_epoch();
-    let (policy, actions) = db::Db::process()
+    let (policy, actions) = db::pool::Db::process()
         .tx(|_| {
             let policy = remediation::policy().unwrap_or_else(|e| {
                 tracing::warn!(
@@ -1266,7 +1266,7 @@ impl WedgeConfig {
 }
 
 fn read_wedge_config() -> anyhow::Result<WedgeConfig> {
-    db::Db::process().read(|_| {
+    db::pool::Db::process().read(|_| {
         let enabled = settings::get("ci.runner.wedge.enabled")?.is_some_and(|v| is_truthy(&v));
         let prefix = settings::get("ci.runner.wedge.container_prefix")?
             .map(|s| s.trim().to_owned())
@@ -1290,7 +1290,7 @@ fn advance_wedge_streaks(
     observed: &[WedgeObserved],
     now_unix: i64,
 ) -> anyhow::Result<Vec<WedgeAction>> {
-    db::Db::process().tx(|_| {
+    db::pool::Db::process().tx(|_| {
         let mut actions: Vec<WedgeAction> = Vec::new();
         for o in observed {
             let streak_key = format!("{WEDGE_STREAK_PREFIX}{}", o.id);
@@ -1321,7 +1321,7 @@ fn advance_wedge_streaks(
 }
 
 fn forget_vanished_containers(observed: &[WedgeObserved]) -> anyhow::Result<()> {
-    db::Db::process().tx(|_| {
+    db::pool::Db::process().tx(|_| {
         let present: std::collections::HashSet<&str> =
             observed.iter().map(|o| o.id.as_str()).collect();
         for prefix in [WEDGE_STREAK_PREFIX, WEDGE_ALERTED_PREFIX] {
@@ -1345,7 +1345,7 @@ async fn remediate_wedge(action: &WedgeAction, policy: &remediation::Remediation
     }
     emit_wedge_event(action, killed).await;
     let alerted_key = format!("{WEDGE_ALERTED_PREFIX}{}", action.id);
-    let r = db::Db::process().write(|_| {
+    let r = db::pool::Db::process().write(|_| {
         settings::set(&alerted_key, "1")?;
         Ok(())
     });
@@ -1685,7 +1685,7 @@ mod tests {
     #[test]
     fn db_size_pass_warns_when_over_configured_warn_bytes() {
         let pass = with_temp_db(|| {
-            db::Db::process()
+            db::pool::Db::process()
                 .write(|_| {
                     settings::set("db.maintenance.warn_bytes", "1").unwrap();
                     Ok(())
@@ -1722,7 +1722,7 @@ mod tests {
     #[tokio::test]
     async fn db_size_tick_completes_on_migrated_db() {
         let res = with_temp_db_async(|| async {
-            db::Db::process()
+            db::pool::Db::process()
                 .write(|_| {
                     settings::set("db.maintenance.warn_bytes", "1").unwrap();
                     Ok(())

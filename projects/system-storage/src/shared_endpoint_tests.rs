@@ -176,9 +176,11 @@ mod secretprov {
             assert_eq!(row.password, None);
             let cfg: String = db::pool::Db::process()
                 .read(|c| {
-                    Ok(c.query_row("SELECT config FROM endpoints WHERE name = 'qb1'", [], |r| {
-                        r.get(0)
-                    })?)
+                    Ok(
+                        c.query_row("SELECT config FROM endpoints WHERE name = 'qb1'", [], |r| {
+                            r.get(0)
+                        })?,
+                    )
                 })
                 .expect("config");
             assert!(!cfg.contains("s3cret-one"));

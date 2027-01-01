@@ -80,9 +80,9 @@ impl Kind for Url {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Port;
+pub struct PortValue;
 
-impl Kind for Port {
+impl Kind for PortValue {
     type Out = u16;
     const EXPECTED: &'static str = "a TCP port (1-65535)";
     fn parse(raw: &OsStr) -> Option<u16> {

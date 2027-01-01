@@ -1242,11 +1242,7 @@ mod tests {
                                 "orca.github_token",
                                 None,
                             )?;
-                            Ok(secrets::write_inline_value(
-                                conn,
-                                "orca.github_token",
-                                "reused-tok",
-                            )?)
+                            secrets::write_inline_value(conn, "orca.github_token", "reused-tok")
                         })
                         .expect("seed inline github token");
                     let token = update::resolve_github_token(&contract::config::OrcaEnv::default());

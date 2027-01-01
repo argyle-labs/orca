@@ -11,7 +11,7 @@ use super::{StoreError, StoreResult};
 
 pub const CONTENT: &str = "sha256/";
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[orca::object(eq, verbatim)]
 pub struct BlobRef {
     pub key: String,
     pub size: u64,
@@ -36,7 +36,9 @@ static BACKEND: RwLock<Option<Arc<dyn BlobBackend>>> = RwLock::new(None);
 fn valid_key(key: &str) -> StoreResult<()> {
     let ok = !key.is_empty()
         && !key.starts_with('/')
-        && key.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+        && key
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
         && key
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'));
@@ -73,7 +75,9 @@ impl Blobs {
     pub fn put_at(key: &str, body: &mut dyn Read, max_bytes: u64) -> StoreResult<BlobRef> {
         valid_key(key)?;
         if key.starts_with(CONTENT) {
-            return Err(StoreError::Rejected(format!("`{CONTENT}` keys are content-addressed")));
+            return Err(StoreError::Rejected(format!(
+                "`{CONTENT}` keys are content-addressed"
+            )));
         }
         Self::backend()?.put(Some(key), body, max_bytes)
     }
@@ -254,7 +258,10 @@ mod tests {
         assert_eq!(one, two);
         assert!(one.key.starts_with(super::CONTENT));
         let mut back = String::new();
-        disk.open(&one.key).unwrap().read_to_string(&mut back).unwrap();
+        disk.open(&one.key)
+            .unwrap()
+            .read_to_string(&mut back)
+            .unwrap();
         assert_eq!(back, "hello");
         assert!(matches!(
             disk.put(None, &mut &[0_u8; 32][..], 16),

@@ -181,7 +181,8 @@ pub fn record_audit(tx: Tx<'_>, entry: &AuditEntry) -> Result<()> {
 }
 
 pub fn list_audit(tx: Tx<'_>, plan_id: &str) -> Result<Vec<AuditEntry>> {
-    let mut rows = tx.matching::<AuditRow>(&Where::new().is(AuditRowColumn::PlanId, plan_id)?)?;
+    let mut rows =
+        tx.matching::<AuditRow>(&Where::<AuditRow>::new().is(AuditRowColumn::PlanId, plan_id)?)?;
     rows.sort_by_key(|r| r.id);
     Ok(rows.into_iter().map(|r| r.entry.0).collect())
 }
@@ -227,7 +228,7 @@ pub fn plan_exists(
     version: &str,
     policy_revision: &str,
 ) -> Result<bool> {
-    let release = Where::new()
+    let release = Where::<PlanRow>::new()
         .is(PlanRowColumn::Artifact, &artifact.key())?
         .is(PlanRowColumn::Channel, channel.as_str())?
         .is(PlanRowColumn::Version, version)?
@@ -259,7 +260,7 @@ pub fn insert_plan(tx: Tx<'_>, plan: &RolloutPlan) -> Result<bool> {
 }
 
 pub fn save_plan(tx: Tx<'_>, stored: &StoredPlan) -> Result<bool> {
-    let read = Where::new()
+    let read = Where::<PlanRow>::new()
         .is(PlanRowColumn::Id, stored.plan.id.as_str())?
         .is(PlanRowColumn::Seq, &stored.seq)?;
     let changes = PlanRowChanges {
@@ -278,9 +279,9 @@ pub fn get_plan(tx: Tx<'_>, id: &str) -> Result<Option<StoredPlan>> {
 pub fn plans_in(tx: Tx<'_>, states: &[PlanState]) -> Result<Vec<StoredPlan>> {
     let mut rows = Vec::new();
     for state in states {
-        rows.extend(
-            tx.matching::<PlanRow>(&Where::new().is(PlanRowColumn::State, state.as_str())?)?,
-        );
+        rows.extend(tx.matching::<PlanRow>(
+            &Where::<PlanRow>::new().is(PlanRowColumn::State, state.as_str())?,
+        )?);
     }
     rows.sort_by(|a, b| (&b.created_at, &b.id).cmp(&(&a.created_at, &a.id)));
     Ok(rows.into_iter().map(StoredPlan::from).collect())
@@ -293,7 +294,7 @@ pub fn prune(tx: Tx<'_>, keep_finished: usize) -> Result<usize> {
         .collect();
     for stored in &doomed {
         let id = stored.plan.id.as_str();
-        tx.delete_matching::<AuditRow>(&Where::new().is(AuditRowColumn::PlanId, id)?)?;
+        tx.delete_matching::<AuditRow>(&Where::<AuditRow>::new().is(AuditRowColumn::PlanId, id)?)?;
         tx.delete::<PlanRow, _>(id)?;
     }
     Ok(doomed.len())
@@ -401,6 +402,15 @@ mod tests {
         });
     }
 
+    fn finished(tx: Tx<'_>, i: u32) -> Result<String> {
+        let mut done = crate::plan::tests::orca_plan();
+        done.version = format!("0.2.9-rc.{i}");
+        done.created_at = format!("2026-01-0{}T00:00:00Z", i + 1);
+        done.state = PlanState::Completed;
+        insert_plan(tx, &done)?;
+        Ok(done.id.to_string())
+    }
+
     #[test]
     fn a_plan_update_needs_the_sequence_it_read_and_old_finished_plans_are_pruned() {
         scratch(|| {
@@ -424,16 +434,9 @@ mod tests {
                 assert_eq!((back.plan.state, back.seq), (PlanState::Paused, 1));
                 assert_eq!(plans_in(tx, &[PlanState::Paused])?.len(), 1);
 
-                let mut oldest = String::new();
-                for i in 0..4 {
-                    let mut done = crate::plan::tests::orca_plan();
-                    done.version = format!("0.2.9-rc.{i}");
-                    done.created_at = format!("2026-01-0{}T00:00:00Z", i + 1);
-                    done.state = PlanState::Completed;
-                    insert_plan(tx, &done)?;
-                    if i == 0 {
-                        oldest = done.id.to_string();
-                    }
+                let oldest = finished(tx, 0)?;
+                for i in 1..4 {
+                    finished(tx, i)?;
                 }
                 let newest = plans_in(tx, &[PlanState::Completed])?;
                 assert_eq!(newest[0].plan.version, "0.2.9-rc.3");

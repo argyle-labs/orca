@@ -344,32 +344,6 @@ unique = true
 name = "models_uuidv7_autofill"
 sql = "CREATE TRIGGER models_uuidv7_autofill AFTER INSERT ON models WHEN NEW.uuidv7 IS NULL BEGIN UPDATE models SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
 
-[table.plugin_settings]
-indexes = []
-triggers = []
-
-[[table.plugin_settings.columns]]
-name = "plugin_id"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.plugin_settings.columns]]
-name = "schema"
-type = "text"
-nullable = false
-
-[[table.plugin_settings.columns]]
-name = "value"
-type = "text"
-nullable = false
-
-[[table.plugin_settings.columns]]
-name = "updated_at"
-type = "text"
-nullable = false
-default = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
-
 [table.profile_credentials]
 indexes = []
 triggers = []

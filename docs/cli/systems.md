@@ -112,7 +112,22 @@ Delete systems; `dryRun` returns the plan.
 |---|---|---|---|---|
 | `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
+| `--wipe` | `membership \| secrets \| all` | no |  | `secrets` also wipes the secrets; `all` also wipes every plugin and credential table. |
 | `--mesh` | `MESH` | no |  | The row's home mesh; this mesh when absent. |
+
+## `orca systems discovered`
+
+Manage discovered
+
+### `orca systems discovered list`
+
+List the discovered of one of systems by `id`, paged.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--id` | `ID` | yes |  |  |
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
 
 ## `orca systems forget`
 
@@ -161,6 +176,19 @@ Record one of the grant of systems by `id`.
 | `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 
+## `orca systems init`
+
+Manage init
+
+### `orca systems init create`
+
+Record one of the init of systems by `id`.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--id` | `ID` | yes |  |  |
+
 ## `orca systems join_token`
 
 Manage join_token
@@ -188,6 +216,20 @@ List systems: paged, searchable, filterable and sortable.
 | `--sort` | `label` | no |  | The resource's sort key. |
 | `--dir` | `asc \| desc` | no | `asc` |  |
 | `--mesh` | `MESH` | no |  | Only rows whose home is this mesh. |
+
+## `orca systems offers`
+
+Manage offers
+
+### `orca systems offers list`
+
+List the offers of one of systems by `id`, paged.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--id` | `ID` | yes |  |  |
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
 
 ## `orca systems patch`
 
@@ -495,19 +537,6 @@ List the status of one of systems by `id`, paged.
 | `--id` | `ID` | yes |  |  |
 | `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
-
-## `orca systems sync`
-
-Manage sync
-
-### `orca systems sync create`
-
-Record one of the sync of systems by `id`.
-
-| Arg | Type | Required | Default | Help |
-|---|---|---|---|---|
-| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
-| `--id` | `ID` | yes |  |  |
 
 ## `orca systems unpin`
 

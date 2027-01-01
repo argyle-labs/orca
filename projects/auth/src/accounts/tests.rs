@@ -607,7 +607,14 @@ async fn a_provider_error_never_carries_the_value_or_its_encodings() {
 async fn an_unrecorded_holder_blocks_rotation() {
     let f = fixture("unbound");
     db::with_db_path(f.path.clone(), async {
-        assert!(store::delete_holder(&f.account.id, &f.consumer.holds.as_ref().unwrap().1, SETTING).unwrap());
+        assert!(
+            store::delete_holder(
+                &f.account.id,
+                &f.consumer.holds.as_ref().unwrap().1,
+                SETTING
+            )
+            .unwrap()
+        );
         let err = rotate::rotate(f.account.clone(), false).await.unwrap_err();
         assert!(
             err.to_string().contains("no holder binding records it"),

@@ -29,6 +29,7 @@ pub struct SystemKey {
 
 #[orca::object(
     args,
+    copy,
     default,
     description = "How a system leaves: on a delete of this system's own id, what else it wipes."
 )]
@@ -433,9 +434,9 @@ pub struct MeshFounding {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Init;
+pub struct MeshInit;
 
-impl SubResource for Init {
+impl SubResource for MeshInit {
     type Of = MeshInstance;
     type Body = Singleton;
     type Output = MeshFounding;
@@ -458,7 +459,7 @@ fn found() -> Result<MeshFounding> {
     let founder = system::host_identity::machine_id().to_owned();
     pki::init_mesh_ca(&pki, &founder)?;
     pki::load_or_init_bootstrap_cert(&pki)?;
-    let mesh_id = utils::id::new().to_string();
+    let mesh_id = utils::id::new();
     db::pool::with_pooled_or_open(|conn| {
         db::mesh::set_secure(conn, true)?;
         db::mesh::set_mesh_id(conn, &mesh_id)
@@ -470,19 +471,33 @@ fn found() -> Result<MeshFounding> {
     })
 }
 
+async fn listed_here<T: DeserializeOwned, E: Into<anyhow::Error>>(
+    key: SystemKey,
+    tool: &str,
+    page: PageParams,
+    ctx: &ToolCtx,
+    local: fn() -> std::result::Result<Vec<T>, E>,
+) -> Result<Page<T>> {
+    if !is_local(&key.id) {
+        let args = serde_json::json!({ "limit": page.limit, "cursor": page.cursor });
+        return forward(&key.id, tool, args, ctx).await;
+    }
+    Ok(Page::from_slice(local().map_err(Into::into)?, &page))
+}
+
 impl SubList for crate::MeshDiscoveryRowDto {
     type Of = MeshInstance;
     type Item = Self;
     const READ_ROLE: &'static str = MeshInstance::READ_ROLE;
 
     fn list(key: SystemKey, page: PageParams, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
-        Box::pin(async move {
-            if !is_local(&key.id) {
-                let args = serde_json::json!({ "limit": page.limit, "cursor": page.cursor });
-                return forward(&key.id, Self::TOOL.name, args, ctx).await;
-            }
-            Ok(Page::from_slice(crate::exec::discover()?, &page))
-        })
+        Box::pin(listed_here(
+            key,
+            Self::TOOL.name,
+            page,
+            ctx,
+            crate::exec::discover,
+        ))
     }
 }
 
@@ -492,13 +507,13 @@ impl SubList for crate::MeshPendingOfferDto {
     const READ_ROLE: &'static str = MeshInstance::READ_ROLE;
 
     fn list(key: SystemKey, page: PageParams, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
-        Box::pin(async move {
-            if !is_local(&key.id) {
-                let args = serde_json::json!({ "limit": page.limit, "cursor": page.cursor });
-                return forward(&key.id, Self::TOOL.name, args, ctx).await;
-            }
-            Ok(Page::from_slice(crate::exec::pending()?, &page))
-        })
+        Box::pin(listed_here(
+            key,
+            Self::TOOL.name,
+            page,
+            ctx,
+            crate::exec::pending,
+        ))
     }
 }
 
@@ -1091,7 +1106,7 @@ mod tests {
     #[test]
     fn founding_and_leaving_a_mesh_need_super_admin() {
         assert_eq!(
-            <SubPostTool<Init> as OrcaToolDef>::REQUIRED_ROLE,
+            <SubPostTool<MeshInit> as OrcaToolDef>::REQUIRED_ROLE,
             "super-admin"
         );
         assert_eq!(MeshInstance::DELETE_ROLE, "super-admin");

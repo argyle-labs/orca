@@ -74,6 +74,12 @@ pub trait ApprovalStore: Send + Sync {
 
 pub struct ApprovalFlow(pub Arc<dyn ApprovalStore>);
 
+impl std::fmt::Debug for ApprovalFlow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApprovalFlow").finish_non_exhaustive()
+    }
+}
+
 static APPROVALS: OnceLock<ApprovalFlow> = OnceLock::new();
 
 pub fn set_approval_flow(flow: ApprovalFlow) {

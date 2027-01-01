@@ -272,7 +272,7 @@ mod tests {
     struct Failing;
 
     impl DiagnosticsProvider for Failing {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "diag-failing"
         }
         fn kinds(&self) -> Vec<FindingKind> {
@@ -286,7 +286,7 @@ mod tests {
     struct Reporting;
 
     impl DiagnosticsProvider for Reporting {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "diag-reporting"
         }
         fn kinds(&self) -> Vec<FindingKind> {

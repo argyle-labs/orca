@@ -323,7 +323,7 @@ fn a_watch_of_an_ungranted_resource_is_refused() {
 
 #[test]
 fn the_meshes_writes_require_step_up() {
-    use super::resource::{Invite, MeshView};
+    use super::resource::{MeshInvite, MeshView};
     use contract::resource::ResourceDecl;
     use plugin_toolkit::tool_registry::resource::{
         CreateTool, DeleteTool, GetTool, PatchTool, SubPostTool,
@@ -363,7 +363,7 @@ fn the_meshes_writes_require_step_up() {
     };
     const {
         assert!(matches!(
-            <SubPostTool<Invite> as contract::OrcaToolDef>::RISK,
+            <SubPostTool<MeshInvite> as contract::OrcaToolDef>::RISK,
             contract::Risk::High
         ));
     };

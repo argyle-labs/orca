@@ -13,7 +13,7 @@ pub const MAX_KEY_BYTES: usize = 256;
 pub const MAX_STORE_BYTES: usize = 1 << 20;
 
 #[derive(Debug, Clone)]
-pub struct PluginSettings {
+pub struct StoredPluginSettings {
     pub schema: JsonSchemaDoc,
     pub value: JsonSchemaDoc,
     pub updated_at: Timestamp,
@@ -127,7 +127,7 @@ impl<'a> PluginStore<'a> {
         })
     }
 
-    pub fn settings(self) -> Result<Option<PluginSettings>> {
+    pub fn settings(self) -> Result<Option<StoredPluginSettings>> {
         Db::process().read(|c| {
             c.query_row(
                 "SELECT schema, value, updated_at FROM plugin_settings WHERE plugin_id = ?1",
@@ -140,7 +140,7 @@ impl<'a> PluginStore<'a> {
         })
     }
 
-    pub fn set_settings(self, value: &JsonSchemaDoc) -> Result<PluginSettings> {
+    pub fn set_settings(self, value: &JsonSchemaDoc) -> Result<StoredPluginSettings> {
         let current = self.settings()?.ok_or_else(|| {
             OrcaError::invalid_field(
                 "settings",
@@ -196,7 +196,7 @@ impl<'a> PluginStore<'a> {
     }
 }
 
-pub fn all_settings() -> Result<HashMap<String, PluginSettings>> {
+pub fn all_settings() -> Result<HashMap<String, StoredPluginSettings>> {
     Db::process().read(|c| {
         let mut stmt =
             c.prepare("SELECT plugin_id, schema, value, updated_at FROM plugin_settings")?;
@@ -220,7 +220,7 @@ pub fn purge(conn: &Connection, plugin: &str) -> Result<()> {
     Ok(())
 }
 
-fn found(value: Option<String>) -> StoreReply {
+const fn found(value: Option<String>) -> StoreReply {
     StoreReply {
         found: value.is_some(),
         value,
@@ -228,8 +228,10 @@ fn found(value: Option<String>) -> StoreReply {
     }
 }
 
-fn settings_of((schema, value, updated_at): (String, String, Timestamp)) -> Result<PluginSettings> {
-    Ok(PluginSettings {
+fn settings_of(
+    (schema, value, updated_at): (String, String, Timestamp),
+) -> Result<StoredPluginSettings> {
+    Ok(StoredPluginSettings {
         schema: serde_json::from_str(&schema)?,
         value: serde_json::from_str(&value)?,
         updated_at,

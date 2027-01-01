@@ -91,8 +91,7 @@ pub fn owned_by(accounts: Vec<Account>, user_id: &str) -> Vec<OwnedCredential> {
 
 pub fn owned_for(ctx: &contract::ToolCtx) -> Result<OwnedCredentialList> {
     let user_id = caller_id(ctx)?;
-    let accounts =
-        store::list(&store::AccountFilter::default())?;
+    let accounts = store::list(&store::AccountFilter::default())?;
     Ok(OwnedCredentialList {
         credentials: owned_by(accounts, &user_id),
     })

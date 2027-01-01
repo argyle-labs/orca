@@ -1,6 +1,6 @@
 # raft-store
 
-`orca-raft-store` is the consistent tier: openraft over the mesh mTLS transport, applying committed writes to the tables that declare `tier = "consistent"` ([`orca-macros.md`](orca-macros.md)). Other shared tables sync through [table replication](replication.md).
+`orca-raft-store` is the consistent tier: openraft over the mesh mTLS transport, applying committed writes to the tables that declare `tier = "consistent"` ([`orca-macros.md`](orca-macros.md)).
 
 Consistent tables: `sessions`, `user_passkeys`, `federation_links`, `federation_grants`, `mesh_revocations`.
 

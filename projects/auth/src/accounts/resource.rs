@@ -244,12 +244,14 @@ async fn create(draft: AccountDraft) -> Result<Account> {
         owner_user_id: draft.owner_user_id,
     };
     db::table::in_transaction(|_| {
-        db::pool::Db::process().read(|c| {
-            secrets::ensure_write_allowed(c, &account.secret_ref)?;
-            secrets::get(c, &account.secret_ref)
-        })?
-        .ok_or_else(|| anyhow!("no secret named '{}'", account.secret_ref))?;
-        if let Some(clash) = store::conflict(&account.unit_id, &account.name, &account.secret_ref)? {
+        db::pool::Db::process()
+            .read(|c| {
+                secrets::ensure_write_allowed(c, &account.secret_ref)?;
+                secrets::get(c, &account.secret_ref)
+            })?
+            .ok_or_else(|| anyhow!("no secret named '{}'", account.secret_ref))?;
+        if let Some(clash) = store::conflict(&account.unit_id, &account.name, &account.secret_ref)?
+        {
             bail!(clash);
         }
         store::insert(&account)
@@ -283,14 +285,13 @@ async fn create(draft: AccountDraft) -> Result<Account> {
     }
     account.state = AccountState::Active;
     account.updated_at = now();
-    store::update(&account)
-        .map_err(|e| {
-            anyhow!(
-                "the account was created on unit {} but its orca record {} is still pending: {e:#}",
-                account.unit_id,
-                account.id
-            )
-        })?;
+    store::update(&account).map_err(|e| {
+        anyhow!(
+            "the account was created on unit {} but its orca record {} is still pending: {e:#}",
+            account.unit_id,
+            account.id
+        )
+    })?;
     Ok(account)
 }
 
@@ -336,18 +337,17 @@ async fn update(id: &Id, changes: AccountChanges, ctx: &ToolCtx) -> Result<Accou
         tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account.id, owner_from = ?owner_from, owner_to = ?account.owner_user_id, "account owner change");
     }
     account.updated_at = now();
-    store::update(&account)
-        .map_err(|e| {
-            if applied_on_unit {
-                anyhow!(
-                    "unit {} was updated but the orca record for account {} was not: {e:#}",
-                    account.unit_id,
-                    account.id
-                )
-            } else {
-                e
-            }
-        })?;
+    store::update(&account).map_err(|e| {
+        if applied_on_unit {
+            anyhow!(
+                "unit {} was updated but the orca record for account {} was not: {e:#}",
+                account.unit_id,
+                account.id
+            )
+        } else {
+            e
+        }
+    })?;
     Ok(account)
 }
 
@@ -388,18 +388,17 @@ async fn delete(id: &Id) -> Result<Account> {
             .await
             .map_err(|e| anyhow!(scrub.error(&e)))?;
     }
-    store::delete(&account.id)
-        .map_err(|e| {
-            if account.managed {
-                anyhow!(
-                    "account {} was deleted from unit {} but its orca record remains: {e:#}",
-                    account.id,
-                    account.unit_id
-                )
-            } else {
-                e
-            }
-        })?;
+    store::delete(&account.id).map_err(|e| {
+        if account.managed {
+            anyhow!(
+                "account {} was deleted from unit {} but its orca record remains: {e:#}",
+                account.id,
+                account.unit_id
+            )
+        } else {
+            e
+        }
+    })?;
     Ok(account)
 }
 

@@ -80,19 +80,19 @@ fn children_first(
     ordered.push(table);
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
-#[serde(untagged)]
-enum Token {
+#[orca::object(serialize_only, no_schema, eq, hash, verbatim)]
+#[orca(untagged)]
+enum KeyToken {
     Null,
     Integer(i64),
     Text(String),
 }
 
-fn token(value: &Value) -> Result<Token> {
+fn token(value: &Value) -> Result<KeyToken> {
     Ok(match value {
-        Value::Null => Token::Null,
-        Value::Integer(i) => Token::Integer(*i),
-        Value::Text(t) => Token::Text(t.clone()),
+        Value::Null => KeyToken::Null,
+        Value::Integer(i) => KeyToken::Integer(*i),
+        Value::Text(t) => KeyToken::Text(t.clone()),
         Value::Real(_) | Value::Blob(_) => {
             anyhow::bail!("a relation joins on text or integer keys")
         }

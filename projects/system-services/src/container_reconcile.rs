@@ -143,7 +143,9 @@ async fn tick() -> anyhow::Result<()> {
         return Ok(());
     }
     let policy = remediation::policy().unwrap_or_else(|e| {
-        warn!("[containers.reconcile] could not read remediation policy ({e}); defaulting to notify");
+        warn!(
+            "[containers.reconcile] could not read remediation policy ({e}); defaulting to notify"
+        );
         RemediationPolicy::default()
     });
     let breaker_store = reconciler::default_breaker_store();

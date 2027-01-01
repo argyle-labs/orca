@@ -131,6 +131,22 @@ List the passkeys of one of users by `id`, paged.
 | `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
 
+## `orca users password`
+
+Manage password
+
+### `orca users password create`
+
+Record one of the password of users by `id`.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--id` | `ID` | yes |  |  |
+| `--password` | `PASSWORD` | yes |  | At least 8 characters. Write-only: it is never returned. |
+| `--revoke-sessions` | `true \| false` | no | `true` | Revoke every session the user holds. Defaults to true. |
+| `--password-stdin` | `flag` | no | `false` | Read this value from stdin, keeping it out of argv; preferred. |
+
 ## `orca users patch`
 
 Set fields of users; `dryRun` returns the plan.
@@ -189,6 +205,7 @@ Record one of the tokens of users by `id`.
 | `--role` | `any \| read \| read-only \| member \| user \| admin \| super-admin` | yes |  | `super-admin`, `admin` or `read`; never above the user's role. |
 | `--expires-in-days` | `EXPIRES_IN_DAYS` | no |  | Days until it expires; it never expires when omitted. |
 | `--can-mutate` | `flag` | no | `false` | Let a `read` token run data writes. |
+| `--reason` | `REASON` | yes |  | Why the token is minted; recorded in the audit log. |
 
 ## Example
 

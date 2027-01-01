@@ -34,7 +34,6 @@ pub struct SharedEndpointProvider {
 
 ::inventory::collect!(SharedEndpointProvider);
 
-
 pub mod prelude {
     pub use crate::{object, route, seam, tool};
     pub use ::anyhow::{self, Result};

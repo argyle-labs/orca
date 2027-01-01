@@ -12,7 +12,7 @@ pub(crate) struct FieldRules {
     rules: Vec<Expr>,
 }
 
-pub(crate) struct Declared {
+pub(crate) struct DeclaredRules {
     fields: Vec<FieldRules>,
     object: Vec<Expr>,
 }
@@ -24,7 +24,7 @@ fn exprs(list: &MetaList) -> syn::Result<Vec<Expr>> {
         .collect())
 }
 
-pub(crate) fn take(input: &mut DeriveInput, object: &[MetaList]) -> syn::Result<Declared> {
+pub(crate) fn take(input: &mut DeriveInput, object: &[MetaList]) -> syn::Result<DeclaredRules> {
     let mut object_rules = Vec::new();
     for list in object {
         object_rules.extend(exprs(list)?);
@@ -71,7 +71,7 @@ pub(crate) fn take(input: &mut DeriveInput, object: &[MetaList]) -> syn::Result<
         .into_iter()
         .map(|e| with_fields(e, &input.ident, &field_names))
         .collect();
-    Ok(Declared { fields, object })
+    Ok(DeclaredRules { fields, object })
 }
 
 fn with_fields(expr: Expr, owner: &syn::Ident, fields: &[(syn::Ident, Type)]) -> Expr {
@@ -98,7 +98,7 @@ fn with_fields(expr: Expr, owner: &syn::Ident, fields: &[(syn::Ident, Type)]) ->
         let getter = format_ident!("__orca_rule_{ident}");
         quote! {{
             fn #getter(v: &#owner) -> &#ty { &v.#ident }
-            #contract::rules::Field::new(#name, #getter)
+            #contract::rules::FieldRef::new(#name, #getter)
         }}
     });
     syn::parse_quote!(#func::new(#(#args),*))
@@ -119,7 +119,7 @@ fn option_inner(ty: &Type) -> Option<&Type> {
     Some(inner)
 }
 
-pub(crate) fn validate_impl(input: &DeriveInput, declared: &Declared) -> TokenStream2 {
+pub(crate) fn validate_impl(input: &DeriveInput, declared: &DeclaredRules) -> TokenStream2 {
     let ident = &input.ident;
     let (generics, args, bounds) = input.generics.split_for_impl();
     let contract = crate::crate_path("contract");
@@ -132,7 +132,7 @@ pub(crate) fn validate_impl(input: &DeriveInput, declared: &Declared) -> TokenSt
         } = f;
         let body = quote! {
             #( #contract::rules::field(#name, v, &(#rules))?; )*
-            (&#contract::rules::probe::Probe(v)).nested().map_err(|e| e.at(#name))?;
+            (&#contract::rules::probe::ValidateProbe(v)).nested().map_err(|e| e.at(#name))?;
         };
         if option_inner(ty).is_some() {
             quote!(if let ::core::option::Option::Some(v) = &self.#access { #body })

@@ -131,6 +131,7 @@ impl TrustedProxies {
             .map(TrustedProxies)
     }
 
+    #[must_use]
     pub fn load() -> Self {
         let raw = crate::settings::get(TRUSTED_PROXIES_SETTING)
             .ok()

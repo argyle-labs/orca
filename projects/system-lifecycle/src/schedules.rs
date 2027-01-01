@@ -55,7 +55,7 @@ fn next_run(cron: &str) -> Option<String> {
 }
 
 fn schedules_here() -> Result<Vec<SystemSchedule>> {
-    let (rows, runs) = db::Db::process().read(|conn| {
+    let (rows, runs) = db::pool::Db::process().read(|conn| {
         Ok((
             db::config_store::list(conn, Some("schedule"), None)?,
             db::scheduler_runs::last_per_job(conn)?,
@@ -122,7 +122,7 @@ pub struct ScheduleRun {
 pub struct SystemRunSchedule;
 
 async fn run_here(name: &str, ctx: &ToolCtx) -> Result<ScheduleRun> {
-    let row = db::Db::process()
+    let row = db::pool::Db::process()
         .read(|conn| db::config_store::get(conn, "schedule", name))?
         .ok_or_else(|| anyhow::anyhow!("no schedule named '{name}'"))?;
     let parsed: ScheduleRow = serde_json::from_str(&row.json)

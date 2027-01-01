@@ -35,6 +35,7 @@ pub fn remove(name: &str) -> Result<bool> {
 }
 
 #[cfg(test)]
+#[must_use]
 pub fn row(name: &str, command: &str, args: Vec<String>) -> ServerRow {
     ServerRow {
         name: name.into(),

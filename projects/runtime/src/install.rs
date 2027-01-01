@@ -1,7 +1,8 @@
 use anyhow::Result;
 use db::{
-    Db, plugin_manifest,
+    plugin_manifest,
     plugins::{self, PluginRow},
+    pool::Db,
 };
 use files::ops::expand_tilde;
 use std::path::Path;

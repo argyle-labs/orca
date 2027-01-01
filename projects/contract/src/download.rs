@@ -195,7 +195,7 @@ mod tests {
     struct Client;
 
     impl DownloadHost for Client {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "download-wire"
         }
 

@@ -148,7 +148,7 @@ mod tests {
     struct Echo;
 
     impl ScheduleHost for Echo {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "schedule-wire"
         }
 

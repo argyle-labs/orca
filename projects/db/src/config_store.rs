@@ -269,7 +269,7 @@ pub struct RowKey<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum Change<'a> {
+pub enum ConfigChange<'a> {
     Set {
         key: RowKey<'a>,
         payload_json: &'a str,
@@ -279,7 +279,7 @@ pub enum Change<'a> {
     },
 }
 
-impl<'a> Change<'a> {
+impl<'a> ConfigChange<'a> {
     const fn key(&self) -> RowKey<'a> {
         match *self {
             Self::Set { key, .. } | Self::Delete { key } => key,
@@ -308,7 +308,7 @@ pub fn set(
     apply(
         conn,
         local_host,
-        &[Change::Set { key, payload_json }],
+        &[ConfigChange::Set { key, payload_json }],
         updated_by,
     )?;
     Ok(created)
@@ -320,13 +320,18 @@ pub fn delete(
     key: RowKey<'_>,
     deleted_by: &str,
 ) -> Result<bool> {
-    Ok(apply(conn, local_host, &[Change::Delete { key }], deleted_by)? > 0)
+    Ok(apply(
+        conn,
+        local_host,
+        &[ConfigChange::Delete { key }],
+        deleted_by,
+    )? > 0)
 }
 
 pub fn apply(
     conn: &Connection,
     local_host: &str,
-    changes: &[Change<'_>],
+    changes: &[ConfigChange<'_>],
     updated_by: &str,
 ) -> Result<usize> {
     let mut history = Vec::new();
@@ -336,7 +341,7 @@ pub fn apply(
         owned_by_this_host(local_host, key)?;
         let prior = get_owned(conn, key.host_owner, key.noun, key.name)?;
         match *change {
-            Change::Set { payload_json, .. } => {
+            ConfigChange::Set { payload_json, .. } => {
                 serde_json::from_str::<serde::de::IgnoredAny>(payload_json).with_context(|| {
                     format!("payload for {}/{} is not valid JSON", key.noun, key.name)
                 })?;
@@ -353,7 +358,7 @@ pub fn apply(
                     },
                 ));
             }
-            Change::Delete { .. } => {
+            ConfigChange::Delete { .. } => {
                 if let Some(p) = &prior {
                     batch.push((true, owned(p)));
                 }
@@ -600,15 +605,15 @@ mod tests {
                 conn,
                 LOCAL,
                 &[
-                    Change::Set {
+                    ConfigChange::Set {
                         key: key(LOCAL, "service", "a"),
                         payload_json: "1",
                     },
-                    Change::Set {
+                    ConfigChange::Set {
                         key: key(LOCAL, "service", "b"),
                         payload_json: "2",
                     },
-                    Change::Delete {
+                    ConfigChange::Delete {
                         key: key(LOCAL, "service", "old"),
                     },
                 ],
@@ -632,11 +637,11 @@ mod tests {
                 conn,
                 LOCAL,
                 &[
-                    Change::Set {
+                    ConfigChange::Set {
                         key: key(LOCAL, "service", "a"),
                         payload_json: "1",
                     },
-                    Change::Set {
+                    ConfigChange::Set {
                         key: key(PEER, "service", "b"),
                         payload_json: "2",
                     },

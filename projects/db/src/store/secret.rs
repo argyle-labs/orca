@@ -25,12 +25,12 @@ impl RevealAudit for Logged {
 }
 
 #[derive(Debug, Default)]
-struct Keys {
+struct SealKeys {
     sealer: Option<Arc<dyn Sealer>>,
     audit: Option<Arc<dyn RevealAudit>>,
 }
 
-static KEYS: RwLock<Keys> = RwLock::new(Keys {
+static KEYS: RwLock<SealKeys> = RwLock::new(SealKeys {
     sealer: None,
     audit: None,
 });
@@ -50,12 +50,12 @@ fn sealer() -> StoreResult<Arc<dyn Sealer>> {
         .ok_or_else(|| StoreError::Unavailable("no secret sealer is installed".to_owned()))
 }
 
-pub struct Secret<T> {
+pub struct Sealed<T> {
     sealed: Vec<u8>,
     of: PhantomData<fn() -> T>,
 }
 
-impl<T> Clone for Secret<T> {
+impl<T> Clone for Sealed<T> {
     fn clone(&self) -> Self {
         Self {
             sealed: self.sealed.clone(),
@@ -64,21 +64,21 @@ impl<T> Clone for Secret<T> {
     }
 }
 
-impl<T> PartialEq for Secret<T> {
+impl<T> PartialEq for Sealed<T> {
     fn eq(&self, other: &Self) -> bool {
         self.sealed == other.sealed
     }
 }
 
-impl<T> Eq for Secret<T> {}
+impl<T> Eq for Sealed<T> {}
 
-impl<T> std::fmt::Debug for Secret<T> {
+impl<T> std::fmt::Debug for Sealed<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secret(<sealed>)")
+        f.write_str("Sealed(<sealed>)")
     }
 }
 
-impl<T: serde::Serialize> Secret<T> {
+impl<T: serde::Serialize> Sealed<T> {
     pub fn seal(value: &T) -> StoreResult<Self> {
         let plain = serde_json::to_vec(value).map_err(|e| StoreError::Failed(e.into()))?;
         Ok(Self {
@@ -88,7 +88,7 @@ impl<T: serde::Serialize> Secret<T> {
     }
 }
 
-impl<T: serde::de::DeserializeOwned> Secret<T> {
+impl<T: serde::de::DeserializeOwned> Sealed<T> {
     pub fn reveal(&self, why: &str) -> StoreResult<T> {
         let plain = sealer()?.open(&self.sealed)?;
         let audit = KEYS.read().audit.clone();
@@ -101,20 +101,20 @@ impl<T: serde::de::DeserializeOwned> Secret<T> {
     }
 }
 
-impl<T> serde::Serialize for Secret<T> {
+impl<T> serde::Serialize for Sealed<T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str("<sealed>")
     }
 }
 
-impl<'de, T: serde::Serialize + serde::Deserialize<'de>> serde::Deserialize<'de> for Secret<T> {
+impl<'de, T: serde::Serialize + serde::Deserialize<'de>> serde::Deserialize<'de> for Sealed<T> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let plain = T::deserialize(deserializer)?;
         Self::seal(&plain).map_err(serde::de::Error::custom)
     }
 }
 
-impl<T: schemars::JsonSchema> schemars::JsonSchema for Secret<T> {
+impl<T: schemars::JsonSchema> schemars::JsonSchema for Sealed<T> {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         T::schema_name()
     }
@@ -126,17 +126,17 @@ impl<T: schemars::JsonSchema> schemars::JsonSchema for Secret<T> {
     }
 }
 
-impl<T> crate::schema::Column for Secret<T> {
+impl<T> crate::schema::Column for Sealed<T> {
     const KIND: crate::schema::ColumnKind = crate::schema::ColumnKind::Blob;
 }
 
-impl<T> ToSql for Secret<T> {
+impl<T> ToSql for Sealed<T> {
     fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
         Ok(ToSqlOutput::from(self.sealed.as_slice()))
     }
 }
 
-impl<T> FromSql for Secret<T> {
+impl<T> FromSql for Sealed<T> {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         Ok(Self {
             sealed: value.as_blob()?.to_vec(),

@@ -5,7 +5,7 @@ use anyhow::Result;
 use contract::api::Mutation;
 use contract::resource::{
     BroadcastChanges, ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, SubGet,
-    SubResource, SubResourceDecl, Watchable,
+    SubResource, Watchable,
 };
 use contract::{OrcaError, ToolCtx};
 use system::fleet::PluginFleetUpdateHook;
@@ -14,7 +14,7 @@ use utils::BoxFuture;
 use utils::id::Id;
 
 use crate::plugin_manager::{
-    CatalogInstall, PluginDetailOutput, PluginFile, PluginFileRequest, PluginLoadError,
+    CatalogInstall, PluginAsset, PluginDetailOutput, PluginFileRequest, PluginLoadError,
     PluginLoadStatus, PluginUpdateArgs, PluginUpdateOutput, catalog_entry, current_plugin_rows,
     install_from_catalog, plugin_file, plugin_update, uninstall,
 };
@@ -447,13 +447,13 @@ impl SubResource for PluginUpdates {
 impl SubGet for PluginFiles {
     type Of = Plugin;
     type Query = PluginFileRequest;
-    type Output = PluginFile;
+    type Output = PluginAsset;
 
     fn get(
         key: PluginKey,
         query: PluginFileRequest,
         ctx: &ToolCtx,
-    ) -> BoxFuture<'_, Result<PluginFile>> {
+    ) -> BoxFuture<'_, Result<PluginAsset>> {
         Box::pin(plugin_file(key.id, query, ctx))
     }
 }

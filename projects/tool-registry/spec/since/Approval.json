@@ -1,0 +1,10 @@
+{
+  "Approval.decidedBy": "0.2.28",
+  "Approval.expiresAt": "0.2.28",
+  "Approval.id": "0.2.28",
+  "Approval.planSummary": "0.2.28",
+  "Approval.requesterUserId": "0.2.28",
+  "Approval.state": "0.2.28",
+  "Approval.targetSummary": "0.2.28",
+  "Approval.tool": "0.2.28"
+}

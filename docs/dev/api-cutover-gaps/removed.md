@@ -110,17 +110,17 @@ Generated from [legacy-openapi.json](legacy-openapi.json) and [README.md](README
 | `pki.create` | `POST /api/v1/pki.create` | `POST /v1/workloads/{id}/certs` (planned) |
 | `pki.list` | `POST /api/v1/pki.list` | `GET /v1/workloads/{id}/certs` (planned) |
 | `plugin.create` | `POST /api/v1/plugin.create` | `POST /v1/plugins` (built) |
-| `plugin.data.create` | `POST /api/v1/plugin.data.create` | `POST /v1/plugins/{id}/data` (built) |
+| `plugin.data.create` | `POST /api/v1/plugin.data.create` | `POST /v1/plugins/{id}/data` (planned) |
 | `plugin.data.delete` | `POST /api/v1/plugin.data.delete` | `DELETE /v1/plugins/{id}/data/{key}` (planned) |
-| `plugin.data.detail` | `POST /api/v1/plugin.data.detail` | `GET /v1/plugins/{id}/data` (built) |
-| `plugin.data.list` | `POST /api/v1/plugin.data.list` | `GET /v1/plugins/{id}/data` (built) |
+| `plugin.data.detail` | `POST /api/v1/plugin.data.detail` | `GET /v1/plugins/{id}/data` (planned) |
+| `plugin.data.list` | `POST /api/v1/plugin.data.list` | `GET /v1/plugins/{id}/data` (planned) |
 | `plugin.data.update` | `POST /api/v1/plugin.data.update` | `PATCH /v1/plugins/{id}/data/{key}` (planned) |
 | `plugin.delete` | `POST /api/v1/plugin.delete` | `DELETE /v1/plugins/{id}` (built) |
 | `plugin.detail` | `POST /api/v1/plugin.detail` | `GET /v1/plugins/{id}` (built) |
-| `plugin.file_fetch` | `POST /api/v1/plugin.file_fetch` | `GET /v1/plugins/{id}/files/{path}` (planned) |
+| `plugin.file_fetch` | `POST /api/v1/plugin.file_fetch` | `GET /v1/plugins/{id}/files` (built) |
 | `plugin.list` | `POST /api/v1/plugin.list` | `GET /v1/plugins` (built) |
 | `plugin.overview` | `POST /api/v1/plugin.overview` | — |
-| `plugin.serve_asset` | `POST /api/v1/plugin.serve_asset` | `GET /v1/plugins/{id}/files/{path}` (planned) |
+| `plugin.serve_asset` | `POST /api/v1/plugin.serve_asset` | `GET /v1/plugins/{id}/files` (built) |
 | `plugin.update` | `POST /api/v1/plugin.update` | `PATCH /v1/plugins/{id}` (built) |
 | `plugin.update.pin.clear` | `POST /api/v1/plugin.update.pin.clear` | `PATCH /v1/plugins/{id}` (built) |
 | `plugin.update.pin.list` | `POST /api/v1/plugin.update.pin.list` | `GET /v1/plugins` (built) |

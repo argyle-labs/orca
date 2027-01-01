@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use rand::Rng;
 use db::table::{Table, in_transaction};
+use rand::Rng;
 use utils::hash;
 
 const TOKEN_PREFIX: &str = "orca_boot_";
@@ -40,9 +40,7 @@ pub fn issue(now_ms: i64) -> Result<Option<String>> {
 }
 
 pub fn issue_at_startup() -> Result<Option<PathBuf>> {
-    let Some(token) =
-        in_transaction(|_| issue(utils::time::now_millis_since_epoch()))?
-    else {
+    let Some(token) = in_transaction(|_| issue(utils::time::now_millis_since_epoch()))? else {
         return Ok(None);
     };
     let path = token_file()?;

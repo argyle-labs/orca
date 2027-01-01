@@ -704,7 +704,7 @@ mod tests {
         assert!(approve(&code, &browser, &user).is_err());
         assert!(deny(&code).is_err());
         let stored = LoginApprovals::get(&row.id).unwrap().unwrap();
-        let at_rest = stored.session_id.clone().unwrap();
+        let at_rest = stored.session_id.unwrap();
         let sid = unsealed(&code, &at_rest).unwrap();
         assert_ne!(at_rest, sid);
         assert!(!at_rest.contains(&sid));
@@ -720,7 +720,7 @@ mod tests {
         assert!(LoginApprovals::all().unwrap().is_empty());
     }
 
-    async fn approved_code(user: &str) -> (String, String) {
+    fn approved_code(user: &str) -> (String, String) {
         let browser = browser_session(user);
         let (code, secret, _) = open(LoginClient::Cli, APPROVAL_TTL).unwrap();
         approve(&code, &browser, user).unwrap();
@@ -732,7 +732,7 @@ mod tests {
         let h = fixture();
         let user = seed_user();
         let (ctx, _) = ctx_with(&h, Box::new(|_| {}));
-        let (code, secret) = approved_code(&user).await;
+        let (code, secret) = approved_code(&user);
         assert!(wait(&ctx, &code, "").await.is_err());
         assert!(wait(&ctx, &code, "wrong").await.is_err());
         assert!(!h.dir.path().join("session").exists());
@@ -745,7 +745,7 @@ mod tests {
         let h = fixture();
         let user = seed_user();
         let (ctx, _) = ctx_with(&h, Box::new(|_| {}));
-        let (code, secret) = approved_code(&user).await;
+        let (code, secret) = approved_code(&user);
         wait(&ctx, &code, &secret).await.unwrap();
         assert!(wait(&ctx, &code, &secret).await.is_err());
     }

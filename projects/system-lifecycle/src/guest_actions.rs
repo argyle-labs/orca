@@ -15,17 +15,17 @@ use crate::guest_exec_provider::PROVIDER_NAME;
 const VM_PROVIDER_NAME: &str = "proxmox";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Backend {
+enum GuestBackend {
     Container(RuntimeKind),
     Guest(&'static str),
 }
 
-fn backend_of(kind: WorkloadKind) -> Result<Backend> {
+fn backend_of(kind: WorkloadKind) -> Result<GuestBackend> {
     Ok(match kind {
-        WorkloadKind::Docker => Backend::Container(RuntimeKind::Docker),
-        WorkloadKind::Podman => Backend::Container(RuntimeKind::Podman),
-        WorkloadKind::Lxc => Backend::Guest(PROVIDER_NAME),
-        WorkloadKind::Vm => Backend::Guest(VM_PROVIDER_NAME),
+        WorkloadKind::Docker => GuestBackend::Container(RuntimeKind::Docker),
+        WorkloadKind::Podman => GuestBackend::Container(RuntimeKind::Podman),
+        WorkloadKind::Lxc => GuestBackend::Guest(PROVIDER_NAME),
+        WorkloadKind::Vm => GuestBackend::Guest(VM_PROVIDER_NAME),
         WorkloadKind::Machine
         | WorkloadKind::Cloud
         | WorkloadKind::External
@@ -184,8 +184,8 @@ fn killed_in_guest(out: ExecOutput) -> ExecOutput {
 async fn run(target: &ExecTarget, scope: Option<String>, req: ExecRequest) -> Result<ExecOutput> {
     let req = in_guest_deadline(req);
     let out = match backend_of(target.kind)? {
-        Backend::Container(runtime) => container_exec(runtime, &target.native_id, req).await?,
-        Backend::Guest(provider) => {
+        GuestBackend::Container(runtime) => container_exec(runtime, &target.native_id, req).await?,
+        GuestBackend::Guest(provider) => {
             contract::guest_exec::exec(provider, guest_ref(target, scope), req).await?
         }
     };
@@ -451,7 +451,7 @@ impl SubResource for WorkloadFiles {
             check_contents_parse(&body.path, body.contents.as_bytes(), body.allow_unparseable)?;
             let id = key.id.to_string();
             let target = target_of(&id, body.node.as_deref()).await?;
-            let Backend::Guest(provider) = backend_of(target.kind)? else {
+            let GuestBackend::Guest(provider) = backend_of(target.kind)? else {
                 bail!("{id} is a container; files are written into guests only");
             };
             if let Some(host) = remote_host(&target) {
@@ -615,19 +615,19 @@ mod tests {
     fn every_runnable_workload_kind_has_an_exec_backend() {
         assert_eq!(
             backend_of(WorkloadKind::Docker).ok(),
-            Some(Backend::Container(RuntimeKind::Docker))
+            Some(GuestBackend::Container(RuntimeKind::Docker))
         );
         assert_eq!(
             backend_of(WorkloadKind::Podman).ok(),
-            Some(Backend::Container(RuntimeKind::Podman))
+            Some(GuestBackend::Container(RuntimeKind::Podman))
         );
         assert_eq!(
             backend_of(WorkloadKind::Lxc).ok(),
-            Some(Backend::Guest(PROVIDER_NAME))
+            Some(GuestBackend::Guest(PROVIDER_NAME))
         );
         assert_eq!(
             backend_of(WorkloadKind::Vm).ok(),
-            Some(Backend::Guest(VM_PROVIDER_NAME))
+            Some(GuestBackend::Guest(VM_PROVIDER_NAME))
         );
         assert!(backend_of(WorkloadKind::Machine).is_err());
         assert!(backend_of(WorkloadKind::Unknown).is_err());

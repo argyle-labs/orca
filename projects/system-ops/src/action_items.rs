@@ -67,7 +67,7 @@ fn raise(
         return None;
     }
     let key = dedup_key(tool, code, steps);
-    let stored = db::Db::process().write(|conn| {
+    let stored = db::pool::Db::process().write(|conn| {
         db::action_items::raise(
             conn,
             db::action_items::Raise {
@@ -250,7 +250,7 @@ fn save_values(
     if !admissible(tool, steps) {
         return Err(OrcaError::forbidden("this action item saves outside its plugin").into());
     }
-    db::Db::process().write(|conn| {
+    db::pool::Db::process().write(|conn| {
         for input in &completion.inputs {
             let (Some(target), Some(JsonRpcValue::String(v))) =
                 (&input.save_to, values.get(&input.name))
@@ -460,7 +460,7 @@ fn transition(
     to: ActionState,
     outcome: Option<&str>,
 ) -> anyhow::Result<bool> {
-    db::Db::process().write(|conn| db::action_items::transition(conn, id, from, to, outcome))
+    db::pool::Db::process().write(|conn| db::action_items::transition(conn, id, from, to, outcome))
 }
 
 fn release(id: &str, outcome: &str) {
@@ -731,7 +731,16 @@ mod tests {
             .unwrap()
         };
         assert!(claim(&a.id));
-        release(&conn, &a.id, "retry failed: ***");
+        assert!(
+            db::action_items::transition(
+                &conn,
+                &a.id,
+                ActionState::Running,
+                ActionState::Pending,
+                Some("retry failed: ***")
+            )
+            .unwrap()
+        );
         let back = db::action_items::get(&conn, &a.id).unwrap().unwrap();
         assert_eq!(back.state, ActionState::Pending);
         assert_eq!(back.outcome.as_deref(), Some("retry failed: ***"));

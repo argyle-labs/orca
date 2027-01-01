@@ -39,11 +39,7 @@ impl ConsistentOptions {
         Ok(true)
     }
 
-    fn into_attr(
-        self,
-        table: &str,
-        fields: &[EndpointField],
-    ) -> Option<ConsistentAttr> {
+    fn into_attr(self, table: &str, fields: &[EndpointField]) -> Option<ConsistentAttr> {
         let delete = self.delete?;
         Some(ConsistentAttr {
             table: table.to_owned(),
@@ -187,9 +183,7 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: &ItemStruct) -> syn::Resu
     let shared = attr.table.is_none();
     let table = attr.table.unwrap_or_else(|| "endpoints".to_owned());
 
-    let consistent = attr
-        .consistent
-        .into_attr(&table, &endpoint_fields);
+    let consistent = attr.consistent.into_attr(&table, &endpoint_fields);
     let resource = EndpointResource {
         plugin: attr.plugin,
         table,

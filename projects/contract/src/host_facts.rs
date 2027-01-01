@@ -5,7 +5,11 @@ use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
-#[orca_macros::object(verbatim, description = "Usage of one mounted filesystem, in bytes.")]
+#[orca_macros::object(
+    eq,
+    verbatim,
+    description = "Usage of one mounted filesystem, in bytes."
+)]
 pub struct MountUsage {
     pub mount: String,
     pub total: u64,
@@ -121,7 +125,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl HostFactsProvider for FixedDisks {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "host-facts-test-fixed-disks"
         }
 

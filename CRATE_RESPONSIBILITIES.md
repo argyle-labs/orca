@@ -320,7 +320,7 @@ may depend on everything.
 `server`.
 
 ### Dev-overlay (in `sdk`)  *(⟵ `dev`)*
-`orca dev` runs a dev build that **supersedes the installed process only while
+`orca dev-park` runs a dev build that **supersedes the installed process only while
 running** and reverts cleanly on stop/crash. **Additive & reversible** — never
 uninstalls or kills the installed daemon; the installed process resumes if dev
 exits, so the host is never left bare. Covers the core daemon **and** any plugin

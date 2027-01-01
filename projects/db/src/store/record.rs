@@ -1,10 +1,10 @@
 use contract::paging::Page;
 use contract::resource::{ChangeFeed, Query, Resource};
 
-use super::{Filter, List, References, Store, StoreResult, Stored};
+use super::{List, References, Store, StoreFilter, StoreResult, Stored};
 use crate::table::TableKey;
 
-pub trait Record: Stored {
+pub trait StoredRecord: Stored {
     fn get<K: TableKey + ?Sized>(key: &K) -> StoreResult<Option<Self>> {
         Store::<Self>::get(key)
     }
@@ -13,7 +13,7 @@ pub trait Record: Stored {
         Store::<Self>::require(key)
     }
 
-    fn find(filter: &Filter<Self>) -> StoreResult<Vec<Self>> {
+    fn find(filter: &StoreFilter<Self>) -> StoreResult<Vec<Self>> {
         Store::<Self>::find(filter)
     }
 
@@ -29,7 +29,7 @@ pub trait Record: Stored {
         Store::<Self>::query::<Q>(query)
     }
 
-    fn count(filter: &Filter<Self>) -> StoreResult<usize> {
+    fn count(filter: &StoreFilter<Self>) -> StoreResult<usize> {
         Store::<Self>::count(filter)
     }
 
@@ -49,13 +49,11 @@ pub trait Record: Stored {
         Store::<Self>::delete(key)
     }
 
-    fn delete_where(filter: &Filter<Self>) -> StoreResult<usize> {
+    fn delete_where(filter: &StoreFilter<Self>) -> StoreResult<usize> {
         Store::<Self>::delete_where(filter)
     }
 
-    fn related<C: Stored + References<Self>, K: TableKey + ?Sized>(
-        key: &K,
-    ) -> StoreResult<Vec<C>> {
+    fn related<C: Stored + References<Self>, K: TableKey + ?Sized>(key: &K) -> StoreResult<Vec<C>> {
         Store::<Self>::related::<C, K>(key)
     }
 
@@ -69,4 +67,4 @@ pub trait Record: Stored {
     }
 }
 
-impl<T: Stored> Record for T {}
+impl<T: Stored> StoredRecord for T {}

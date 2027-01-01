@@ -619,7 +619,7 @@ mod text {
     use regex_lite::{Captures, Regex};
     use std::sync::LazyLock;
 
-    struct Rule {
+    struct ScrubRule {
         re: Regex,
         gate: fn(&str) -> bool,
         guard: Option<fn(&Captures<'_>) -> bool>,
@@ -788,10 +788,10 @@ mod text {
         clippy::expect_used,
         reason = "patterns are constants; a rule that fails to compile must not be silently dropped"
     )]
-    static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
+    static RULES: LazyLock<Vec<ScrubRule>> = LazyLock::new(|| {
         specs()
             .into_iter()
-            .map(|spec| Rule {
+            .map(|spec| ScrubRule {
                 re: compile(&spec.pattern).expect("scrub rule must compile"),
                 gate: spec.gate,
                 guard: spec.guard,
@@ -878,7 +878,7 @@ mod text {
     static PEM_OPEN: LazyLock<Regex> =
         LazyLock::new(|| compile(PEM_OPEN_PATTERN).expect("PEM_OPEN must compile"));
 
-    fn apply<'a>(rule: &Rule, text: Cow<'a, str>) -> Cow<'a, str> {
+    fn apply<'a>(rule: &ScrubRule, text: Cow<'a, str>) -> Cow<'a, str> {
         let source: &str = &text;
         if !(rule.gate)(source) {
             return text;

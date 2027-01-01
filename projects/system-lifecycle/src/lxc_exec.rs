@@ -652,20 +652,20 @@ pub fn validate(op: &LxcExecOp) -> Result<(), OrcaError> {
         .first()
         .ok_or_else(|| "empty argv: no command to run".to_owned())?;
     let cmd = resolve_command(prog)?;
-    let args = argv.get(1..).unwrap_or_default();
+    let rest = argv.get(1..).unwrap_or_default();
     match cmd {
-        "apt-get" | "apt" => check_apt(cmd, args),
-        "dpkg" => check_dpkg(args),
-        "dpkg-query" => check_dpkg_query(args),
-        "rpm" => check_rpm(args),
-        "systemctl" => check_systemctl(args),
-        "cat" | "head" | "tail" | "du" => check_read(cmd, args),
-        "find" => check_find(args),
-        "apk" => check_apk(args),
-        "rc-service" => check_rc_service(args),
-        "rc-update" => check_rc_update(args),
-        "rc-status" => check_rc_status(args),
-        "update" => check_update(prog, args),
+        "apt-get" | "apt" => check_apt(cmd, rest),
+        "dpkg" => check_dpkg(rest),
+        "dpkg-query" => check_dpkg_query(rest),
+        "rpm" => check_rpm(rest),
+        "systemctl" => check_systemctl(rest),
+        "cat" | "head" | "tail" | "du" => check_read(cmd, rest),
+        "find" => check_find(rest),
+        "apk" => check_apk(rest),
+        "rc-service" => check_rc_service(rest),
+        "rc-update" => check_rc_update(rest),
+        "rc-status" => check_rc_status(rest),
+        "update" => check_update(prog, rest),
         _ => Ok(()),
     }
 }

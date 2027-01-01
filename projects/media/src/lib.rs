@@ -17,11 +17,11 @@ pub use reconcile::{
 pub mod seam;
 pub use seam::{
     AddRequest, BlocklistRequest, Collection, CollectionDelete, CollectionKind, CollectionQuery,
-    CollectionSet, DedupeRequest, GrabRequest, ImportRequest, LibraryEntry,
-    LibraryState, MaintenanceChange, MaintenanceReport, MediaScanRequest, Metadata, MetadataSet,
-    ParityEntry, ParityRequest, QualityPolicy, ReleaseRef, RenumberRequest, RequestState,
-    RequestStatus, Scope, SearchHit, SeriesAuditRequest, SeriesGapReport, SkipRequest,
-    WantedSearchRequest, series_audit_from_units,
+    CollectionSet, DedupeRequest, GrabRequest, ImportRequest, LibraryEntry, LibraryState,
+    MaintenanceChange, MaintenanceReport, MediaScanRequest, Metadata, MetadataSet, ParityEntry,
+    ParityRequest, QualityPolicy, ReleaseRef, RenumberRequest, RequestState, RequestStatus, Scope,
+    SearchHit, SeriesAuditRequest, SeriesGapReport, SkipRequest, WantedSearchRequest,
+    series_audit_from_units,
 };
 
 pub mod status;
@@ -1283,69 +1283,31 @@ pub async fn dispatch_op(
             let a: $args = decode_args(op, args)?;
             encode_reply(&backend.$method(&a).await.map_err(op_failed)?)
         }};
+        ($method:ident, $args:ty, $($field:ident),+) => {{
+            let a: $args = decode_args(op, args)?;
+            encode_reply(&backend.$method($(&a.$field),+).await.map_err(op_failed)?)
+        }};
     }
 
     match op {
         "url" => encode_reply(&backend.url().await.map_err(op_failed)?),
-        "credentials" => {
-            let a: CredentialsArgs = decode_args(op, args)?;
-            encode_reply(&backend.credentials(&a.user).await.map_err(op_failed)?)
-        }
+        "credentials" => req!(credentials, CredentialsArgs, user),
         "list" => encode_reply(&backend.list().await.map_err(op_failed)?),
-        "search" => {
-            let a: SearchArgs = decode_args(op, args)?;
-            encode_reply(&backend.search(&a.query).await.map_err(op_failed)?)
-        }
-        "library_add" => {
-            let a: ItemRefArg = decode_args(op, args)?;
-            encode_reply(&backend.library_add(&a.item_ref).await.map_err(op_failed)?)
-        }
-        "library_remove" => {
-            let a: ItemIdArg = decode_args(op, args)?;
-            encode_reply(
-                &backend
-                    .library_remove(&a.item_id)
-                    .await
-                    .map_err(op_failed)?,
-            )
-        }
-        "fix_match" => {
-            let a: FixMatchArgs = decode_args(op, args)?;
-            encode_reply(
-                &backend
-                    .fix_match(&a.item_id, &a.target_ref)
-                    .await
-                    .map_err(op_failed)?,
-            )
-        }
+        "search" => req!(search, SearchArgs, query),
+        "library_add" => req!(library_add, ItemRefArg, item_ref),
+        "library_remove" => req!(library_remove, ItemIdArg, item_id),
+        "fix_match" => req!(fix_match, FixMatchArgs, item_id, target_ref),
         "units" => encode_reply(&backend.units().await.map_err(op_failed)?),
-        "rescan" => {
-            let a: RescanArgs = decode_args(op, args)?;
-            encode_reply(&backend.rescan(&a.target).await.map_err(op_failed)?)
-        }
+        "rescan" => req!(rescan, RescanArgs, target),
         "scan" => req!(scan, MediaScanRequest),
         "collection_get" => req!(collection_get, CollectionQuery),
         "collection_set" => req!(collection_set, CollectionSet),
         "collection_delete" => req!(collection_delete, CollectionDelete),
-        "release_search" => {
-            let a: IdentityArg = decode_args(op, args)?;
-            encode_reply(
-                &backend
-                    .release_search(&a.identity)
-                    .await
-                    .map_err(op_failed)?,
-            )
-        }
+        "release_search" => req!(release_search, IdentityArg, identity),
         "grab" => req!(grab, GrabRequest),
-        "metadata_get" => {
-            let a: IdentityArg = decode_args(op, args)?;
-            encode_reply(&backend.metadata_get(&a.identity).await.map_err(op_failed)?)
-        }
+        "metadata_get" => req!(metadata_get, IdentityArg, identity),
         "metadata_set" => req!(metadata_set, MetadataSet),
-        "library_state" => {
-            let a: ScopeArg = decode_args(op, args)?;
-            encode_reply(&backend.library_state(&a.scope).await.map_err(op_failed)?)
-        }
+        "library_state" => req!(library_state, ScopeArg, scope),
         "want" => req!(want, AddRequest),
         "skip" => req!(skip, SkipRequest),
         "wanted_list" => encode_reply(&backend.wanted_list().await.map_err(op_failed)?),

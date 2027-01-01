@@ -64,6 +64,7 @@ pub fn trusted_by_name(
     )
 }
 
+#[must_use]
 pub fn writer_is_admin(updated_by: &str) -> bool {
     updated_by == LOCAL_WRITER
         || db::pool::Db::process()

@@ -168,7 +168,7 @@ impl Resource for Settings {
 
     fn get(_key: Singleton, ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
         Box::pin(async move {
-            let settings = db::pool::Db::process().read_async(load).await?;
+            let settings = db::pool::Db::process().read_async(|_| load()).await?;
             Ok(settings.for_caller(ctx))
         })
     }
@@ -228,7 +228,7 @@ impl Resource for Settings {
                 })
                 .transpose()?;
             if ctx.dry_run() {
-                let current = db::pool::Db::process().read_async(load).await?;
+                let current = db::pool::Db::process().read_async(|_| load()).await?;
                 let next = current.clone().with(&changes, repo);
                 validate_relying_party(&next)?;
                 let plan = ExecutionPlan::generic(
@@ -263,7 +263,7 @@ async fn apply(
                 conn,
                 rusqlite::TransactionBehavior::Immediate,
             )?;
-            let next = load(&tx)?.with(&changes, repo.clone());
+            let next = load()?.with(&changes, repo.clone());
             validate_relying_party(&next)?;
             save(&tx, &next, repo.as_ref(), &actor)?;
             tx.commit()?;
@@ -491,9 +491,9 @@ fn stored<T: serde::de::DeserializeOwned>(key: &str) -> Result<Option<T>> {
         .transpose()
 }
 
-fn load(conn: &Connection) -> Result<Settings> {
+fn load() -> Result<Settings> {
     Ok(Settings {
-        timezone: stored::<Option<Tz>>(conn, TIMEZONE)?.flatten(),
+        timezone: stored::<Option<Tz>>(TIMEZONE)?.flatten(),
         channel: stored(CHANNEL)?.unwrap_or(Channel::Stable),
         release_sources: release_source::configured()?,
         auto_update: stored(AUTO_UPDATE)?.unwrap_or(false),
@@ -644,9 +644,9 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         db::with_db_path(tmp.path().join("orca.db"), async {
             let loaded = db::pool::Db::process()
-                .write_async(|c| {
+                .write_async(|_| {
                     settings::set(TIMEZONE, "\"america/chicago\"")?;
-                    load(c)
+                    load()
                 })
                 .await
                 .unwrap();
@@ -730,7 +730,10 @@ mod tests {
             );
             first.expect("channel patch");
             second.expect("auto-update patch");
-            let settings = db::pool::Db::process().read_async(load).await.unwrap();
+            let settings = db::pool::Db::process()
+                .read_async(|_| load())
+                .await
+                .unwrap();
             assert!(matches!(settings.channel, Channel::Beta));
             assert!(settings.auto_update);
         })

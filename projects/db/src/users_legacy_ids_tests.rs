@@ -12,7 +12,9 @@ fn add_user(conn: &Connection, id: &str, username: &str) {
 }
 
 fn user_ids(conn: &Connection) -> Vec<String> {
-    let mut stmt = conn.prepare("SELECT id FROM users ORDER BY username").unwrap();
+    let mut stmt = conn
+        .prepare("SELECT id FROM users ORDER BY username")
+        .unwrap();
     stmt.query_map([], |r| r.get(0))
         .unwrap()
         .collect::<Result<_, _>>()
@@ -20,7 +22,8 @@ fn user_ids(conn: &Connection) -> Vec<String> {
 }
 
 fn resolve(conn: &Connection) {
-    conn.execute_batch(&format!("BEGIN; {MIGRATION} COMMIT;")).unwrap();
+    conn.execute_batch(&format!("BEGIN; {MIGRATION} COMMIT;"))
+        .unwrap();
 }
 
 #[test]
@@ -38,10 +41,16 @@ fn a_legacy_user_moves_to_its_derived_id_with_everything_it_owns() {
 
     resolve(&conn);
 
-    let moved = crate::stable_ids::derived("users", "legacy-1").unwrap().to_string();
+    let moved = crate::stable_ids::derived("users", "legacy-1")
+        .unwrap()
+        .to_string();
     assert_eq!(user_ids(&conn), [keeper.clone(), moved.clone()]);
     let owner: String = conn
-        .query_row("SELECT user_id FROM schedule_owners WHERE name = 'nightly'", [], |r| r.get(0))
+        .query_row(
+            "SELECT user_id FROM schedule_owners WHERE name = 'nightly'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(owner, moved);
 

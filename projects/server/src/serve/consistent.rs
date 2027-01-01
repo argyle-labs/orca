@@ -21,7 +21,7 @@ fn mesh_store() -> MeshStore {
         return MeshStore::default();
     };
     let db = db::pool::Db::process();
-    let applied = db.read(config_source::sync::configured).and_then(|repo| {
+    let applied = config_source::sync::configured().and_then(|repo| {
         let git = config_source::sync::open_git(&repo, env)?;
         db.read(|conn| {
             config_source::fleet_docs::applied_document(
@@ -182,13 +182,14 @@ fn one_row_each(op: TableOp) -> Vec<TableOp> {
 }
 
 fn propose_pre_raft(store: &ConsistentStore, pending: &Mutex<Vec<TableOp>>) {
-    let mut pending = pending.locked();
-    while let Some(op) = pending.last().cloned() {
+    let mut unsent = std::mem::take(&mut *pending.locked());
+    while let Some(op) = unsent.last().cloned() {
         if store.write(vec![op]).is_err() {
-            return;
+            break;
         }
-        pending.pop();
+        unsent.pop();
     }
+    pending.locked().splice(0..0, unsent);
 }
 
 async fn start_node(
@@ -200,7 +201,7 @@ async fn start_node(
         .with_system(own)
         .with_operator_socket(operator_socket()?)
         .with_db(Arc::new(db::open_default))
-        .with_tables(db::consistent::ConsistentTables::registered());
+        .with_tables(ConsistentTables::registered());
     let transport = RaftTransport::Tls(RaftTls::from_mesh_pki(pki_dir)?);
     Ok(Arc::new(ConsistentStore::start(config, transport).await?))
 }

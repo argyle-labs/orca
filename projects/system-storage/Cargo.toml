@@ -23,7 +23,6 @@ wire = { workspace = true, features = ["yaml"] }
 scrub = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
-identities = { workspace = true }
 secrets = { workspace = true }
 notifications = { workspace = true, default-features = true }
 containers = { workspace = true }

@@ -716,7 +716,7 @@ where
 {
     let follow_up = match T::METHOD {
         Method::Create => <T::Of as Resource>::CREATE_FOLLOW_UP,
-        _ => None,
+        Method::List | Method::Get | Method::Patch | Method::BulkPatch | Method::Delete => None,
     };
     match follow_up {
         Some(follow_up) if ctx.peer().is_none() && !m.get_flag(contract::plan::DRY_RUN_FIELD) => {

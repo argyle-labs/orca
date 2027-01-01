@@ -6,10 +6,6 @@ Local-only administration: user recovery and the root-only privileged appliers t
 
 Privileged crontab access: reads a JSON `CronOp` (`read`, or a hash-checked `write` of one user's crontab) from stdin, capped in size, and runs `crontab -u <user> -l` / `crontab -u <user> -` as root. Only users listed in the root-owned `/etc/orca/cron-users` are served; uid 0 never is. Invoked by the daemon via `sudo -n` for `system.cron.*`. Never exposed over REST/MCP/peer.
 
-## `orca admin list-users`
-
-List all users (id, username, role, updated_at). Local-only; requires shell + DB access. Used to diagnose replicated user-id divergence.
-
 ## `orca admin lxc-dev-passthrough`
 
 Privileged device passthrough for Proxmox LXC: reads a JSON `LxcDevPassthroughOp` (`{vmid, dev_path}`) from stdin and runs `pct set <vmid> -dev0 <dev_path>` as root, with `dev_path` checked against a fixed allowlist. Invoked by the daemon via `sudo -n` — the privileged surface for binding a host device into an LXC. Never exposed over REST/MCP/peer.
@@ -42,33 +38,6 @@ Record the invoking user's installed `<name>` plugin binary as trusted for `plug
 ## `orca admin plugin-trust-signed`
 
 `plugin-trust` with the signature required and the plugin name read from stdin, so its sudoers grant names no argument wildcard. Invoked by the daemon via `sudo -n` after a catalog install saves a signature.
-
-## `orca admin prune-user`
-
-Delete a single user row by id. Local-only. Used to remove a divergent duplicate user (same username, different id) that is blocking `users` replication merge (UNIQUE(username_lower)).
-
-| Arg | Type | Required | Default | Help |
-|---|---|---|---|---|
-| `<ID>` | `ID` | yes |  | The exact `users.id` to delete |
-| `--force` | `flag` | no | `false` | Delete even if it is the last admin on this host. Safe in a mesh: a fleet-canonical admin backfills via replication once the colliding row is gone. |
-
-## `orca admin reset-password`
-
-Reset a user's password. Reads the new password from stdin (no plaintext on argv). Requires shell access to this host's `orca` user — there is deliberately no REST/MCP/peer surface for this command.
-
-| Arg | Type | Required | Default | Help |
-|---|---|---|---|---|
-| `<USERNAME>` | `USERNAME` | yes |  | Username (case-insensitive). Must already exist in `users`. |
-| `--revoke-sessions` | `true \| false` | no | `true` | Revoke every active session for the user after the password change. Default true. |
-
-## `orca admin set-role`
-
-Set a user's role. Local-only. The only way to grant `super-admin` — there is deliberately no REST/MCP path to self-promote.
-
-| Arg | Type | Required | Default | Help |
-|---|---|---|---|---|
-| `<ID>` | `ID` | yes |  | The exact `users.id` to update (see `list-users`) |
-| `<ROLE>` | `ROLE` | yes |  | One of `read-only`, `user`, `admin`, `super-admin` |
 
 ## `orca admin storage-apply`
 

@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use db::table::Table;
 
 #[orca::object(table = "credential_generation")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct CredentialGeneration {
     #[orca(key)]
     pub id: i64,

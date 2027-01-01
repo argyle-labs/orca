@@ -25,9 +25,9 @@ pub mod secret;
 
 pub use blob::{BlobRef, Blobs};
 pub use mixed::{Mixed, atomically, replay_outbox, use_outbox};
-pub use quota::{Pressure, Quota, Usage, pressure, set_budget, usage};
-pub use record::Record;
-pub use secret::Secret;
+pub use quota::{Pressure, Quota, QuotaUsage, pressure, set_budget, usage};
+pub use record::StoredRecord;
+pub use secret::Sealed;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -74,14 +74,14 @@ pub enum StoreKind {
     Replicated,
 }
 
-pub trait Kind: 'static {
+pub trait Tier: 'static {
     const KIND: StoreKind;
 
     #[doc(hidden)]
-    fn reading<X>(f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X>;
+    fn reading<X>(f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>) -> StoreResult<X>;
 
     #[doc(hidden)]
-    fn atomically<X>(f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X>;
+    fn atomically<X>(f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>) -> StoreResult<X>;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -97,7 +97,7 @@ pub enum Replicated {}
 pub enum Cache {}
 
 pub trait Stored: TableRow + Columns + Changeable + DeclaredTable {
-    type Kind: Kind;
+    type Tier: Tier;
     const TABLES: &'static [&'static str];
     const SEARCH: &'static [&'static str] = &[];
     const CAP: usize = 0;
@@ -148,20 +148,20 @@ fn announce(touched: &RefCell<Vec<&'static str>>) {
     }
 }
 
-impl Kind for Persistent {
+impl Tier for Persistent {
     const KIND: StoreKind = StoreKind::Persistent;
 
-    fn reading<X>(f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X> {
+    fn reading<X>(f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>) -> StoreResult<X> {
         let slot = RefCell::new(None);
-        let result = reading(|tx| carried(&slot, f(&Scope::new(tx, Mode::Local))));
+        let result = reading(|tx| carried(&slot, f(&StoreScope::new(tx, WriteMode::Local))));
         returned(slot, result)
     }
 
-    fn atomically<X>(f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X> {
+    fn atomically<X>(f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>) -> StoreResult<X> {
         let slot = RefCell::new(None);
         let touched = RefCell::new(Vec::new());
         let result = crate::table::in_transaction(|tx| {
-            let scope = Scope::new(tx, Mode::Local);
+            let scope = StoreScope::new(tx, WriteMode::Local);
             let out = carried(&slot, f(&scope))?;
             touched.replace(scope.touched.take());
             Ok(out)
@@ -192,18 +192,18 @@ fn memory() -> StoreResult<&'static Mutex<Memory>> {
     }))
 }
 
-fn on_memory<X>(atomic: bool, f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X> {
+fn on_memory<X>(atomic: bool, f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>) -> StoreResult<X> {
     in_memory(&mut memory()?.lock(), atomic, f)
 }
 
 fn in_memory<X>(
     memory: &mut Memory,
     atomic: bool,
-    f: impl FnOnce(&Scope<'_>) -> StoreResult<X>,
+    f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>,
 ) -> StoreResult<X> {
     let Memory { conn, created } = memory;
     quota::evict_in_memory(conn, quota::due());
-    let scope = Scope::new(Tx::on(conn), Mode::Ephemeral(RefCell::new(created)));
+    let scope = StoreScope::new(Tx::on(conn), WriteMode::Ephemeral(RefCell::new(created)));
     if !atomic {
         return f(&scope);
     }
@@ -224,26 +224,26 @@ fn in_memory<X>(
     }
 }
 
-impl Kind for Cache {
+impl Tier for Cache {
     const KIND: StoreKind = StoreKind::Cache;
 
-    fn reading<X>(f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X> {
+    fn reading<X>(f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>) -> StoreResult<X> {
         on_memory(false, f)
     }
 
-    fn atomically<X>(f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X> {
+    fn atomically<X>(f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>) -> StoreResult<X> {
         on_memory(true, f)
     }
 }
 
-impl Kind for Ephemeral {
+impl Tier for Ephemeral {
     const KIND: StoreKind = StoreKind::Ephemeral;
 
-    fn reading<X>(f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X> {
+    fn reading<X>(f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>) -> StoreResult<X> {
         on_memory(false, f)
     }
 
-    fn atomically<X>(f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X> {
+    fn atomically<X>(f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>) -> StoreResult<X> {
         on_memory(true, f)
     }
 }
@@ -267,22 +267,27 @@ fn settled(outcomes: &[WriteOutcome]) -> StoreResult<()> {
 impl Replicated {
     fn within<X>(
         staged: &RefCell<Batch>,
-        f: impl FnOnce(&Scope<'_>) -> StoreResult<X>,
+        f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>,
     ) -> StoreResult<X> {
         let slot = RefCell::new(None);
-        let result = reading(|tx| carried(&slot, f(&Scope::new(tx, Mode::Replicated(staged)))));
+        let result = reading(|tx| {
+            carried(
+                &slot,
+                f(&StoreScope::new(tx, WriteMode::Replicated(staged))),
+            )
+        });
         returned(slot, result)
     }
 }
 
-impl Kind for Replicated {
+impl Tier for Replicated {
     const KIND: StoreKind = StoreKind::Replicated;
 
-    fn reading<X>(f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X> {
+    fn reading<X>(f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>) -> StoreResult<X> {
         Self::within(&RefCell::new(Batch::default()), f)
     }
 
-    fn atomically<X>(f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X> {
+    fn atomically<X>(f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>) -> StoreResult<X> {
         let staged = RefCell::new(Batch::default());
         let out = Self::within(&staged, f)?;
         let staged = staged.into_inner();
@@ -294,22 +299,22 @@ impl Kind for Replicated {
     }
 }
 
-enum Mode<'a> {
+enum WriteMode<'a> {
     Local,
     Ephemeral(RefCell<&'a mut HashSet<&'static str>>),
     Replicated(&'a RefCell<Batch>),
 }
 
-pub struct Scope<'a> {
+pub struct StoreScope<'a> {
     tx: Tx<'a>,
-    mode: Mode<'a>,
+    mode: WriteMode<'a>,
     touched: RefCell<Vec<&'static str>>,
     charges: RefCell<Vec<quota::Charge>>,
 }
 
-impl std::fmt::Debug for Scope<'_> {
+impl std::fmt::Debug for StoreScope<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Scope").finish_non_exhaustive()
+        f.debug_struct("StoreScope").finish_non_exhaustive()
     }
 }
 
@@ -337,8 +342,8 @@ fn merged<U: Stored>(tx: Tx<'_>, row: &U, changes: &U::Changes) -> StoreResult<U
     Ok(consistent::row_of::<U>(tx.conn(), &values)?)
 }
 
-impl<'a> Scope<'a> {
-    const fn new(tx: Tx<'a>, mode: Mode<'a>) -> Self {
+impl<'a> StoreScope<'a> {
+    const fn new(tx: Tx<'a>, mode: WriteMode<'a>) -> Self {
         Self {
             tx,
             mode,
@@ -349,8 +354,8 @@ impl<'a> Scope<'a> {
 
     fn holds<U: Stored>(&self) -> StoreResult<()> {
         let kind = match &self.mode {
-            Mode::Local => StoreKind::Persistent,
-            Mode::Ephemeral(created) => {
+            WriteMode::Local => StoreKind::Persistent,
+            WriteMode::Ephemeral(created) => {
                 let mut created = created.borrow_mut();
                 if !created.contains(U::TABLE) {
                     self.tx
@@ -358,32 +363,34 @@ impl<'a> Scope<'a> {
                         .execute_batch(&crate::schema::create_sql(&U::SCHEMA))?;
                     created.insert(U::TABLE);
                 }
-                if U::Kind::KIND == StoreKind::Cache {
+                if U::Tier::KIND == StoreKind::Cache {
                     StoreKind::Cache
                 } else {
                     StoreKind::Ephemeral
                 }
             }
-            Mode::Replicated(_) => StoreKind::Replicated,
+            WriteMode::Replicated(_) => StoreKind::Replicated,
         };
-        if kind == U::Kind::KIND {
+        if kind == U::Tier::KIND {
             Ok(())
         } else {
             Err(StoreError::Rejected(format!(
                 "`{}` is stored {:?}, not {kind:?}",
                 U::TABLE,
-                U::Kind::KIND
+                U::Tier::KIND
             )))
         }
     }
 
     const fn in_memory(&self) -> bool {
-        matches!(self.mode, Mode::Ephemeral(_))
+        matches!(self.mode, WriteMode::Ephemeral(_))
     }
 
     fn wrote<U: Stored>(&self, row: &U) -> StoreResult<()> {
         if self.in_memory() {
-            self.charges.borrow_mut().push(quota::Charge::kept::<U>(row)?);
+            self.charges
+                .borrow_mut()
+                .push(quota::Charge::kept::<U>(row)?);
         }
         self.touched.borrow_mut().push(U::TABLE);
         Ok(())
@@ -400,8 +407,8 @@ impl<'a> Scope<'a> {
 
     fn staged(&self) -> Option<std::cell::RefMut<'_, Batch>> {
         match &self.mode {
-            Mode::Replicated(batch) => Some(batch.borrow_mut()),
-            Mode::Local | Mode::Ephemeral(_) => None,
+            WriteMode::Replicated(batch) => Some(batch.borrow_mut()),
+            WriteMode::Local | WriteMode::Ephemeral(_) => None,
         }
     }
 
@@ -414,14 +421,14 @@ impl<'a> Scope<'a> {
         Ok(row)
     }
 
-    pub fn find<U: Stored>(&self, filter: &Filter<U>) -> StoreResult<Vec<U>> {
+    pub fn find<U: Stored>(&self, filter: &StoreFilter<U>) -> StoreResult<Vec<U>> {
         self.holds::<U>()?;
         let (clause, values) = filter.clause()?;
         let sql = format!("SELECT {} FROM {}{clause}", U::COLUMNS.join(", "), U::TABLE);
         Ok(self.tx.rows::<U>(&sql, values)?)
     }
 
-    pub fn count<U: Stored>(&self, filter: &Filter<U>) -> StoreResult<usize> {
+    pub fn count<U: Stored>(&self, filter: &StoreFilter<U>) -> StoreResult<usize> {
         self.holds::<U>()?;
         let (clause, values) = filter.clause()?;
         let count: i64 = self
@@ -509,7 +516,7 @@ impl<'a> Scope<'a> {
         Ok(deleted)
     }
 
-    pub fn delete_where<U: Stored>(&self, filter: &Filter<U>) -> StoreResult<usize> {
+    pub fn delete_where<U: Stored>(&self, filter: &StoreFilter<U>) -> StoreResult<usize> {
         self.holds::<U>()?;
         if self.staged().is_some() {
             let rows = self.find(filter)?;
@@ -557,26 +564,26 @@ impl<'a> Scope<'a> {
 }
 
 #[derive(Debug, Clone)]
-enum Cond {
+enum StoreCond {
     Is(Value),
     Null(bool),
     Prefix(String),
 }
 
 #[derive(Debug, Clone)]
-pub struct Filter<T> {
-    conds: Vec<(&'static str, Cond)>,
+pub struct StoreFilter<T> {
+    conds: Vec<(&'static str, StoreCond)>,
     invalid: Option<String>,
     of: PhantomData<fn() -> T>,
 }
 
-impl<T: Columns> Default for Filter<T> {
+impl<T: Columns> Default for StoreFilter<T> {
     fn default() -> Self {
         Self::all()
     }
 }
 
-impl<T: Columns> Filter<T> {
+impl<T: Columns> StoreFilter<T> {
     #[must_use]
     pub const fn all() -> Self {
         Self {
@@ -589,7 +596,7 @@ impl<T: Columns> Filter<T> {
     #[must_use]
     pub fn eq<V: ToSql + ?Sized>(mut self, column: T::Column, wanted: &V) -> Self {
         match crate::table::value(wanted) {
-            Ok(value) => self.conds.push((column.name(), Cond::Is(value))),
+            Ok(value) => self.conds.push((column.name(), StoreCond::Is(value))),
             Err(e) => self.invalid = Some(format!("`{}`: {e}", column.name())),
         }
         self
@@ -597,20 +604,20 @@ impl<T: Columns> Filter<T> {
 
     #[must_use]
     pub fn missing(mut self, column: T::Column) -> Self {
-        self.conds.push((column.name(), Cond::Null(true)));
+        self.conds.push((column.name(), StoreCond::Null(true)));
         self
     }
 
     #[must_use]
     pub fn present(mut self, column: T::Column) -> Self {
-        self.conds.push((column.name(), Cond::Null(false)));
+        self.conds.push((column.name(), StoreCond::Null(false)));
         self
     }
 
     #[must_use]
     pub fn starts_with(mut self, column: T::Column, prefix: &str) -> Self {
         self.conds
-            .push((column.name(), Cond::Prefix(prefix.to_owned())));
+            .push((column.name(), StoreCond::Prefix(prefix.to_owned())));
         self
     }
 
@@ -627,13 +634,13 @@ impl<T: Columns> Filter<T> {
             .conds
             .iter()
             .map(|(column, cond)| match cond {
-                Cond::Is(value) => {
+                StoreCond::Is(value) => {
                     values.push(value.clone());
                     format!("{column} IS ?{}", values.len())
                 }
-                Cond::Null(true) => format!("{column} IS NULL"),
-                Cond::Null(false) => format!("{column} IS NOT NULL"),
-                Cond::Prefix(prefix) => {
+                StoreCond::Null(true) => format!("{column} IS NULL"),
+                StoreCond::Null(false) => format!("{column} IS NOT NULL"),
+                StoreCond::Prefix(prefix) => {
                     values.push(Value::Text(crate::table::glob_prefix(prefix)));
                     format!("{column} GLOB ?{}", values.len())
                 }
@@ -654,7 +661,7 @@ type Prefixes = Vec<(&'static str, String)>;
 
 #[derive(Debug, Clone)]
 pub struct List<T> {
-    filter: Filter<T>,
+    filter: StoreFilter<T>,
     search: Option<String>,
     order: Option<(&'static str, SortDir)>,
     cursor: Option<String>,
@@ -663,7 +670,7 @@ pub struct List<T> {
 
 impl<T: Stored> List<T> {
     #[must_use]
-    pub const fn of(filter: Filter<T>) -> Self {
+    pub const fn of(filter: StoreFilter<T>) -> Self {
         Self {
             filter,
             search: None,
@@ -704,9 +711,11 @@ impl<T: Stored> List<T> {
         let mut prefixes = Vec::new();
         for (column, cond) in &self.filter.conds {
             match cond {
-                Cond::Is(value) => columns.push((*column, ColumnMatch::Equals(matched(value)?))),
-                Cond::Null(missing) => columns.push((*column, ColumnMatch::Present(!missing))),
-                Cond::Prefix(prefix) => prefixes.push((*column, prefix.clone())),
+                StoreCond::Is(value) => {
+                    columns.push((*column, ColumnMatch::Equals(matched(value)?)));
+                }
+                StoreCond::Null(missing) => columns.push((*column, ColumnMatch::Present(!missing))),
+                StoreCond::Prefix(prefix) => prefixes.push((*column, prefix.clone())),
             }
         }
         let search = match &self.search {
@@ -761,8 +770,8 @@ fn matched(value: &Value) -> StoreResult<ColumnValue> {
 pub struct Store<T>(PhantomData<T>);
 
 impl<T: Stored> Store<T> {
-    pub fn atomically<X>(f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X> {
-        T::Kind::atomically(f)
+    pub fn atomically<X>(f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>) -> StoreResult<X> {
+        T::Tier::atomically(f)
     }
 
     pub fn get<K: TableKey + ?Sized>(key: &K) -> StoreResult<Option<T>> {
@@ -773,64 +782,64 @@ impl<T: Stored> Store<T> {
     }
 
     fn fetch<K: TableKey + ?Sized>(key: &K) -> StoreResult<Option<T>> {
-        if T::Kind::KIND == StoreKind::Replicated {
+        if T::Tier::KIND == StoreKind::Replicated {
             return Ok(consistent::Consistent::<T>::get(key)?);
         }
-        T::Kind::reading(|s| s.get::<T, K>(key))
+        T::Tier::reading(|s| s.get::<T, K>(key))
     }
 
     pub fn require<K: TableKey + ?Sized>(key: &K) -> StoreResult<T> {
         Self::get(key)?.ok_or(StoreError::NotFound)
     }
 
-    pub fn find(filter: &Filter<T>) -> StoreResult<Vec<T>> {
-        T::Kind::reading(|s| s.find(filter))
+    pub fn find(filter: &StoreFilter<T>) -> StoreResult<Vec<T>> {
+        T::Tier::reading(|s| s.find(filter))
     }
 
     pub fn all() -> StoreResult<Vec<T>> {
-        Self::find(&Filter::all())
+        Self::find(&StoreFilter::all())
     }
 
-    pub fn count(filter: &Filter<T>) -> StoreResult<usize> {
-        T::Kind::reading(|s| s.count(filter))
+    pub fn count(filter: &StoreFilter<T>) -> StoreResult<usize> {
+        T::Tier::reading(|s| s.count(filter))
     }
 
     pub fn list(list: &List<T>) -> StoreResult<Page<T>> {
-        T::Kind::reading(|s| s.list(list))
+        T::Tier::reading(|s| s.list(list))
     }
 
     pub fn query<Q: Resource<Item = T>>(query: &Query<Q>) -> StoreResult<Page<T>> {
-        T::Kind::reading(|s| s.query::<T, Q>(query))
+        T::Tier::reading(|s| s.query::<T, Q>(query))
     }
 
     pub fn insert(row: &T) -> StoreResult<()> {
-        T::Kind::atomically(|s| s.create(row))
+        T::Tier::atomically(|s| s.create(row))
     }
 
     pub fn put(row: &T) -> StoreResult<()> {
-        T::Kind::atomically(|s| s.save(row))
+        T::Tier::atomically(|s| s.save(row))
     }
 
     pub fn update<K: TableKey + ?Sized>(key: &K, changes: &T::Changes) -> StoreResult<T> {
-        T::Kind::atomically(|s| s.update::<T, K>(key, changes))
+        T::Tier::atomically(|s| s.update::<T, K>(key, changes))
     }
 
     pub fn delete<K: TableKey + ?Sized>(key: &K) -> StoreResult<bool> {
-        T::Kind::atomically(|s| s.delete::<T, K>(key))
+        T::Tier::atomically(|s| s.delete::<T, K>(key))
     }
 
-    pub fn delete_where(filter: &Filter<T>) -> StoreResult<usize> {
-        T::Kind::atomically(|s| s.delete_where(filter))
+    pub fn delete_where(filter: &StoreFilter<T>) -> StoreResult<usize> {
+        T::Tier::atomically(|s| s.delete_where(filter))
     }
 
     pub fn related<C: Stored + References<T>, K: TableKey + ?Sized>(
         key: &K,
     ) -> StoreResult<Vec<C>> {
-        T::Kind::reading(|s| s.related::<T, C, K>(key))
+        T::Tier::reading(|s| s.related::<T, C, K>(key))
     }
 
     pub fn with<C: Stored + References<T>>(parents: Vec<T>) -> StoreResult<Vec<(T, Vec<C>)>> {
-        T::Kind::reading(|s| s.with::<T, C>(parents))
+        T::Tier::reading(|s| s.with::<T, C>(parents))
     }
 
     #[must_use]
@@ -847,12 +856,12 @@ impl View<'_> {
         Ok(self.0.get::<U, K>(key)?)
     }
 
-    pub fn find<U: Stored>(&self, filter: &Filter<U>) -> StoreResult<Vec<U>> {
-        Scope::new(self.0, Mode::Local).find(filter)
+    pub fn find<U: Stored>(&self, filter: &StoreFilter<U>) -> StoreResult<Vec<U>> {
+        StoreScope::new(self.0, WriteMode::Local).find(filter)
     }
 
-    pub fn count<U: Stored>(&self, filter: &Filter<U>) -> StoreResult<usize> {
-        Scope::new(self.0, Mode::Local).count(filter)
+    pub fn count<U: Stored>(&self, filter: &StoreFilter<U>) -> StoreResult<usize> {
+        StoreScope::new(self.0, WriteMode::Local).count(filter)
     }
 }
 

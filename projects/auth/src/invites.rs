@@ -728,19 +728,18 @@ mod tests {
         let path = dir.path().join("orca.db");
         db::open_unencrypted(&path).unwrap();
         let token = db::with_thread_db_path(&path, || seed(&["role:user"], 1, now() + HOUR_MS));
+        let barrier = std::sync::Barrier::new(8);
+        let race = |i: usize| {
+            db::with_thread_db_path(&path, || {
+                barrier.wait();
+                redeem(&token, &format!("racer{i}"), now())
+            })
+        };
         let results: Vec<_> = std::thread::scope(|s| {
-            let barrier = std::sync::Barrier::new(8);
-            let racers: Vec<_> = (0..8)
-                .map(|i| {
-                    let (path, token, barrier) = (&path, &token, &barrier);
-                    s.spawn(move || {
-                        db::with_thread_db_path(path, || {
-                            barrier.wait();
-                            redeem(token, &format!("racer{i}"), now())
-                        })
-                    })
-                })
-                .collect();
+            let mut racers = Vec::with_capacity(8);
+            for i in 0..8 {
+                racers.push(s.spawn(move || race(i)));
+            }
             racers.into_iter().map(|r| r.join().unwrap()).collect()
         });
         assert_eq!(

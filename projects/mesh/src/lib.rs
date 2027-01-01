@@ -751,7 +751,7 @@ pub enum SystemState {
         offers = MeshPendingOfferDto,
     ),
     sub(
-        init = systems::Init,
+        init = systems::MeshInit,
         accept = systems::Accept,
         join_token = systems::JoinToken,
         rejoin = systems::Rejoin,

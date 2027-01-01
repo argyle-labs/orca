@@ -7,19 +7,19 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
-use super::quota::{self, Slot, Space, Victim};
+use super::quota::{self, QuotaSlot, Space, Victim};
 use super::{StoreResult, Stored};
 
 #[derive(Debug)]
 struct ReadCache {
-    rows: HashMap<Slot, Vec<Value>>,
+    rows: HashMap<QuotaSlot, Vec<Value>>,
     epochs: HashMap<&'static str, u64>,
     feed: Receiver<&'static str>,
 }
 
 impl ReadCache {
     fn drop_table(&mut self, table: Option<&str>) {
-        let gone: Vec<Slot> = self
+        let gone: Vec<QuotaSlot> = self
             .rows
             .keys()
             .filter(|slot| table.is_none_or(|t| slot.table == t))
@@ -84,7 +84,7 @@ pub(crate) fn read_through<T: Stored>(
     key: &[Value],
     fetch: impl FnOnce() -> StoreResult<Option<T>>,
 ) -> StoreResult<Option<T>> {
-    let slot = Slot::of(Space::Cache, T::TABLE, key);
+    let slot = QuotaSlot::of(Space::Cache, T::TABLE, key);
     let (hit, epoch) = {
         let mut cache = cache().lock();
         cache.drain();
@@ -136,5 +136,5 @@ pub(crate) fn cached(table: &'static str, key: &[Value]) -> bool {
     cache()
         .lock()
         .rows
-        .contains_key(&Slot::of(Space::Cache, table, key))
+        .contains_key(&QuotaSlot::of(Space::Cache, table, key))
 }

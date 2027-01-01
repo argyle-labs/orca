@@ -15,7 +15,7 @@ use utils::BoxFuture;
     rename_all = "snake_case",
     description = "Where an approval request stands."
 )]
-pub enum State {
+pub enum ApprovalStatus {
     Pending,
     Approved,
     Denied,
@@ -23,7 +23,7 @@ pub enum State {
     Executed,
 }
 
-impl From<ApprovalState> for State {
+impl From<ApprovalState> for ApprovalStatus {
     fn from(state: ApprovalState) -> Self {
         match state {
             ApprovalState::Pending => Self::Pending,
@@ -42,16 +42,16 @@ impl From<ApprovalState> for State {
     rename_all = "snake_case",
     description = "The decision a patch records."
 )]
-pub enum Decision {
+pub enum ApprovalChoice {
     Approve,
     Deny,
 }
 
-impl From<Decision> for ApprovalVerdict {
-    fn from(decision: Decision) -> Self {
+impl From<ApprovalChoice> for ApprovalVerdict {
+    fn from(decision: ApprovalChoice) -> Self {
         match decision {
-            Decision::Approve => Self::Approve,
-            Decision::Deny => Self::Deny,
+            ApprovalChoice::Approve => Self::Approve,
+            ApprovalChoice::Deny => Self::Deny,
         }
     }
 }
@@ -72,7 +72,7 @@ pub struct Approval {
     pub target_summary: String,
     pub plan_summary: String,
     #[orca(filter)]
-    pub state: State,
+    pub state: ApprovalStatus,
     #[orca(filter)]
     pub requester_user_id: String,
     pub expires_at: i64,
@@ -101,11 +101,11 @@ pub struct ApprovalKey {
     pub id: String,
 }
 
-#[orca::object(args, default, description = "Decide an approval.")]
+#[orca::object(args, copy, default, description = "Decide an approval.")]
 pub struct ApprovalChanges {
     #[arg(long)]
     #[orca(optional)]
-    pub decision: Option<Decision>,
+    pub decision: Option<ApprovalChoice>,
 }
 
 fn fresh_factor(ctx: &ToolCtx) -> Factor {
@@ -118,7 +118,11 @@ fn fresh_factor(ctx: &ToolCtx) -> Factor {
         .unwrap_or(Factor::None)
 }
 
-fn decision_of(key: &ApprovalKey, decision: Decision, ctx: &ToolCtx) -> Result<ApprovalDecision> {
+fn decision_of(
+    key: &ApprovalKey,
+    decision: ApprovalChoice,
+    ctx: &ToolCtx,
+) -> Result<ApprovalDecision> {
     let Some(caller) = ctx.verified_caller() else {
         return Err(
             OrcaError::unauthorized("deciding an approval needs a signed-in caller").into(),
@@ -241,7 +245,7 @@ mod tests {
         Approval::patch(
             ApprovalKey { id: id.to_owned() },
             ApprovalChanges {
-                decision: Some(Decision::Approve),
+                decision: Some(ApprovalChoice::Approve),
             },
             ctx,
         )
@@ -263,7 +267,7 @@ mod tests {
                     else {
                         panic!("another stepped-up user approves");
                     };
-                    assert_eq!(value.state, State::Approved);
+                    assert_eq!(value.state, ApprovalStatus::Approved);
                     assert_eq!(value.decided_by.as_deref(), Some("other"));
                     let stored = db::pool::Db::process()
                         .read(|conn| db::approvals::get(conn, &id))

@@ -54,6 +54,7 @@ enum Command {
     },
 
     #[command(
+        name = "dev-park",
         about = "Start an in-process dev server that parks the stable daemon on the port and reclaims it on exit. The isolated working-checkout overlay is the `dev` resource."
     )]
     Dev {
@@ -1095,7 +1096,7 @@ mod tests {
         "mcp-serve",
         "serve",
         "daemon",
-        "dev",
+        "dev-park",
         "dev-serve",
         "install",
         "uninstall",

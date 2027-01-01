@@ -10,7 +10,7 @@ pub fn member_pki() -> Result<PathBuf> {
 }
 
 #[cfg(test)]
-pub fn with_db<R>(f: impl FnOnce() -> R) -> R {
+pub(crate) fn with_db<R>(f: impl FnOnce() -> R) -> R {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).expect("migrate the test db");
@@ -18,7 +18,7 @@ pub fn with_db<R>(f: impl FnOnce() -> R) -> R {
 }
 
 #[cfg(test)]
-pub fn seed_user(id: &str, role: &str) {
+pub(crate) fn seed_user(id: &str, role: &str) {
     db::pool::Db::process()
         .write(|c| {
             identities::users::insert(

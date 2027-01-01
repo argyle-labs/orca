@@ -58,8 +58,8 @@ struct Window {
 #[test]
 fn before_names_the_field() {
     let rule = Before::new(
-        Field::new("start", |w: &Window| &w.start),
-        Field::new("end", |w: &Window| &w.end),
+        FieldRef::new("start", |w: &Window| &w.start),
+        FieldRef::new("end", |w: &Window| &w.end),
     );
     assert!(rule.check(&Window { start: 1, end: 2 }).is_ok());
     let err = rule.check(&Window { start: 3, end: 2 }).unwrap_err();

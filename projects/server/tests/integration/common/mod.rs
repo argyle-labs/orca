@@ -124,19 +124,16 @@ fn mint_token_for(
                 now: &now,
             },
         )?;
-        auth::api_tokens::insert(
-            conn,
-            &auth::api_tokens::NewApiToken {
-                id: &id,
-                name: &format!("integration-{id}"),
-                token_hash: &hash,
-                role,
-                created_at: &now,
-                expires_at: None,
-                user_id: Some(&user_id),
-                can_mutate,
-            },
-        )
+        auth::api_tokens::insert(&auth::api_tokens::NewApiToken {
+            id: &id,
+            name: &format!("integration-{id}"),
+            token_hash: &hash,
+            role,
+            created_at: &now,
+            expires_at: None,
+            user_id: Some(&user_id),
+            can_mutate,
+        })
     })?;
     Ok(plaintext)
 }

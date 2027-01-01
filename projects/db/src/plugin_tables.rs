@@ -1416,8 +1416,8 @@ mod exec_db_op_tests {
         r
     }
 
-    fn notes_op(op: DbOp) -> Result<DbReply> {
-        crate::pool::with_pooled_or_open(|conn| exec_db_op(conn, &op))
+    fn notes_op(op: &DbOp) -> Result<DbReply> {
+        crate::pool::with_pooled_or_open(|conn| exec_db_op(conn, op))
     }
 
     #[test]
@@ -1438,11 +1438,11 @@ mod exec_db_op_tests {
                 table: "notes".into(),
                 row,
             };
-            assert_eq!(notes_op(insert(note("a", "one"))).unwrap().affected, 1);
-            assert!(notes_op(insert(note("a", "dup"))).is_err());
+            assert_eq!(notes_op(&insert(note("a", "one"))).unwrap().affected, 1);
+            assert!(notes_op(&insert(note("a", "dup"))).is_err());
             let mut update = note("a", "two");
             update.insert("seen".into(), DbValue::Int(1));
-            let updated = notes_op(DbOp::Update {
+            let updated = notes_op(&DbOp::Update {
                 namespace: "raftnotes".into(),
                 table: "notes".into(),
                 key_col: "name".into(),
@@ -1450,7 +1450,7 @@ mod exec_db_op_tests {
             })
             .unwrap();
             assert_eq!(updated.affected, 1);
-            let got = notes_op(DbOp::Get {
+            let got = notes_op(&DbOp::Get {
                 namespace: "raftnotes".into(),
                 table: "notes".into(),
                 key_col: "name".into(),
@@ -1461,15 +1461,15 @@ mod exec_db_op_tests {
             assert_eq!(got.rows[0].get("seen"), Some(&DbValue::Int(1)));
             let mut stray = note("b", "x");
             stray.insert("nope".into(), DbValue::Int(1));
-            assert!(notes_op(insert(stray)).is_err());
+            assert!(notes_op(&insert(stray)).is_err());
             let delete = || DbOp::Delete {
                 namespace: "raftnotes".into(),
                 table: "notes".into(),
                 key_col: "name".into(),
                 key: "a".into(),
             };
-            assert_eq!(notes_op(delete()).unwrap().affected, 1);
-            assert_eq!(notes_op(delete()).unwrap().affected, 0);
+            assert_eq!(notes_op(&delete()).unwrap().affected, 1);
+            assert_eq!(notes_op(&delete()).unwrap().affected, 0);
         });
     }
 

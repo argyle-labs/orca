@@ -1913,7 +1913,6 @@ async fn update_one(
     aliases = camel,
     args,
     verbatim,
-    no_clone,
     description = "Which release asset of a plugin to fetch.",
 )]
 pub struct PluginFileRequest {
@@ -1938,10 +1937,9 @@ pub struct PluginFileRequest {
     aliases = camel,
     default,
     verbatim,
-    no_clone,
     description = "A plugin release asset fetched by the holder. `asset_b64` is base64-STANDARD of the raw executable; callers MUST re-verify `sha256` after decode before installing.",
 )]
-pub struct PluginFile {
+pub struct PluginAsset {
     pub asset_b64: String,
     pub size: u64,
     pub sha256: String,
@@ -1957,7 +1955,7 @@ pub(crate) async fn plugin_file(
     id: utils::id::Id,
     request: PluginFileRequest,
     ctx: &ToolCtx,
-) -> Result<PluginFile> {
+) -> Result<PluginAsset> {
     let mut named = None;
     for entry in catalog_resolved(ctx).await {
         if db::stable_ids::derived(crate::plugins::KIND, &entry.name)? == id {
@@ -1978,7 +1976,7 @@ pub(crate) async fn plugin_file(
         &request.target,
     )
     .await?;
-    Ok(PluginFile {
+    Ok(PluginAsset {
         asset_b64: utils::encoding::base64_encode(&fetched.bytes),
         size: u64::try_from(fetched.bytes.len())?,
         sha256: fetched.sha256,
@@ -2920,7 +2918,7 @@ mod tests {
         let v = serde_json::to_value(&request).unwrap();
         assert!(v.get("version").is_none(), "{v}");
         assert_eq!(v["prerelease"], false, "{v}");
-        let file = PluginFile {
+        let file = PluginAsset {
             asset_b64: "YWJj".into(),
             size: 3,
             sha256: "x".into(),
@@ -2930,7 +2928,7 @@ mod tests {
         let v = serde_json::to_value(&file).unwrap();
         assert_eq!(v["asset_b64"], "YWJj", "{v}");
         assert_eq!(v["size"], 3, "{v}");
-        let camel: PluginFile =
+        let camel: PluginAsset =
             serde_json::from_str(r#"{"assetB64":"YWJj","size":3,"sha256":"x","version":"1"}"#)
                 .unwrap();
         assert_eq!(camel.asset_b64, "YWJj");
@@ -3263,7 +3261,7 @@ mod tests {
             assert_eq!(tool, <crate::plugins::PluginFileFetch as OrcaToolDef>::NAME);
             let sonarr = db::stable_ids::derived(crate::plugins::KIND, "sonarr")?;
             assert_eq!(args["id"], serde_json::json!(sonarr), "{args}");
-            Ok(serde_json::to_value(PluginFile {
+            Ok(serde_json::to_value(PluginAsset {
                 asset_b64: utils::encoding::base64_encode(&self.asset),
                 size: u64::try_from(self.asset.len())?,
                 sha256: utils::hash::sha256_hex(&self.asset),
@@ -3282,13 +3280,13 @@ mod tests {
             asset: asset.clone(),
             calls: std::sync::atomic::AtomicUsize::new(0),
         });
-        let transport: Arc<dyn RemoteExec> = holder.clone();
+        let transport: Arc<dyn RemoteExec> = Arc::<TokenHolder>::clone(&holder);
         ctx.register_service(transport);
         db::with_db_path(tmp.path().join("orca.db"), async {
             let peer_id = utils::id::new();
             db::pool::Db::process()
                 .write(|conn| {
-                    Ok(db::mesh::peerdb::upsert_peer(
+                    db::mesh::peerdb::upsert_peer(
                         conn,
                         db::mesh::peerdb::PeerEndpoint {
                             peer_id: &peer_id,
@@ -3298,7 +3296,7 @@ mod tests {
                         },
                         None,
                         "",
-                    )?)
+                    )
                 })
                 .expect("upsert peer");
             let fetched = delegate_plugin_fetch(
@@ -3343,7 +3341,7 @@ mod tests {
             let peer_id = utils::id::new();
             db::pool::Db::process()
                 .write(|conn| {
-                    Ok(db::mesh::peerdb::upsert_peer(
+                    db::mesh::peerdb::upsert_peer(
                         conn,
                         db::mesh::peerdb::PeerEndpoint {
                             peer_id: &peer_id,
@@ -3353,7 +3351,7 @@ mod tests {
                         },
                         None,
                         "",
-                    )?)
+                    )
                 })
                 .expect("upsert peer");
 
@@ -3422,13 +3420,13 @@ mod tests {
 
             let reply = db::pool::Db::process()
                 .read(|conn| {
-                    Ok(db::plugin_tables::exec_db_op(
+                    db::plugin_tables::exec_db_op(
                         conn,
                         &plugin_toolkit::abi::DbOp::List {
                             namespace: "covns".to_owned(),
                             table: "widgets".to_owned(),
                         },
-                    )?)
+                    )
                 })
                 .expect("declared table must exist after apply");
             assert!(
@@ -3633,6 +3631,23 @@ mod tests {
         assert_discovered(resolves).await;
     }
 
+    fn churn(
+        conn: &db::Conn,
+        writing: &std::sync::atomic::AtomicBool,
+        started: &std::sync::mpsc::Sender<()>,
+    ) -> Result<i64> {
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS churn (n INTEGER)")?;
+        let insert = |n: i64| conn.execute("INSERT INTO churn (n) VALUES (?1)", [n]);
+        insert(0)?;
+        started.send(()).unwrap();
+        let mut writes: i64 = 1;
+        while writing.load(std::sync::atomic::Ordering::Acquire) {
+            insert(writes)?;
+            writes += 1;
+        }
+        Ok(writes)
+    }
+
     fn spawn_db_writer(
         db_path: PathBuf,
         writing: Arc<std::sync::atomic::AtomicBool>,
@@ -3641,19 +3656,7 @@ mod tests {
         std::thread::spawn(move || {
             db::with_thread_db_path(&db_path, || {
                 db::pool::Db::process()
-                    .write(|conn| {
-                        conn.execute_batch("CREATE TABLE IF NOT EXISTS churn (n INTEGER)")?;
-                        let insert =
-                            |n: i64| conn.execute("INSERT INTO churn (n) VALUES (?1)", [n]);
-                        insert(0)?;
-                        started.send(()).unwrap();
-                        let mut writes: i64 = 1;
-                        while writing.load(std::sync::atomic::Ordering::Acquire) {
-                            insert(writes)?;
-                            writes += 1;
-                        }
-                        Ok(writes)
-                    })
+                    .write(|conn| churn(conn, &writing, &started))
                     .unwrap()
             })
         })

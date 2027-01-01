@@ -248,10 +248,8 @@ macro_rules! text_column {
     };
 }
 
-#[derive(
-    Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
-)]
-#[serde(transparent)]
+#[orca::object(default, eq, verbatim)]
+#[orca(transparent)]
 pub struct Json<T>(pub T);
 
 impl<T> std::ops::Deref for Json<T> {
@@ -327,14 +325,14 @@ struct PageShape {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Shape {
+enum RowShape {
     Plain(Statement, Vec<&'static str>),
     Page(PageShape),
 }
 
-type Statements = RwLock<HashMap<(TypeId, Shape), &'static str>>;
+type Statements = RwLock<HashMap<(TypeId, RowShape), &'static str>>;
 
-fn shaped<R: 'static>(shape: Shape, build: impl FnOnce(&Shape) -> String) -> &'static str {
+fn shaped<R: 'static>(shape: RowShape, build: impl FnOnce(&RowShape) -> String) -> &'static str {
     static STATEMENTS: OnceLock<Statements> = OnceLock::new();
     let statements = STATEMENTS.get_or_init(Statements::default);
     let key = (TypeId::of::<R>(), shape);
@@ -357,9 +355,9 @@ pub(crate) fn cached<R: 'static>(
     columns: Vec<&'static str>,
     build: impl FnOnce(&[&'static str]) -> String,
 ) -> &'static str {
-    shaped::<R>(Shape::Plain(statement, columns), |shape| match shape {
-        Shape::Plain(_, columns) => build(columns),
-        Shape::Page(_) => build(&[]),
+    shaped::<R>(RowShape::Plain(statement, columns), |shape| match shape {
+        RowShape::Plain(_, columns) => build(columns),
+        RowShape::Page(_) => build(&[]),
     })
 }
 
@@ -902,9 +900,9 @@ impl Listing {
 }
 
 #[derive(Default)]
-struct Binds(usize);
+struct BindCount(usize);
 
-impl Binds {
+impl BindCount {
     fn next(&mut self) -> String {
         self.0 += 1;
         format!("?{}", self.0)
@@ -968,7 +966,7 @@ fn next_cursor(listing: &Listing, key: Value, id: Value) -> Result<String> {
     .encode())
 }
 
-fn after(binds: &mut Binds, order: &str, tie: &str, shape: &PageShape) -> Option<String> {
+fn after(binds: &mut BindCount, order: &str, tie: &str, shape: &PageShape) -> Option<String> {
     let null_key = shape.after?;
     let id = binds.next();
     let (past, ids) = if shape.desc { ("<", "<") } else { (">", ">") };
@@ -998,7 +996,7 @@ fn tie<R: TableRow>() -> Result<&'static str> {
 }
 
 fn page_sql<R: TableRow>(shape: &PageShape, tie: &str) -> String {
-    let mut binds = Binds::default();
+    let mut binds = BindCount::default();
     let mut clauses: Vec<String> = shape
         .columns
         .iter()
@@ -1135,12 +1133,14 @@ fn page_plan<R: TableRow>(
         ..shape.clone()
     };
     Ok(PagePlan {
-        counted: shaped::<R>(Shape::Page(counted), |built| match built {
-            Shape::Page(counted) => page_sql::<R>(counted, tie),
-            Shape::Plain(..) => String::new(),
+        counted: shaped::<R>(RowShape::Page(counted), |built| match built {
+            RowShape::Page(counted) => page_sql::<R>(counted, tie),
+            RowShape::Plain(..) => String::new(),
         }),
         counted_values,
-        select: shaped::<R>(Shape::Page(shape.clone()), |_| page_sql::<R>(&shape, tie)),
+        select: shaped::<R>(RowShape::Page(shape.clone()), |_| {
+            page_sql::<R>(&shape, tie)
+        }),
         values,
     })
 }

@@ -1,0 +1,13 @@
+{
+  "MeshPendingOfferDto.created_at": "0.2.28",
+  "MeshPendingOfferDto.direction": "0.2.28",
+  "MeshPendingOfferDto.expires_at": "0.2.28",
+  "MeshPendingOfferDto.inviter_peer_id": "0.2.28",
+  "MeshPendingOfferDto.mesh_id": "0.2.28",
+  "MeshPendingOfferDto.offer_id": "0.2.28",
+  "MeshPendingOfferDto.peer_addr": "0.2.28",
+  "MeshPendingOfferDto.peer_hostname": "0.2.28",
+  "MeshPendingOfferDto.peer_port": "0.2.28",
+  "MeshPendingOfferDto.peer_pubkey_fp": "0.2.28",
+  "MeshPendingOfferDto.ttl_secs": "0.2.28"
+}

@@ -55,7 +55,7 @@ pub struct ActiveProfileRow {
 
 #[orca::object(table = "profile_credentials", key = ["profile_id", "key"])]
 #[derive(Debug, Clone)]
-pub struct CredentialRow {
+pub struct ProfileCredentialRow {
     #[orca(references = ProfileRow, cascade)]
     pub profile_id: String,
     pub key: String,
@@ -92,8 +92,9 @@ pub fn get_by_owner_and_name(owner_user_id: &str, name: &str) -> Result<Option<P
 }
 
 pub fn list_for_user(user_id: &str) -> Result<Vec<ProfileRow>> {
-    let mut rows =
-        Table::<ProfileRow>::matching(&Where::<ProfileRow>::new().is(ProfileRowColumn::OwnerUserId, user_id)?)?;
+    let mut rows = Table::<ProfileRow>::matching(
+        &Where::<ProfileRow>::new().is(ProfileRowColumn::OwnerUserId, user_id)?,
+    )?;
     let shared = Table::<ShareRow>::join_matching::<ProfileRow>(
         (ShareRowColumn::ProfileId, ProfileRowColumn::Id),
         &Where::<ShareRow>::new().is(ShareRowColumn::UserId, user_id)?,
@@ -165,7 +166,7 @@ pub fn get_active(user_id: &str) -> Result<Option<String>> {
 }
 
 pub fn set_credential(profile_id: &str, key: &str, value: &str) -> Result<()> {
-    Table::<CredentialRow>::upsert(&CredentialRow {
+    Table::<ProfileCredentialRow>::upsert(&ProfileCredentialRow {
         profile_id: profile_id.to_owned(),
         key: key.to_owned(),
         value: value.to_owned(),
@@ -174,5 +175,5 @@ pub fn set_credential(profile_id: &str, key: &str, value: &str) -> Result<()> {
 }
 
 pub fn credential(profile_id: &str, key: &str) -> Result<Option<String>> {
-    Ok(Table::<CredentialRow>::get(&(profile_id, key))?.map(|row| row.value))
+    Ok(Table::<ProfileCredentialRow>::get(&(profile_id, key))?.map(|row| row.value))
 }

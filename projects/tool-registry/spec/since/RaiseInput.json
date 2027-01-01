@@ -3,9 +3,11 @@
   "RaiseInput.body": "0.2.27",
   "RaiseInput.fix": "0.2.27",
   "RaiseInput.key": "0.2.27",
+  "RaiseInput.kind": "0.2.28",
   "RaiseInput.severity": "0.2.27",
   "RaiseInput.source": "0.2.27",
   "RaiseInput.sourceRef": "0.2.27",
+  "RaiseInput.subject": "0.2.28",
   "RaiseInput.title": "0.2.27",
   "RaiseInput.userId": "0.2.27"
 }

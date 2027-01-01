@@ -3398,7 +3398,6 @@ dependencies = [
  "orca-macros",
  "orca-tool-registry",
  "orca-utils",
- "rusqlite",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -3513,7 +3512,6 @@ dependencies = [
  "orca-system-storage",
  "orca-utils",
  "orca-workspace-hack",
- "rusqlite",
  "serde_json",
  "tempfile",
  "tokio",
@@ -3641,7 +3639,6 @@ name = "orca-db"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "getrandom 0.4.4",
  "hex",
  "include_dir",
@@ -3805,8 +3802,7 @@ dependencies = [
  "orca-db",
  "orca-utils",
  "orca-workspace-hack",
- "rusqlite",
- "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -3820,6 +3816,7 @@ dependencies = [
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
+ "tempfile",
 ]
 
 [[package]]
@@ -3838,7 +3835,6 @@ dependencies = [
  "orca-system",
  "orca-utils",
  "orca-workspace-hack",
- "rusqlite",
  "serde_json",
  "tempfile",
  "tokio",
@@ -3949,8 +3945,6 @@ dependencies = [
  "orca-tls",
  "orca-utils",
  "orca-wire",
- "rusqlite",
- "serde",
  "serde_json",
  "tokio",
  "tracing",
@@ -4043,7 +4037,6 @@ dependencies = [
  "orca-tls",
  "orca-utils",
  "orca-workspace-hack",
- "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -4062,7 +4055,6 @@ dependencies = [
  "orca-db",
  "orca-utils",
  "orca-workspace-hack",
- "rusqlite",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -4203,7 +4195,6 @@ dependencies = [
  "orca-utils",
  "orca-wire",
  "orca-workspace-hack",
- "rusqlite",
  "rustls",
  "rustls-platform-verifier",
  "serde_json",
@@ -4324,7 +4315,6 @@ dependencies = [
  "orca-db",
  "orca-files",
  "orca-workspace-hack",
- "rusqlite",
  "tempfile",
  "tracing",
 ]
@@ -4613,7 +4603,6 @@ dependencies = [
  "orca-utils",
  "orca-wire",
  "orca-workspace-hack",
- "rusqlite",
  "rustix",
  "schemars 1.2.1",
  "serde",
@@ -4662,7 +4651,6 @@ dependencies = [
  "orca-utils",
  "orca-workspace-hack",
  "regex",
- "rusqlite",
  "rustix",
  "semver",
  "serde",
@@ -4787,7 +4775,6 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-files",
- "orca-identities",
  "orca-mesh",
  "orca-notifications",
  "orca-plugin-toolkit",

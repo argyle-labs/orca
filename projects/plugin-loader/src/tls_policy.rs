@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow, bail};
 use db::consistent::Consistent;
-use db::endpoints::{EndpointRow, EndpointRowColumn};
+use db::endpoints::{EndpointRecord, EndpointRecordColumn};
 use db::table::Where;
 use net::http::redact_url;
 use utils::route::Route;
@@ -68,8 +68,8 @@ fn route_matches(r: &Route, t: &Target) -> bool {
 
 pub(crate) fn marked_insecure(provider: &str, url: &str) -> Result<bool> {
     let t = target(url)?;
-    let endpoints = Consistent::<EndpointRow>::matching(
-        &Where::<EndpointRow>::new().is(EndpointRowColumn::Provider, provider)?,
+    let endpoints = Consistent::<EndpointRecord>::matching(
+        &Where::<EndpointRecord>::new().is(EndpointRecordColumn::Provider, provider)?,
     )?;
     Ok(endpoints
         .iter()
@@ -83,13 +83,13 @@ pub(crate) fn marked_insecure(provider: &str, url: &str) -> Result<bool> {
 }
 
 #[cfg(test)]
-pub(crate) fn endpoint(provider: &str, routes: &str, insecure: bool, enabled: bool) -> EndpointRow {
-    EndpointRow {
+pub(crate) fn endpoint(provider: &str, routes: &str, insecure: bool) -> EndpointRecord {
+    EndpointRecord {
         id: provider.to_owned(),
         provider: provider.to_owned(),
         name: "n".to_owned(),
         routes: routes.to_owned(),
-        enabled,
+        enabled: true,
         auth_principal: None,
         insecure: Some(insecure),
         created_at: None,
@@ -99,27 +99,29 @@ pub(crate) fn endpoint(provider: &str, routes: &str, insecure: bool, enabled: bo
 }
 
 #[cfg(test)]
-pub(crate) fn with_endpoints<R>(rows: &[EndpointRow], f: impl FnOnce() -> R) -> R {
+pub(crate) fn with_endpoints<R>(rows: &[EndpointRecord], f: impl FnOnce() -> R) -> R {
     let db = tempfile::NamedTempFile::new().unwrap();
     db::consistent::testing::solo();
     db::with_thread_db_path(db.path(), || {
         for row in rows {
-            Consistent::<EndpointRow>::insert(row).unwrap();
+            Consistent::<EndpointRecord>::insert(row).unwrap();
         }
         f()
     })
 }
 
 #[cfg(test)]
-pub(crate) fn change_endpoint(provider: &str, change: impl FnOnce(&mut EndpointRow)) {
-    let mut row = Consistent::<EndpointRow>::get(provider).unwrap().unwrap();
+pub(crate) fn change_endpoint(provider: &str, change: impl FnOnce(&mut EndpointRecord)) {
+    let mut row = Consistent::<EndpointRecord>::get(provider)
+        .unwrap()
+        .unwrap();
     change(&mut row);
-    Consistent::<EndpointRow>::update(&row).unwrap();
+    Consistent::<EndpointRecord>::update(&row).unwrap();
 }
 
 #[cfg(test)]
 pub(crate) fn with_marked<R>(principal: &str, routes: &str, f: impl FnOnce() -> R) -> R {
-    with_endpoints(&[endpoint(principal, routes, true, true)], f)
+    with_endpoints(&[endpoint(principal, routes, true)], f)
 }
 
 #[cfg(test)]
@@ -128,8 +130,8 @@ mod tests {
 
     const ROUTES: &str = r#"[{"kind":"lan_v4","scheme":"https","value":"10.0.0.9","port":8006}]"#;
 
-    fn with(provider: &str, routes: &str, insecure: bool, enabled: bool, checks: impl FnOnce()) {
-        with_endpoints(&[endpoint(provider, routes, insecure, enabled)], checks);
+    fn with(row: EndpointRecord, checks: impl FnOnce()) {
+        with_endpoints(&[row], checks);
     }
 
     fn allows(provider: &str, url: &str) -> bool {
@@ -138,7 +140,7 @@ mod tests {
 
     #[test]
     fn matches_an_admin_marked_route() {
-        with("pve", ROUTES, true, true, || {
+        with(endpoint("pve", ROUTES, true), || {
             assert!(allows("pve", "https://10.0.0.9:8006/api2/json"));
             assert!(allows("pve", "wss://10.0.0.9:8006/ws"));
             assert!(!allows("pve", "http://10.0.0.9:8006/"));
@@ -152,21 +154,28 @@ mod tests {
 
     #[test]
     fn refuses_unmarked_or_disabled_endpoints() {
-        with("pve", ROUTES, false, true, || {
+        with(endpoint("pve", ROUTES, false), || {
             assert!(!allows("pve", "https://10.0.0.9:8006/"));
         });
-        with("pve", ROUTES, true, false, || {
-            assert!(!allows("pve", "https://10.0.0.9:8006/"));
-        });
+        with(
+            EndpointRecord {
+                enabled: false,
+                ..endpoint("pve", ROUTES, true)
+            },
+            || {
+                assert!(!allows("pve", "https://10.0.0.9:8006/"));
+            },
+        );
     }
 
     #[test]
     fn portless_route_defaults_to_its_scheme_port() {
         with(
-            "svc",
-            r#"[{"kind":"fqdn","scheme":"https","value":"Svc.Lan"}]"#,
-            true,
-            true,
+            endpoint(
+                "svc",
+                r#"[{"kind":"fqdn","scheme":"https","value":"Svc.Lan"}]"#,
+                true,
+            ),
             || {
                 assert!(allows("svc", "https://svc.lan/"));
                 assert!(allows("svc", "wss://svc.lan:443/"));
@@ -174,10 +183,11 @@ mod tests {
             },
         );
         with(
-            "svc",
-            r#"[{"kind":"fqdn","scheme":"https","value":"svc.lan","port":443}]"#,
-            true,
-            true,
+            endpoint(
+                "svc",
+                r#"[{"kind":"fqdn","scheme":"https","value":"svc.lan","port":443}]"#,
+                true,
+            ),
             || {
                 assert!(allows("svc", "https://svc.lan/"));
             },
@@ -187,10 +197,11 @@ mod tests {
     #[test]
     fn ipv6_literal_route_matches_bracketed_url() {
         with(
-            "pve",
-            r#"[{"kind":"lan_v6","scheme":"https","value":"::1","port":8006}]"#,
-            true,
-            true,
+            endpoint(
+                "pve",
+                r#"[{"kind":"lan_v6","scheme":"https","value":"::1","port":8006}]"#,
+                true,
+            ),
             || {
                 assert!(allows("pve", "https://[::1]:8006/"));
                 assert!(!allows("pve", "https://[::2]:8006/"));
@@ -201,10 +212,11 @@ mod tests {
     #[test]
     fn disabled_route_in_enabled_endpoint_is_ignored() {
         with(
-            "pve",
-            r#"[{"kind":"lan_v4","scheme":"https","value":"10.0.0.9","port":8006,"enabled":false}]"#,
-            true,
-            true,
+            endpoint(
+                "pve",
+                r#"[{"kind":"lan_v4","scheme":"https","value":"10.0.0.9","port":8006,"enabled":false}]"#,
+                true,
+            ),
             || assert!(!allows("pve", "https://10.0.0.9:8006/")),
         );
     }

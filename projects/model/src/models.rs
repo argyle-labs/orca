@@ -661,15 +661,19 @@ mod tests {
             ("http://up".into(), Ok(vec!["llama3".into()])),
         ];
         let ids = |r: &ModelRow| -> Vec<String> {
-            health(r, None).findings.into_iter().map(|f| f.id).collect()
+            health(r, None)
+                .findings
+                .into_iter()
+                .map(|f| f.kind.0)
+                .collect()
         };
         assert_eq!(
             ids(&row(ModelProvider::Ollama, "http://down", "llama3")),
-            vec!["models.backend_unreachable"]
+            vec!["backend-unreachable"]
         );
         assert_eq!(
             ids(&row(ModelProvider::Ollama, "http://up", "qwen3")),
-            vec!["models.not_served"]
+            vec!["not-served"]
         );
         assert!(ids(&row(ModelProvider::Ollama, "http://up", "llama3")).is_empty());
         assert!(ids(&row(ModelProvider::Ollama, "http://unprobed", "x")).is_empty());

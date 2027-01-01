@@ -384,10 +384,7 @@ fn insecure_logins_enabled() -> bool {
     crate::settings::flag(INSECURE_LOGIN_SETTING, "true")
 }
 
-fn login_transport(
-    ctx: &ToolCtx,
-    insecure_ok: bool,
-) -> anyhow::Result<LoginTransport> {
+fn login_transport(ctx: &ToolCtx, insecure_ok: bool) -> anyhow::Result<LoginTransport> {
     let transport = LoginTransport::of(ctx.transport().as_ref());
     if transport.insecure() && !insecure_ok && !insecure_logins_enabled() {
         return Err(OrcaError::forbidden(
@@ -431,9 +428,7 @@ pub(crate) fn client_ip(
 }
 
 pub(crate) fn client_key(ctx: &ToolCtx) -> String {
-    crate::client_addr::throttle_key(
-        client_ip(ctx, &crate::client_addr::TrustedProxies::load()).ip,
-    )
+    crate::client_addr::throttle_key(client_ip(ctx, &crate::client_addr::TrustedProxies::load()).ip)
 }
 
 pub(crate) fn throttled(ctx: &ToolCtx, msg: &str, retry_after_secs: u64) -> anyhow::Error {
@@ -656,10 +651,7 @@ pub(crate) fn host_sign_in_allowed(ctx: &ToolCtx) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn start_host_session(
-    ctx: &ToolCtx,
-    user: SessionUser<'_>,
-) -> anyhow::Result<OrcaSession> {
+fn start_host_session(ctx: &ToolCtx, user: SessionUser<'_>) -> anyhow::Result<OrcaSession> {
     host_sign_in_allowed(ctx)?;
     let sid = new_session_id();
     let now = utils::time::now();
@@ -673,9 +665,7 @@ fn start_host_session(
     Ok(session)
 }
 
-fn native_authorize(
-    draft: &SessionDraft,
-) -> anyhow::Result<crate::native_signin::NativeAuthorize> {
+fn native_authorize(draft: &SessionDraft) -> anyhow::Result<crate::native_signin::NativeAuthorize> {
     let (Some(redirect_uri), Some(state), Some(code_challenge)) = (
         draft.redirect_uri.as_deref(),
         draft.state.as_deref(),
@@ -721,8 +711,8 @@ fn redeem_code(
             return Err(OrcaError::invalid(e.to_string()).into());
         }
     };
-    let user = find_user(&grant.user_id)?
-        .ok_or_else(|| OrcaError::invalid("user no longer exists"))?;
+    let user =
+        find_user(&grant.user_id)?.ok_or_else(|| OrcaError::invalid("user no longer exists"))?;
     start_client_session(
         ctx,
         SessionUser {
@@ -1175,11 +1165,7 @@ fn session_for_action(
     Ok((sid, caller))
 }
 
-fn password_matches(
-    ctx: &ToolCtx,
-    username: &str,
-    password: &str,
-) -> anyhow::Result<()> {
+fn password_matches(ctx: &ToolCtx, username: &str, password: &str) -> anyhow::Result<()> {
     let ip = client_key(ctx);
     match crate::login::verify_credentials(&ip, username, password)? {
         crate::login::VerifyOutcome::Verified(_) => Ok(()),
@@ -1247,9 +1233,7 @@ fn code_of(body: &SecondFactorProof) -> anyhow::Result<&str> {
 
 fn code_accepted(user_id: &str, body: &SecondFactorProof) -> anyhow::Result<bool> {
     match body.method {
-        SecondFactorMethod::Totp => {
-            crate::second_factor::totp_accepted(user_id, code_of(body)?)
-        }
+        SecondFactorMethod::Totp => crate::second_factor::totp_accepted(user_id, code_of(body)?),
         SecondFactorMethod::RecoveryCode => crate::recovery_codes::redeem(user_id, code_of(body)?),
         SecondFactorMethod::Passkey => Ok(false),
     }

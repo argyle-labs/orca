@@ -22,6 +22,7 @@ Create sessions; `dryRun` returns the plan.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `approvalClient` | `LoginClient or null` | no | The client starting a `host` sign-in by approval, shown on the approval page. One of: `cli`, `mcp`, `rest`. |
 | `ceremony` | `string or null` | no | The ceremony `begin` returned. |
 | `client` | `string or null` | no | The client a `client` session or `native` sign-in is for. |
 | `code` | `string or null` | no | The one-time code of a native sign-in. |
@@ -33,6 +34,7 @@ Create sessions; `dryRun` returns the plan.
 | `kind` | `SessionKind` | yes | How a session is signed in: `web` sets the browser cookie, `client` returns a Bearer token for a named client, `native` returns the one-time-code redirect of a native sign-in, `code` redeems that code with the PKCE verifier, `host` writes this host's CLI session, and `passkey` signs in with a passkey and sets the browser cookie. One of: `web`, `client`, `native`, `code`, `host`, `passkey`. |
 | `password` | `string or null` | no | Write-only: it is never returned. |
 | `phase` | `PasskeyPhase or null` | no | A `passkey` sign-in's phase. One of: `begin`, `finish`. |
+| `pollSecret` | `string or null` | no | The `pollSecret` an approval start returned; waiting on its `code` needs it. |
 | `redirectUri` | `string or null` | no | A native redirect on the allowlist (`auth.native_redirect_uris`). |
 | `state` | `string or null` | no | 1-256 URL-unreserved characters, echoed on the redirect. |
 | `username` | `string or null` | no |  |
@@ -109,6 +111,7 @@ Read sessions.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `approval` | `LoginApprovalPrompt or null` | no | A `host` sign-in's start: where to approve it and the code to match; the user fields are empty. |
 | `challenge` | `PasskeyChallenge or null` | no | A `passkey` sign-in's `begin`: the ceremony to finish; the user fields are empty. |
 | `client` | `string or null` | no | The client a `client` or `code` session is bound to. |
 | `clientVerified` | `boolean` | no | The client was named by a native sign-in, not by the caller. |
@@ -351,6 +354,18 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 | `risk` | `Risk` | no | Ordered `Low < Medium < High`. Only `High` is ever declared explicitly; derivation never produces it. One of: `low`, `medium`, `high`. |
 | `summary` | `string` | yes | One-line human summary of the intent. |
 | `tool` | `string` | yes | Canonical `<domain>.<verb>` name of the tool that was planned. |
+
+### `LoginApprovalPrompt`
+
+A sign-in waiting for approval: open `url` in a signed-in browser and approve it if it shows `code`.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `client` | `LoginClient` | yes | The client asking for a sign-in by approval. One of: `cli`, `mcp`, `rest`. |
+| `code` | `string` | yes | Pass it back as `code` to wait for the answer. |
+| `expiresAt` | `string` | yes |  |
+| `pollSecret` | `string` | yes | Pass it back as `pollSecret` with `code`; only its holder receives the session. |
+| `url` | `string` | yes |  |
 
 ### `PasskeyChallenge`
 

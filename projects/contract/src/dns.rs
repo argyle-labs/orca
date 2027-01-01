@@ -128,6 +128,7 @@ pub async fn dispatch_op(provider: &dyn DnsProvider, op: &str, args: JsonRpcValu
     }
 }
 
+#[derive(Debug)]
 pub struct DnsRoutes<P>(pub P);
 
 impl<P: DnsProvider> RouteRealizer for DnsRoutes<P> {

@@ -3,8 +3,8 @@ use db::mesh as pdb;
 use rusqlite::Connection;
 use std::path::Path;
 
-use db::mesh::{ca_fp, known_cas, ranks, verified_rank};
 pub(crate) use db::mesh::{apply_own_revocation, is_registered_secure, is_revoked};
+use db::mesh::{ca_fp, known_cas, ranks, verified_rank};
 
 struct Signer {
     key: String,
@@ -56,7 +56,7 @@ pub(crate) fn grant(conn: &Connection, pki: &Path, member_id: &str) -> Result<()
     record(&signer, member_id, pdb::SECURE_GRANTED)
 }
 
-pub(crate) fn revoke(conn: &Connection, pki: &Path, member_id: &str) -> Result<()> {
+pub(crate) fn revoke(pki: &Path, member_id: &str) -> Result<()> {
     record(&signer(pki)?, member_id, pdb::SECURE_REVOKED)
 }
 
@@ -219,7 +219,7 @@ mod tests {
         in_db(|c, pki| {
             grant(c, pki, "m1").unwrap();
             assert!(may_receive_ca_material(c, pki, "m1", true));
-            revoke(c, pki, "m1").unwrap();
+            revoke(pki, "m1").unwrap();
             assert!(!may_receive_ca_material(c, pki, "m1", true));
             assert!(is_revoked(c, pki, "m1"));
         });
@@ -230,7 +230,7 @@ mod tests {
     fn a_revoked_holder_cannot_re_grant_itself_with_the_key_it_kept() {
         in_db(|c, pki| {
             grant(c, pki, "m1").unwrap();
-            revoke(c, pki, "m1").unwrap();
+            revoke(pki, "m1").unwrap();
             record(&signer(pki).unwrap(), "m1", pdb::SECURE_GRANTED).unwrap();
             assert!(!is_registered_secure(c, pki, "m1"));
             let err = grant(c, pki, "m1").unwrap_err();
@@ -244,7 +244,7 @@ mod tests {
         in_db(|c, pki| {
             grant(c, pki, "m1").unwrap();
             grant(c, pki, "m2").unwrap();
-            revoke(c, pki, "m1").unwrap();
+            revoke(pki, "m1").unwrap();
             pki::rotate_mesh_ca(pki).unwrap();
             resign_all(c, pki).unwrap();
             pki::drop_mesh_ca_previous(pki).unwrap();
@@ -263,7 +263,7 @@ mod tests {
             ensure_self_registered(c, pki, "me").unwrap();
             assert!(is_registered_secure(c, pki, "me"));
             assert!(!apply_own_revocation(c, pki, "me").unwrap());
-            revoke(c, pki, "me").unwrap();
+            revoke(pki, "me").unwrap();
             assert!(apply_own_revocation(c, pki, "me").unwrap());
             assert!(!pdb::get_secure(c).unwrap());
         });
@@ -310,7 +310,7 @@ mod tests {
     #[serial_test::serial(env)]
     fn a_registry_row_is_never_rewritten_or_deleted() {
         in_db(|c, pki| {
-            revoke(c, pki, "m1").unwrap();
+            revoke(pki, "m1").unwrap();
             let original = pdb::registry_entries(c).unwrap();
             let mut rewrite = original[0].clone();
             rewrite.state = pdb::SECURE_GRANTED.into();

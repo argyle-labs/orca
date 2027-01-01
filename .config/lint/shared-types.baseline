@@ -13,7 +13,6 @@ EnvVar: orca-contract orca-deploy-target
 Event: orca-notifications orca-plugin-toolkit
 ExecOutput: orca-container-runtime orca-contract
 Field: orca-notifications orca-plugin-toolkit-build
-Finding: orca-contract orca-system-ops
 Frame: orca-plugin-proto orca-system-storage
 Health: orca-contract orca-server orca-storage
 IdArg: orca-container-runtime orca-storage
@@ -28,7 +27,7 @@ Notification: orca-notifications orca-wire
 OpenApiSpecRow: orca-db orca-plugin-toolkit
 Page: orca-contract orca-db
 Param: orca-openapi orca-plugin-toolkit-build
-Pending: orca-media orca-replicate orca-system-storage
+Pending: orca-media orca-system-storage
 Plan: orca-spec orca-system-storage
 PluginRow: orca-db orca-plugin-toolkit
 Provider: orca-media orca-model orca-storage
@@ -37,7 +36,6 @@ Registry: orca-plugin-loader orca-spec
 Request: orca-plugin-toolkit orca-wire orca-wol
 RequestBuilder: orca-net orca-plugin-toolkit
 Response: orca-net orca-plugin-toolkit
-Retention: orca-contract orca-system-ops
 Risk: orca-contract orca-storage
 Route: orca-mesh orca-notifications orca-utils
 Sample: orca-db orca-storage
@@ -47,9 +45,7 @@ ServerRow: orca-mcp orca-plugin-toolkit
 Session: orca-auth orca-contract orca-conversation orca-plugin-loader
 Severity: orca-contract orca-notifications
 Share: orca-storage orca-system-storage
-State: orca-auth orca-notifications
 Target: orca-deploy-target orca-mesh orca-plugin-loader
 ToolCall: orca-contract orca-plugin-proto
 ToolDef: orca-contract orca-plugin-abi orca-plugin-proto
-Verdict: orca-media orca-replicate
 VerifyOutcome: orca-auth orca-contract

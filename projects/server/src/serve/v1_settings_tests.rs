@@ -10,7 +10,9 @@ use contract::config::Config;
 use contract::resource::{Method, ResourceDecl};
 use rollout::settings::Settings;
 use tool_registry::cli::{DaemonEndpoint, exec_gated, parse_op_args};
-use tool_registry::resource::{DeleteTool, GetTool, PatchTool, cli_op, openapi, rest_routes};
+use tool_registry::resource::{
+    DeleteArgs, DeleteTool, GetTool, PatchTool, cli_op, openapi, rest_routes,
+};
 use tower::ServiceExt as _;
 use utils::json::JsonRpcValue;
 
@@ -342,9 +344,15 @@ async fn the_factory_rejects_a_method_the_resource_did_not_declare() {
         assert!(!dispatch::tool_exists(Settings::TOOLS.of(method).name));
     }
     let ctx = Channels::new().ctx;
-    let refused = DeleteTool::<Settings>::run(Singleton {}, &ctx)
-        .await
-        .unwrap_err();
+    let refused = DeleteTool::<Settings>::run(
+        DeleteArgs {
+            key: Singleton {},
+            options: Singleton {},
+        },
+        &ctx,
+    )
+    .await
+    .unwrap_err();
     let oe = refused.downcast_ref::<contract::OrcaError>().unwrap();
     assert_eq!(oe.code.as_deref(), Some("method.undeclared"));
 }

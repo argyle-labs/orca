@@ -117,7 +117,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("notify-bridge.db");
         db::with_thread_db_path(&path, || {
-            db::Db::process().write(|_| Ok(())).expect("open temp db");
+            db::pool::Db::process()
+                .write(|_| Ok(()))
+                .expect("open temp db");
             f()
         })
     }

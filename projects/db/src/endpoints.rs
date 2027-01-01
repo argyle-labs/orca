@@ -11,7 +11,7 @@
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "endpoints", key = "id")]
-pub struct EndpointRow {
+pub struct EndpointRecord {
     pub id: String,
     pub provider: String,
     pub name: String,

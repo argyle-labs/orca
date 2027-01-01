@@ -19,12 +19,10 @@ fn agent_pin_key(agent: &str) -> String {
 
 pub fn set_agent_model(agent: &str, model_id: Option<&str>) -> Result<()> {
     let key = agent_pin_key(agent);
-    db::pool::Db::process()?.write(|_| {
-        model_id.map_or_else(
-            || settings::delete(&key).map(|_| ()),
-            |id| settings::set(&key, id),
-        )
-    })
+    model_id.map_or_else(
+        || settings::delete(&key).map(|_| ()),
+        |id| settings::set(&key, id),
+    )
 }
 
 pub fn get_agent_model(agent: &str) -> Result<Option<String>> {

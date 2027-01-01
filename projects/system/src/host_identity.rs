@@ -210,6 +210,7 @@ fn make_row(kind: &str, value: String, source: &str) -> HostAddressingRow {
     }
 }
 
+#[must_use]
 pub fn detect_all() -> Vec<HostAddressingRow> {
     let mut out = Vec::new();
     let setting = |key: &str| settings::get(key);
