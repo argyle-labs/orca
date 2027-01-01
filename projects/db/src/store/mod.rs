@@ -16,6 +16,19 @@ use crate::table::{Changeable, ColumnName, Columns, Listing, TableKey, TableRow,
 
 pub use crate::table::relations::References;
 
+pub mod blob;
+mod cache;
+mod mixed;
+pub mod quota;
+mod record;
+pub mod secret;
+
+pub use blob::{BlobRef, Blobs};
+pub use mixed::{Mixed, atomically, replay_outbox, use_outbox};
+pub use quota::{Pressure, Quota, Usage, pressure, set_budget, usage};
+pub use record::Record;
+pub use secret::Secret;
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("not found")]
@@ -57,6 +70,7 @@ impl From<rusqlite::Error> for StoreError {
 pub enum StoreKind {
     Persistent,
     Ephemeral,
+    Cache,
     Replicated,
 }
 
@@ -79,11 +93,16 @@ pub enum Ephemeral {}
 #[derive(Debug, Clone, Copy)]
 pub enum Replicated {}
 
+#[derive(Debug, Clone, Copy)]
+pub enum Cache {}
+
 pub trait Stored: TableRow + Columns + Changeable + DeclaredTable {
     type Kind: Kind;
     const TABLES: &'static [&'static str];
     const SEARCH: &'static [&'static str] = &[];
     const CAP: usize = 0;
+    const QUOTA: Quota = Quota::rows(Self::CAP);
+    const CACHED: bool = false;
 
     fn validate(&self) -> Result<(), String> {
         Ok(())
@@ -183,6 +202,7 @@ fn in_memory<X>(
     f: impl FnOnce(&Scope<'_>) -> StoreResult<X>,
 ) -> StoreResult<X> {
     let Memory { conn, created } = memory;
+    quota::evict_in_memory(conn, quota::due());
     let scope = Scope::new(Tx::on(conn), Mode::Ephemeral(RefCell::new(created)));
     if !atomic {
         return f(&scope);
@@ -192,12 +212,27 @@ fn in_memory<X>(
         Ok(out) => {
             conn.execute_batch("COMMIT")?;
             announce(&scope.touched);
+            let charges = scope.charges.take();
+            drop(scope);
+            quota::settle(conn, charges);
             Ok(out)
         }
         Err(e) => {
             conn.execute_batch("ROLLBACK")?;
             Err(e)
         }
+    }
+}
+
+impl Kind for Cache {
+    const KIND: StoreKind = StoreKind::Cache;
+
+    fn reading<X>(f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X> {
+        on_memory(false, f)
+    }
+
+    fn atomically<X>(f: impl FnOnce(&Scope<'_>) -> StoreResult<X>) -> StoreResult<X> {
+        on_memory(true, f)
     }
 }
 
@@ -269,6 +304,7 @@ pub struct Scope<'a> {
     tx: Tx<'a>,
     mode: Mode<'a>,
     touched: RefCell<Vec<&'static str>>,
+    charges: RefCell<Vec<quota::Charge>>,
 }
 
 impl std::fmt::Debug for Scope<'_> {
@@ -307,6 +343,7 @@ impl<'a> Scope<'a> {
             tx,
             mode,
             touched: RefCell::new(Vec::new()),
+            charges: RefCell::new(Vec::new()),
         }
     }
 
@@ -321,7 +358,11 @@ impl<'a> Scope<'a> {
                         .execute_batch(&crate::schema::create_sql(&U::SCHEMA))?;
                     created.insert(U::TABLE);
                 }
-                StoreKind::Ephemeral
+                if U::Kind::KIND == StoreKind::Cache {
+                    StoreKind::Cache
+                } else {
+                    StoreKind::Ephemeral
+                }
             }
             Mode::Replicated(_) => StoreKind::Replicated,
         };
@@ -336,19 +377,25 @@ impl<'a> Scope<'a> {
         }
     }
 
-    fn wrote<U: Stored>(&self) -> StoreResult<()> {
-        if matches!(self.mode, Mode::Ephemeral(_)) && U::CAP > 0 {
-            let cap = i64::try_from(U::CAP).unwrap_or(i64::MAX);
-            self.tx.conn().execute(
-                &format!(
-                    "DELETE FROM {t} WHERE rowid NOT IN (SELECT rowid FROM {t} ORDER BY rowid DESC LIMIT ?1)",
-                    t = U::TABLE
-                ),
-                [cap],
-            )?;
+    const fn in_memory(&self) -> bool {
+        matches!(self.mode, Mode::Ephemeral(_))
+    }
+
+    fn wrote<U: Stored>(&self, row: &U) -> StoreResult<()> {
+        if self.in_memory() {
+            self.charges.borrow_mut().push(quota::Charge::kept::<U>(row)?);
         }
         self.touched.borrow_mut().push(U::TABLE);
         Ok(())
+    }
+
+    fn forgot<U: Stored>(&self, key: Vec<Value>) {
+        if self.in_memory() {
+            self.charges
+                .borrow_mut()
+                .push(quota::Charge::dropped::<U>(key));
+        }
+        self.touched.borrow_mut().push(U::TABLE);
     }
 
     fn staged(&self) -> Option<std::cell::RefMut<'_, Batch>> {
@@ -360,7 +407,11 @@ impl<'a> Scope<'a> {
 
     pub fn get<U: Stored, K: TableKey + ?Sized>(&self, key: &K) -> StoreResult<Option<U>> {
         self.holds::<U>()?;
-        Ok(self.tx.get::<U, K>(key)?)
+        let row = self.tx.get::<U, K>(key)?;
+        if self.in_memory() && row.is_some() {
+            quota::touch(quota::Space::Memory, U::TABLE, &key.values()?);
+        }
+        Ok(row)
     }
 
     pub fn find<U: Stored>(&self, filter: &Filter<U>) -> StoreResult<Vec<U>> {
@@ -398,7 +449,7 @@ impl<'a> Scope<'a> {
         }
     }
 
-    pub fn insert<U: Stored>(&self, row: &U) -> StoreResult<()> {
+    pub fn create<U: Stored>(&self, row: &U) -> StoreResult<()> {
         self.holds::<U>()?;
         valid(row)?;
         if let Some(mut batch) = self.staged() {
@@ -407,17 +458,17 @@ impl<'a> Scope<'a> {
         if !self.tx.insert_new(row)? {
             return Err(StoreError::Conflict);
         }
-        self.wrote::<U>()
+        self.wrote(row)
     }
 
-    pub fn put<U: Stored>(&self, row: &U) -> StoreResult<()> {
+    pub fn save<U: Stored>(&self, row: &U) -> StoreResult<()> {
         self.holds::<U>()?;
         valid(row)?;
         if let Some(mut batch) = self.staged() {
             return Ok(batch.upsert(row)?);
         }
         self.tx.upsert(row)?;
-        self.wrote::<U>()
+        self.wrote(row)
     }
 
     pub fn update<U: Stored, K: TableKey + ?Sized>(
@@ -438,7 +489,7 @@ impl<'a> Scope<'a> {
             .update_returning::<U, K>(key, changes)?
             .ok_or(StoreError::NotFound)?;
         valid(&row)?;
-        self.wrote::<U>()?;
+        self.wrote(&row)?;
         Ok(row)
     }
 
@@ -452,7 +503,9 @@ impl<'a> Scope<'a> {
             return Ok(true);
         }
         let deleted = self.tx.delete::<U, K>(key)?;
-        self.wrote::<U>()?;
+        if deleted {
+            self.forgot::<U>(key.values()?);
+        }
         Ok(deleted)
     }
 
@@ -466,13 +519,21 @@ impl<'a> Scope<'a> {
             }
             return Ok(rows.len());
         }
+        let doomed = if self.in_memory() {
+            self.find(filter)?
+        } else {
+            Vec::new()
+        };
         let (clause, values) = filter.clause()?;
         let deleted = self
             .tx
             .conn()
             .prepare_cached(&format!("DELETE FROM {}{clause}", U::TABLE))?
             .execute(rusqlite::params_from_iter(values))?;
-        self.wrote::<U>()?;
+        for row in &doomed {
+            self.forgot::<U>(row.key()?);
+        }
+        self.touched.borrow_mut().push(U::TABLE);
         Ok(deleted)
     }
 
@@ -705,6 +766,13 @@ impl<T: Stored> Store<T> {
     }
 
     pub fn get<K: TableKey + ?Sized>(key: &K) -> StoreResult<Option<T>> {
+        if T::CACHED {
+            return cache::read_through::<T>(&key.values()?, || Self::fetch(key));
+        }
+        Self::fetch(key)
+    }
+
+    fn fetch<K: TableKey + ?Sized>(key: &K) -> StoreResult<Option<T>> {
         if T::Kind::KIND == StoreKind::Replicated {
             return Ok(consistent::Consistent::<T>::get(key)?);
         }
@@ -736,11 +804,11 @@ impl<T: Stored> Store<T> {
     }
 
     pub fn insert(row: &T) -> StoreResult<()> {
-        T::Kind::atomically(|s| s.insert(row))
+        T::Kind::atomically(|s| s.create(row))
     }
 
     pub fn put(row: &T) -> StoreResult<()> {
-        T::Kind::atomically(|s| s.put(row))
+        T::Kind::atomically(|s| s.save(row))
     }
 
     pub fn update<K: TableKey + ?Sized>(key: &K, changes: &T::Changes) -> StoreResult<T> {
@@ -821,5 +889,4 @@ pub fn apply_hook<T: Invariants>(conn: &Connection) {
 }
 
 #[cfg(test)]
-#[path = "store_tests.rs"]
 mod tests;

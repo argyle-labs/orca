@@ -158,9 +158,9 @@ fn atomically_rolls_back_every_write_when_one_fails() {
     in_db(|| {
         Store::<Shelf>::put(&shelf("keep", "Kept")).unwrap();
         let failed = Store::<Shelf>::atomically(|s| {
-            s.put(&shelf("new", "New"))?;
+            s.save(&shelf("new", "New"))?;
             s.delete::<Shelf, _>("keep")?;
-            s.insert(&shelf("new", "Twice"))
+            s.create(&shelf("new", "Twice"))
         });
         assert!(matches!(failed, Err(StoreError::Conflict)));
         assert_eq!(Store::<Shelf>::get("new").unwrap(), None);
@@ -217,5 +217,136 @@ fn replicated_writes_go_through_consensus_and_honour_admit() {
         assert_eq!(Store::<Ledger>::get("bad").unwrap(), None);
         assert!(Store::<Ledger>::delete("l").unwrap());
         assert_eq!(Store::<Ledger>::count(&Filter::all()).unwrap(), 0);
+    });
+}
+
+#[orca::object(table = "store_sessions")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Session {
+    #[orca(key)]
+    id: String,
+    user: String,
+}
+
+impl super::Stored for Session {
+    type Kind = super::Cache;
+    const TABLES: &'static [&'static str] = &["store_sessions"];
+    const QUOTA: super::Quota = super::Quota::rows(0).ttl(std::time::Duration::ZERO);
+}
+
+#[orca::object(table = "store_profiles")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Profile {
+    #[orca(key)]
+    id: String,
+    name: String,
+    token: super::Secret<String>,
+}
+
+impl super::Stored for Profile {
+    type Kind = super::Persistent;
+    const TABLES: &'static [&'static str] = &["store_profiles"];
+    const CACHED: bool = true;
+}
+
+fn in_store_db(test: impl FnOnce()) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orca.db");
+    let conn = crate::open_unencrypted(&path).unwrap();
+    for schema in [
+        &<Shelf as crate::schema::DeclaredTable>::SCHEMA,
+        &<Ledger as crate::schema::DeclaredTable>::SCHEMA,
+        &<Profile as crate::schema::DeclaredTable>::SCHEMA,
+    ] {
+        conn.execute_batch(&crate::schema::create_sql(schema))
+            .unwrap();
+    }
+    drop(conn);
+    crate::with_thread_db_path(&path, test);
+}
+
+#[test]
+fn methods_live_on_the_type_and_save_upserts_while_create_refuses() {
+    use super::Record;
+    in_db(|| {
+        shelf("r", "One").save().unwrap();
+        shelf("r", "Two").save().unwrap();
+        assert!(matches!(shelf("r", "Three").create(), Err(StoreError::Conflict)));
+        assert_eq!(Shelf::get("r").unwrap().map(|s| s.label), Some("Two".to_owned()));
+        assert_eq!(Shelf::count(&Filter::all()).unwrap(), 1);
+        assert!(Shelf::delete("r").unwrap());
+    });
+}
+
+#[test]
+fn a_cache_kind_row_past_its_ttl_is_gone() {
+    use super::Record;
+    Session {
+        id: "s".to_owned(),
+        user: "u".to_owned(),
+    }
+    .save()
+    .unwrap();
+    assert_eq!(Session::get("s").unwrap(), None);
+}
+
+#[test]
+fn secret_fields_are_sealed_at_rest_redacted_and_revealed_on_request() {
+    use super::Record;
+    super::secret::testing::sealing();
+    in_store_db(|| {
+        let profile = Profile {
+            id: "p".to_owned(),
+            name: "n".to_owned(),
+            token: super::Secret::seal(&"hunter2".to_owned()).unwrap(),
+        };
+        profile.save().unwrap();
+        assert!(!format!("{profile:?}").contains("hunter2"));
+        assert_eq!(serde_json::to_string(&profile.token).unwrap(), "\"<sealed>\"");
+        let raw: Vec<u8> = crate::table::reading(|tx| {
+            Ok(tx
+                .conn()
+                .query_row("SELECT token FROM store_profiles", [], |r| r.get(0))?)
+        })
+        .unwrap();
+        assert!(!raw.windows(7).any(|w| w == b"hunter2"));
+        let back = Profile::get("p").unwrap().unwrap();
+        assert!(super::cache::cached("store_profiles", &[rusqlite::types::Value::Text("p".to_owned())]));
+        assert_eq!(back.token.reveal("test").unwrap(), "hunter2");
+    });
+}
+
+#[test]
+fn atomically_mixes_kinds_replicated_first_then_local() {
+    use super::Record;
+    crate::consistent::testing::solo();
+    in_store_db(|| {
+        let outbox = tempfile::tempdir().unwrap();
+        super::use_outbox(outbox.path()).unwrap();
+        super::atomically(|s| {
+            s.save(&Ledger {
+                id: "m".to_owned(),
+                amount: 1,
+            })?;
+            s.save(&shelf("m", "Mixed"))?;
+            s.save(&Recent {
+                id: "mixed".to_owned(),
+                seen: 1,
+            })
+        })
+        .unwrap();
+        assert!(Ledger::get("m").unwrap().is_some());
+        assert!(Shelf::get("m").unwrap().is_some());
+        assert!(Recent::get("mixed").unwrap().is_some());
+        let refused = super::atomically(|s| {
+            s.save(&Ledger {
+                id: "n".to_owned(),
+                amount: -1,
+            })?;
+            s.save(&shelf("n", "Never"))
+        });
+        assert!(refused.is_err());
+        assert_eq!(Shelf::get("n").unwrap(), None);
+        assert_eq!(super::replay_outbox().unwrap(), 0);
     });
 }
