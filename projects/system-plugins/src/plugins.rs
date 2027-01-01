@@ -3,17 +3,15 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::Result;
 use contract::api::Mutation;
-use contract::paging::{Page, PageParams};
 use contract::resource::{
-    BroadcastChanges, ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, SubList,
-    SubResource, SubResourceDecl, Watchable,
+    BroadcastChanges, ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, SubResource,
+    SubResourceDecl, Watchable,
 };
 use contract::{OrcaError, ToolCtx};
 use system::fleet::PluginFleetUpdateHook;
 use tokio::sync::broadcast;
 use utils::BoxFuture;
 use utils::id::Id;
-use utils::time::Timestamp;
 
 use crate::plugin_manager::{
     CatalogInstall, PluginDetailOutput, PluginLoadError, PluginLoadStatus, PluginUpdateArgs,
@@ -27,8 +25,7 @@ use crate::plugin_manager::{
     sort(name = PluginSortKey, description = "What a plugin list is ordered by."),
     resource = "plugins",
     verbs(list, get, create, patch, delete, watch),
-    sub(updates = PluginUpdates, data = PluginDataWrites),
-    sublist(data = PluginDataEntries),
+    sub(updates = PluginUpdates),
 )]
 pub struct Plugin {
     pub id: Id,
@@ -61,6 +58,11 @@ pub struct Plugin {
         description = "Cause and fixes when the plugin is installed but not loaded."
     )]
     pub remedy: Option<contract::Remedy>,
+    #[orca(
+        optional,
+        description = "The plugin's settings, shaped by the type it declares."
+    )]
+    pub settings: Option<contract::JsonAny>,
 }
 
 #[orca::object(args, no_default, description = "Address a plugin by id.")]
@@ -115,40 +117,16 @@ pub struct PluginChanges {
         description = "Update the plugin on this system to this version now."
     )]
     pub version: Option<String>,
-}
-
-#[orca::object(description = "One value a plugin stored.")]
-pub struct PluginDatum {
-    pub key: String,
-    #[orca(description = "The stored JSON, as text.")]
-    pub value: String,
-    pub updated_at: Timestamp,
-}
-
-#[orca::object(
-    args,
-    no_default,
-    description = "Set or remove one value a plugin stores."
-)]
-pub struct PluginDataWrite {
-    #[arg(long)]
-    pub key: String,
-    #[arg(long)]
+    #[arg(skip)]
     #[orca(
         optional,
-        description = "The JSON to store; omit it to remove the entry."
+        description = "Replace the plugin's settings; validated against the type it declares."
     )]
-    pub value: Option<String>,
+    pub settings: Option<contract::JsonAny>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct PluginUpdates;
-
-#[derive(Debug, Clone, Copy)]
-pub struct PluginDataWrites;
-
-#[derive(Debug, Clone, Copy)]
-pub struct PluginDataEntries;
 
 pub const KIND: &str = "plugins";
 
@@ -210,6 +188,7 @@ impl Plugin {
             pin,
             load_error: detail.load_error.clone(),
             remedy,
+            settings: None,
         }
     }
 
@@ -225,6 +204,7 @@ impl Plugin {
             pin: None,
             load_error: None,
             remedy: None,
+            settings: None,
         }
     }
 }
@@ -258,6 +238,12 @@ async fn every(ctx: &ToolCtx) -> Result<Vec<Plugin>> {
     }
     for row in &manifests {
         plugins.push(Plugin::registered(row, id_of(&row.id)?));
+    }
+    let mut settings = db::plugin_store::all_settings()?;
+    for plugin in &mut plugins {
+        plugin.settings = settings
+            .remove(&plugin.name)
+            .map(|s| contract::JsonAny(s.value));
     }
     Ok(plugins)
 }
@@ -396,6 +382,9 @@ impl Resource for Plugin {
                 let version = Some(pin.trim()).filter(|v| !v.is_empty());
                 hook.set_fleet_pin(&name, version, ctx).await?;
             }
+            if let Some(settings) = &changes.settings {
+                db::plugin_store::PluginStore::of(&name)?.set_settings(&settings.0)?;
+            }
             if let Some(version) = changes.version {
                 let update = PluginUpdateArgs {
                     version: Some(version),
@@ -447,66 +436,6 @@ impl SubResource for PluginUpdates {
             let value = plugin_update(&name_of(&key.id)?, body, ctx).await?;
             changed();
             Ok(Mutation::Applied { value })
-        })
-    }
-}
-
-impl SubResource for PluginDataWrites {
-    type Of = Plugin;
-    type Body = PluginDataWrite;
-    type Output = PluginDataWrite;
-
-    fn post(
-        key: PluginKey,
-        body: PluginDataWrite,
-        ctx: &ToolCtx,
-    ) -> BoxFuture<'_, Result<Mutation<PluginDataWrite>>> {
-        Box::pin(async move {
-            let name = name_of(&key.id)?;
-            if let Some(value) = &body.value {
-                serde_json::from_str::<utils::json::JsonRpcValue>(value)
-                    .map_err(|e| OrcaError::invalid_field("value", format!("not JSON: {e}")))?;
-            }
-            if ctx.dry_run() {
-                return Ok(Mutation::planned(
-                    Self::TOOL.name,
-                    Plugin::NAME,
-                    &name,
-                    format!("plugin `{name}` data `{}` would be written", body.key),
-                    "set",
-                ));
-            }
-            db::pool::Db::process().write(|c| match &body.value {
-                Some(value) => db::plugin_data::set(c, &name, &body.key, value),
-                None => db::plugin_data::delete(c, &name, &body.key).map(drop),
-            })?;
-            changed();
-            Ok(Mutation::Applied { value: body })
-        })
-    }
-}
-
-impl SubList for PluginDataEntries {
-    type Of = Plugin;
-    type Item = PluginDatum;
-
-    fn list(
-        key: PluginKey,
-        page: PageParams,
-        _ctx: &ToolCtx,
-    ) -> BoxFuture<'_, Result<Page<PluginDatum>>> {
-        Box::pin(async move {
-            let name = name_of(&key.id)?;
-            let rows = db::pool::Db::process().read(|c| db::plugin_data::list(c, &name))?;
-            let data = rows
-                .into_iter()
-                .map(|row| PluginDatum {
-                    key: row.key,
-                    value: row.value,
-                    updated_at: row.updated_at,
-                })
-                .collect();
-            Ok(Page::from_slice(data, &page))
         })
     }
 }

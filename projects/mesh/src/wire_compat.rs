@@ -7,7 +7,6 @@ use anyhow::{Context, Result, bail};
 
 pub const RENAMED_ARGS: &[(&str, &[&str])] = &[
     ("certs.create", &["pluginId"]),
-    ("plugins.data.list", &["dataKey"]),
     (
         "system.build",
         &[

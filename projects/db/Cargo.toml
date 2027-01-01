@@ -23,6 +23,7 @@ plugin-abi = { workspace = true }
 utils = { workspace = true, features = ["rt", "sqlite"] }
 pki = { workspace = true }
 contract = { workspace = true, default-features = true }
+wire = { workspace = true }
 
 anyhow = { workspace = true }
 tracing = { workspace = true }

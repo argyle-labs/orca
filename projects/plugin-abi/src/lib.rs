@@ -280,6 +280,25 @@ pub struct SecretReply {
     pub found: bool,
 }
 
+#[orca_macros::object(no_schema, rename_all = "snake_case")]
+#[orca(tag = "op")]
+pub enum StoreOp {
+    DeclareSettings { schema: String, defaults: String },
+    Settings,
+    Get { key: String },
+    Set { key: String, value: String },
+    Delete { key: String },
+    Keys,
+}
+
+#[orca_macros::object(no_schema, default, verbatim)]
+pub struct StoreReply {
+    #[orca(deserialize_with = "present")]
+    pub value: Option<String>,
+    pub found: bool,
+    pub keys: Vec<String>,
+}
+
 #[orca_macros::object(no_schema, verbatim)]
 pub struct HttpRequest {
     pub method: String,
