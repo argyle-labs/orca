@@ -351,7 +351,7 @@ impl<R: TableRow + Clone + Sync> Table<R> {
 
 fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
     if written.is_ok() {
-        crate::replicate::announce(R::TABLE);
+        crate::changes::announce(R::TABLE);
     }
     written
 }
@@ -369,7 +369,7 @@ pub fn writing_tables<T>(
 ) -> Result<T> {
     let written = in_transaction(f)?;
     for table in tables {
-        crate::replicate::announce(table);
+        crate::changes::announce(table);
     }
     Ok(written)
 }
@@ -1061,7 +1061,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let mut rx = crate::replicate::subscribe();
+        let mut rx = crate::changes::subscribe();
         Table::<Row>::insert(&Row {
             id: "a".to_owned(),
             rank: 1,
@@ -1228,7 +1228,7 @@ mod tests {
             &Table::<Row>::held().unwrap()
         ));
         seed(5..6).unwrap();
-        crate::replicate::announce("*");
+        crate::changes::announce("*");
         assert_eq!(Table::<Row>::held().unwrap().len(), 2);
         Table::<Row>::delete(&"a").unwrap();
         assert_eq!(Table::<Row>::held().unwrap().len(), 1);

@@ -5,7 +5,7 @@ use utils::sync::RwLockExt;
 
 use anyhow::Result;
 use contract::ToolCtx;
-use contract::api::{Finding, Health, HealthState, Singleton, Versioned};
+use contract::api::{Health, HealthState, Singleton, Versioned};
 use contract::channel::Channel;
 use contract::resource::{
     ChangeFeed, Listed, Placement, Resource, ResourceStore, SearchText, Watchable,
@@ -229,7 +229,7 @@ pub struct WorkloadKey {
 
 impl Watchable for Workload {
     fn changes() -> Box<dyn ChangeFeed> {
-        db::replicate::changes(&["mesh_peers"])
+        db::changes::changes(&["mesh_peers"])
     }
 }
 
@@ -532,7 +532,7 @@ fn member_condition(inst: &MeshInstance) -> (WorkloadState, Health) {
             WorkloadState::Unknown,
             unwell(
                 HealthState::Down,
-                "workload.unreachable",
+                "unreachable",
                 inst,
                 "the last probe failed",
             ),
@@ -541,7 +541,7 @@ fn member_condition(inst: &MeshInstance) -> (WorkloadState, Health) {
             WorkloadState::Unknown,
             unwell(
                 HealthState::Unknown,
-                "workload.stale",
+                "stale",
                 inst,
                 "orca has no fresh observation of this system",
             ),
@@ -556,7 +556,7 @@ const fn healthy(state: HealthState) -> Health {
     }
 }
 
-fn unwell(state: HealthState, id: &str, inst: &MeshInstance, fallback: &str) -> Health {
+fn unwell(state: HealthState, kind: &str, inst: &MeshInstance, fallback: &str) -> Health {
     let fix = contract::ManualSteps::new(format!("{} is not answering", inst.label))
         .step(
             "Check the system",
@@ -565,12 +565,16 @@ fn unwell(state: HealthState, id: &str, inst: &MeshInstance, fallback: &str) -> 
         .command(format!("orca workloads get {}", inst.peer_id));
     Health {
         state,
-        findings: vec![Finding {
-            id: id.to_owned(),
-            cause: inst.error.clone().unwrap_or_else(|| fallback.to_owned()),
-            remediation: vec![fix.into()],
-            dismissed: false,
-        }],
+        findings: vec![
+            contract::diagnostics::finding(
+                kind,
+                inst.peer_id.as_str(),
+                contract::Severity::Crit,
+                inst.error.clone().unwrap_or_else(|| fallback.to_owned()),
+                "",
+            )
+            .fix(fix),
+        ],
     }
 }
 
@@ -826,8 +830,8 @@ mod tests {
         let freyr = find(assemble(&fleet(), settings()), "freyr").expect("freyr");
         assert_eq!(freyr.health.state, HealthState::Down);
         assert_eq!(
-            freyr.health.findings.first().map(|f| f.id.as_str()),
-            Some("workload.unreachable")
+            freyr.health.findings.first().map(|f| f.kind.0.as_str()),
+            Some("unreachable")
         );
     }
 

@@ -228,7 +228,7 @@ fn sign_and_send(
 
 impl Watchable for MeshView {
     fn changes() -> Box<dyn ChangeFeed> {
-        db::replicate::changes(&[rows::LINKS, rows::GRANTS])
+        db::changes::changes(&[rows::LINKS, rows::GRANTS])
     }
 }
 

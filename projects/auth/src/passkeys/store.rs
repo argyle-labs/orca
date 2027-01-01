@@ -149,7 +149,7 @@ pub fn sealed_by(
 
 impl StoredPasskey {
     fn seal_message(&self) -> Result<Vec<u8>> {
-        orca::replicate_table::seal_message(
+        db::seal::seal_message(
             PASSKEYS,
             &[
                 ("id", serde_json::to_value(&self.id)?),
@@ -187,9 +187,9 @@ fn seal_holds(
                 && sign_count_advances(before, row)
                 && (!before.suspect || row.suspect)
         })
-        && row.seal_message().is_ok_and(|message| {
-            orca::replicate_table::seal_holds(conn, &row.sealed_by, &message, &row.seal)
-        })
+        && row
+            .seal_message()
+            .is_ok_and(|message| db::seal::seal_holds(conn, &row.sealed_by, &message, &row.seal))
 }
 
 fn owner_is_a_user(conn: &rusqlite::Connection, user_id: &str) -> bool {

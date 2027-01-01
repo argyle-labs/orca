@@ -90,7 +90,7 @@ struct LiveLink {
 
 static LIVE: LazyLock<LiveLink> = LazyLock::new(|| LiveLink {
     registry: RwLock::new(None),
-    changes: Mutex::new(db::replicate::subscribe()),
+    changes: Mutex::new(db::changes::subscribe()),
 });
 
 fn load() -> Result<FederationRegistry> {

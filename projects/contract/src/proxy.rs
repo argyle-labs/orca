@@ -76,10 +76,11 @@ struct WriteSlot(String);
 
 impl WriteSlot {
     fn claim(name: &str) -> Result<Self> {
-        let mut writing = WRITING
+        let claimed = WRITING
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !writing.insert(name.to_owned()) {
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(name.to_owned());
+        if !claimed {
             bail!("proxy '{name}' already has a write in flight");
         }
         Ok(Self(name.to_owned()))
@@ -156,7 +157,7 @@ pub async fn route_put(backend: &dyn ProxyBackend, route: ProxyRoute) -> Result<
 
 pub async fn route_delete(backend: &dyn ProxyBackend, host: &str) -> Result<ProxyConfig> {
     apply(backend, |config| {
-        config.routes.retain(|r| r.route.value != host)
+        config.routes.retain(|r| r.route.value != host);
     })
     .await
 }
@@ -184,6 +185,7 @@ pub async fn dispatch_op(backend: &dyn ProxyBackend, op: &str, args: JsonRpcValu
     }
 }
 
+#[derive(Debug)]
 pub struct ProxyRoutes<B>(pub B);
 
 impl<B: ProxyBackend> RouteRealizer for ProxyRoutes<B> {

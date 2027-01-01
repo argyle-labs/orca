@@ -92,7 +92,7 @@ pub fn delete_seal_message(
     sealed_by: &str,
     sealed_at: &str,
 ) -> Result<Vec<u8>> {
-    ::replicate::replicate_table::seal_message(
+    crate::seal::seal_message(
         table,
         &[("deleted", serde_json::to_value(key)?)],
         sealed_by,
@@ -103,7 +103,7 @@ pub fn delete_seal_message(
 impl DeleteSeal {
     fn holds(&self, conn: &Connection, table: &str, key: &Cell) -> bool {
         delete_seal_message(table, key, &self.sealed_by, &self.sealed_at).is_ok_and(|message| {
-            ::replicate::replicate_table::seal_holds(conn, &self.sealed_by, &message, &self.seal)
+            crate::seal::seal_holds(conn, &self.sealed_by, &message, &self.seal)
         })
     }
 }

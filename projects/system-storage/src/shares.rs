@@ -226,24 +226,24 @@ fn health(row: &ShareRow, mounts: &[crate::mounts::EndpointRow], audits: &OpenAu
     let findings: Vec<Finding> = mounts
         .iter()
         .filter(|m| m.share_id == row.id && m.host == me && m.health == MountHealth::WriteDenied)
-        .map(|m| Finding {
-            id: format!("shares.write_denied:{}", m.target),
-            cause: format!(
-                "Mount {} reads but its writes are denied: the share's mode or owner drifted on the serving system.",
-                m.target
-            ),
-            remediation: vec![
-                ManualSteps::new("Repair the share's permissions")
-                    .step(
-                        "Patch a repair token",
-                        format!(
-                            "On the serving system run `orca shares patch --id {} --repair <uuid>`.",
-                            row.id
-                        ),
-                    )
-                    .into(),
-            ],
-            dismissed: false,
+        .map(|m| {
+            contract::diagnostics::finding(
+                "write-denied",
+                m.target.clone(),
+                contract::Severity::Warn,
+                format!(
+                    "Mount {} reads but its writes are denied: the share's mode or owner drifted on the serving system.",
+                    m.target
+                ),
+                "",
+            )
+            .fix(ManualSteps::new("Repair the share's permissions").step(
+                "Patch a repair token",
+                format!(
+                    "On the serving system run `orca shares patch --id {} --repair <uuid>`.",
+                    row.id
+                ),
+            ))
         })
         .collect();
     let local = Health {
@@ -446,7 +446,7 @@ async fn repair(row: &ShareRow) -> anyhow::Result<()> {
 
 impl Watchable for ShareItem {
     fn changes() -> Box<dyn ChangeFeed> {
-        db::replicate::changes(&[
+        db::changes::changes(&[
             SHARES_TABLE,
             crate::mounts::TABLE,
             notifications::dismissable::AUDITS_TABLE,

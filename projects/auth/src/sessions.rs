@@ -88,7 +88,7 @@ impl rusqlite::types::FromSql for SessionFlags {
 
 impl Session {
     fn seal_message(&self) -> Result<Vec<u8>> {
-        orca::replicate_table::seal_message(
+        db::seal::seal_message(
             "sessions",
             &[
                 ("id", serde_json::to_value(&self.id)?),
@@ -124,9 +124,9 @@ fn session_sealed(conn: &rusqlite::Connection, before: Option<&Session>, row: &S
             )
     });
     keeps_identity
-        && row.seal_message().is_ok_and(|message| {
-            orca::replicate_table::seal_holds(conn, &row.sealed_by, &message, &row.seal)
-        })
+        && row
+            .seal_message()
+            .is_ok_and(|message| db::seal::seal_holds(conn, &row.sealed_by, &message, &row.seal))
 }
 
 fn key(token: &str) -> String {
