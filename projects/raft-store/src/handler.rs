@@ -4,22 +4,87 @@ use crate::state_machine::StateMachine;
 use crate::transport::{CALL_TIMEOUT, Conn, RaftTransport};
 use crate::types::{
     LogId, MeshNode, NodeId, Raft, RaftSnapshot, SnapshotFile, SnapshotMeta, SnapshotTable,
-    TypeConfig, Unavailable, Vote,
+    StoreCommand, TypeConfig, Unavailable, Vote,
 };
 use anyhow::Context;
+use db::consistent::RowOp;
 use openraft::ReadPolicy;
 use openraft::async_runtime::WatchReceiver;
 use openraft::raft::{AppendEntriesRequest, SnapshotResponse, VoteRequest};
 use openraft::vote::RaftLeaderId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
+use utils::sync::LockExt;
 
 const LEADER_ATTEMPTS: u32 = 40;
 const LEADER_BACKOFF: Duration = Duration::from_millis(25);
 const STALE_UPLOAD: Duration = CALL_TIMEOUT;
+const MAX_OPS: usize = 256;
+const MAX_CELLS: usize = 64;
+const MAX_COMMAND_BYTES: usize = 8 << 20;
+const WRITE_BURST: u64 = 2_000;
+const WRITERS_TRACKED: usize = 1_024;
+
+fn within_caps(command: &StoreCommand) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        command.ops.len() <= MAX_OPS,
+        "a write carries {} ops, more than {MAX_OPS}",
+        command.ops.len()
+    );
+    let widest = command
+        .ops
+        .iter()
+        .flat_map(|op| match &op.op {
+            RowOp::Upsert { row } | RowOp::InsertUnique { row } => vec![row.len()],
+            RowOp::Update { set, .. } => vec![set.len()],
+            RowOp::CompareDelete { expected, .. } => vec![expected.len()],
+            RowOp::Delete { .. } => Vec::new(),
+            RowOp::Import { rows } => rows.iter().map(Vec::len).collect(),
+        })
+        .max()
+        .unwrap_or(0);
+    anyhow::ensure!(
+        widest <= MAX_CELLS,
+        "a write row carries {widest} cells, more than {MAX_CELLS}"
+    );
+    let bytes = serde_json::to_vec(command)?.len();
+    anyhow::ensure!(
+        bytes <= MAX_COMMAND_BYTES,
+        "a write is {bytes} bytes, more than {MAX_COMMAND_BYTES}"
+    );
+    Ok(())
+}
+
+type Writer = (u64, u64);
+type Bucket = (u64, Instant);
+
+#[derive(Debug, Default)]
+struct WriteLimiter(std::sync::Mutex<HashMap<Writer, Bucket>>);
+
+impl WriteLimiter {
+    fn admit(&self, writer: Writer) -> Result<(), Unavailable> {
+        let mut buckets = self.0.locked();
+        let now = Instant::now();
+        if buckets.len() >= WRITERS_TRACKED {
+            buckets.retain(|_, (_, at)| now.duration_since(*at) < Duration::from_secs(2));
+        }
+        let (tokens, at) = buckets.entry(writer).or_insert((WRITE_BURST, now));
+        let refill = u64::try_from(now.duration_since(*at).as_millis()).unwrap_or(u64::MAX);
+        *tokens = tokens.saturating_add(refill).min(WRITE_BURST);
+        *at = now;
+        let admitted = *tokens > 0;
+        *tokens = tokens.saturating_sub(1);
+        drop(buckets);
+        if admitted {
+            Ok(())
+        } else {
+            Err(Unavailable::new("write rate limit reached"))
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Caller {
@@ -87,6 +152,7 @@ pub(crate) struct RaftHandler {
     expected_members: BTreeMap<NodeId, String>,
     incoming: Mutex<Option<SnapshotUpload>>,
     leader: Mutex<Option<(String, Conn)>>,
+    writes: WriteLimiter,
 }
 
 impl RaftHandler {
@@ -107,6 +173,7 @@ impl RaftHandler {
             expected_members: config.expected_members.clone(),
             incoming: Mutex::new(None),
             leader: Mutex::new(None),
+            writes: WriteLimiter::default(),
         }
     }
 
@@ -292,6 +359,9 @@ impl RaftHandler {
     async fn at_leader(&self, op: LeaderOp) -> anyhow::Result<RaftResponse> {
         Ok(match op {
             LeaderOp::Write(command) => {
+                within_caps(&command)?;
+                self.writes
+                    .admit((command.request.via, command.request.owner))?;
                 self.state.validate(&command).await?;
                 RaftResponse::Written(self.raft.client_write(command).await?.data)
             }
@@ -438,5 +508,48 @@ impl RaftHandler {
 impl fmt::Debug for RaftHandler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RaftHandler").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::RequestId;
+    use db::consistent::{Cell, TableOp};
+
+    fn command(ops: usize, cells: usize) -> StoreCommand {
+        StoreCommand {
+            request: RequestId {
+                via: 0,
+                owner: 0,
+                client: 1,
+                serial: 1,
+            },
+            ops: (0..ops)
+                .map(|_| TableOp {
+                    table: "probe_entries".to_owned(),
+                    op: RowOp::Upsert {
+                        row: vec![Cell::Null; cells],
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_write_past_its_caps_is_refused() {
+        assert!(within_caps(&command(MAX_OPS, MAX_CELLS)).is_ok());
+        assert!(within_caps(&command(MAX_OPS + 1, 2)).is_err());
+        assert!(within_caps(&command(1, MAX_CELLS + 1)).is_err());
+    }
+
+    #[test]
+    fn a_writer_past_its_burst_is_held_back_alone() {
+        let limiter = WriteLimiter::default();
+        let flooded = (1..=WRITE_BURST * 2)
+            .map(|_| limiter.admit((1, 1)))
+            .any(|admitted| admitted.is_err());
+        assert!(flooded);
+        assert!(limiter.admit((2, 1)).is_ok());
     }
 }

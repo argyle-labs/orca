@@ -146,8 +146,20 @@ fn active(id: &str) -> Result<Option<Session>> {
     Ok(Sessions::get(&id)?.filter(|s| s.revoked_at.is_none()))
 }
 
+const TOUCH_EVERY: std::time::Duration = std::time::Duration::from_mins(1);
+
+fn touched_recently(last_used_at: &str, now: &str) -> bool {
+    let parse = utils::time::Timestamp::parse_rfc3339;
+    matches!(
+        (parse(last_used_at), parse(now)),
+        (Ok(last), Ok(now)) if now.minus(TOUCH_EVERY) < last
+    )
+}
+
 pub fn touch(id: &str, now: &str, new_expires_at: &str) -> Result<()> {
-    if let Some(mut session) = active(id)? {
+    if let Some(mut session) = active(id)?
+        && !touched_recently(&session.last_used_at, now)
+    {
         now.clone_into(&mut session.last_used_at);
         new_expires_at.clone_into(&mut session.expires_at);
         Sessions::update(&session)?;
@@ -218,6 +230,11 @@ mod tests {
             assert_eq!(hit.username, "alice");
             touch("s1", "t1", "t31").unwrap();
             assert_eq!(find_active("s1").unwrap().unwrap().expires_at, "t31");
+            insert("s2", uid, "2026-05-15T00:00:00Z", "t30").unwrap();
+            touch("s2", "2026-05-15T00:00:30Z", "t31").unwrap();
+            assert_eq!(find_active("s2").unwrap().unwrap().expires_at, "t30");
+            touch("s2", "2026-05-15T00:01:30Z", "t32").unwrap();
+            assert_eq!(find_active("s2").unwrap().unwrap().expires_at, "t32");
             assert!(revoke("s1", "t2").unwrap());
             assert!(find_active("s1").unwrap().is_none());
             assert!(!revoke("s1", "t3").unwrap());
