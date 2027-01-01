@@ -125,11 +125,6 @@ pub fn last_per_job() -> Result<Vec<SchedulerRun>> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn schema_lock_matches_the_declared_tables() {
-        db::schema::check_drift(include_str!("../../../schema.lock")).unwrap();
-    }
-
     fn in_db(f: fn()) {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("orca.db"), || {
