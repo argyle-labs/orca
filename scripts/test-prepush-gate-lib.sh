@@ -44,7 +44,19 @@ wait "$busy_pid" 2>/dev/null || true
 gate_prune_orphans || fail "a failed prune aborted the caller"
 [ ! -d "$gates/prepush-gate-busy" ] || fail "kept a gate dir whose gate has finished"
 
+git worktree add -q "$work/running" -b running
+git worktree add -q "$work/idle" -b idle
+gate_claim "$gates/prepush-gate-idle" "$(cd "$work/idle" && pwd -P)"
+gate_release "$gates/prepush-gate-idle"
+gate_claim "$gates/prepush-gate-running" "$(cd "$work/running" && pwd -P)"
+sleep 300 &
+busy_pid=$!
+printf '%s\n' "$busy_pid" >"$gates/prepush-gate-running/.lock"
 ORCA_PREPUSH_GATE_MAX_GB=0 gate_enforce_cap "$gates/prepush-gate-live" || fail "the cap aborted the caller"
 [ -d "$gates/prepush-gate-live" ] || fail "the cap removed the gate dir it keeps"
+[ -d "$gates/prepush-gate-running" ] || fail "the cap removed a running gate"
+[ ! -d "$gates/prepush-gate-idle" ] || fail "the cap kept an idle gate dir over the limit"
+kill "$busy_pid"
+wait "$busy_pid" 2>/dev/null || true
 [ "$repo" != "$live" ] || fail "fixture worktrees collapsed"
 echo "test-prepush-gate-lib: ok"
