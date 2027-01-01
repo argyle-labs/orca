@@ -381,7 +381,7 @@ mod tests {
             };
             let a = audits.health(ok.clone(), |_, id| id == "share-a");
             assert_eq!(a.state, contract::api::HealthState::Degraded);
-            assert_eq!(a.findings[0].id, "diag:p:share-a");
+            assert_eq!(a.findings[0].subject, "share-a");
             let b = audits.health(ok, |_, id| id == "share-b");
             assert!(b.findings.is_empty());
         });

@@ -187,7 +187,7 @@ enum Shade {
 
 impl super::Column for Shade {
     const KIND: super::ColumnKind = super::ColumnKind::Text;
-    const CHECK: Option<super::ColumnCheck> = Some(super::ColumnCheck::OneOf(Self::VARIANTS));
+    const CHECK: Option<super::ColumnCheck> = Some(super::ColumnCheck::OneOf(&["light", "dark"]));
 }
 
 #[orca::object(table = "swatches")]

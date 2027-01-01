@@ -6,7 +6,7 @@ use crate::Role;
 impl db::schema::Column for Role {
     const KIND: db::schema::ColumnKind = db::schema::ColumnKind::Text;
     const CHECK: Option<db::schema::ColumnCheck> =
-        Some(db::schema::ColumnCheck::OneOf(Self::VARIANTS));
+        Some(db::schema::ColumnCheck::OneOf(&["viewer", "collaborator"]));
 }
 
 #[orca::object(
@@ -29,13 +29,13 @@ pub struct ProfileRow {
 
 #[orca::object(
     table = "profile_shares",
+    key = ["profile_id", "user_id"],
     index(name = "idx_profile_shares_user", columns = ["user_id"])
 )]
 #[derive(Debug, Clone)]
 pub struct ShareRow {
-    #[orca(key, references = ProfileRow, cascade)]
+    #[orca(references = ProfileRow, cascade)]
     pub profile_id: String,
-    #[orca(key)]
     pub user_id: String,
     pub role: Role,
     #[orca(default = now)]
@@ -53,12 +53,11 @@ pub struct ActiveProfileRow {
     pub updated_at: String,
 }
 
-#[orca::object(table = "profile_credentials")]
+#[orca::object(table = "profile_credentials", key = ["profile_id", "key"])]
 #[derive(Debug, Clone)]
 pub struct CredentialRow {
-    #[orca(key, references = ProfileRow, cascade)]
+    #[orca(references = ProfileRow, cascade)]
     pub profile_id: String,
-    #[orca(key)]
     pub key: String,
     pub value: String,
     #[orca(default = now)]
@@ -94,7 +93,7 @@ pub fn get_by_owner_and_name(owner_user_id: &str, name: &str) -> Result<Option<P
 
 pub fn list_for_user(user_id: &str) -> Result<Vec<ProfileRow>> {
     let mut rows =
-        Table::<ProfileRow>::matching(&Where::new().is(ProfileRowColumn::OwnerUserId, user_id)?)?;
+        Table::<ProfileRow>::matching(&Where::<ProfileRow>::new().is(ProfileRowColumn::OwnerUserId, user_id)?)?;
     let shared = Table::<ShareRow>::join_matching::<ProfileRow>(
         (ShareRowColumn::ProfileId, ProfileRowColumn::Id),
         &Where::<ShareRow>::new().is(ShareRowColumn::UserId, user_id)?,

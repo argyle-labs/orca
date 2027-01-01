@@ -410,7 +410,7 @@ pub mod diag {
         if let Some(rss) = process_rss_bytes() {
             out.push(finding(
                 "rss",
-                provider.clone(),
+                provider,
                 Severity::Info,
                 "process RSS",
                 format!("{rss} bytes resident"),

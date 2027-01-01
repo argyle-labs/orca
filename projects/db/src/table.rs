@@ -1232,23 +1232,6 @@ pub(crate) fn insert_sql(table: &str, written: &[&str]) -> String {
     )
 }
 
-pub(crate) fn upsert_sql(table: &str, key: &str, written: &[&str]) -> String {
-    let sets = written
-        .iter()
-        .filter(|c| **c != key)
-        .map(|c| format!("{c} = excluded.{c}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "{} ON CONFLICT({key}) DO UPDATE SET {sets}",
-        insert_sql(table, written)
-    )
-}
-
-pub(crate) fn delete_sql(table: &str, key: &str) -> String {
-    format!("DELETE FROM {table} WHERE {key} = ?1")
-}
-
 fn insert_row_sql<R: TableRow>() -> String {
     insert_sql(R::TABLE, R::WRITTEN)
 }

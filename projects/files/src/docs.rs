@@ -40,7 +40,7 @@ pub struct IgnorePatternRow {
 }
 
 pub fn enabled_roots() -> Result<Vec<RootRow>> {
-    let mut roots = Table::<RootRow>::matching(&Where::new().is(RootRowColumn::Enabled, &true)?)?;
+    let mut roots = Table::<RootRow>::matching(&Where::<RootRow>::new().is(RootRowColumn::Enabled, &true)?)?;
     roots.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(roots)
 }

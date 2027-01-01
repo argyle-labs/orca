@@ -1,7 +1,6 @@
 use anyhow::Result;
 use db::Conn;
 use db::consistent::{Consistent, WriteOutcome};
-use db::table::TableRow;
 use db::table::{Tx, Where};
 
 #[orca::object(no_schema, eq, verbatim)]
