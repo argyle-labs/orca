@@ -148,6 +148,12 @@ pub struct SystemInfoReport {
     )]
     pub history: Vec<SystemHistoryPoint>,
 
+    #[orca(
+        default,
+        description = "Usage of each measured local mount, from the cached host facts."
+    )]
+    pub disks: Vec<contract::MountUsage>,
+
     #[orca(optional)]
     pub orca_dir: Option<String>,
     #[orca(optional)]

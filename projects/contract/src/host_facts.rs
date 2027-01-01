@@ -5,6 +5,14 @@ use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
+#[orca_macros::object(verbatim, description = "Usage of one mounted filesystem, in bytes.")]
+pub struct MountUsage {
+    pub mount: String,
+    pub total: u64,
+    pub used: u64,
+    pub free: u64,
+}
+
 #[orca_macros::object(
     default,
     verbatim,
@@ -16,12 +24,17 @@ pub struct HostFacts {
         description = "Cluster this host belongs to, when the provider can determine it (e.g. the proxmox corosync cluster name, via the PVE API). `None` when the host is standalone or the provider can't tell."
     )]
     pub cluster: Option<String>,
+    #[orca(default, description = "Usage of each measured local mount.")]
+    pub disks: Vec<MountUsage>,
 }
 
 impl HostFacts {
     pub fn merge(&mut self, other: Self) {
         if self.cluster.is_none() {
             self.cluster = other.cluster;
+        }
+        if self.disks.is_empty() {
+            self.disks = other.disks;
         }
     }
 }
@@ -93,5 +106,41 @@ pub async fn dispatch_op(
             encode_reply(&facts)
         }
         other => Err(op_error(format!("unknown host_facts op: {other}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FixedDisks(Vec<MountUsage>);
+
+    #[async_trait::async_trait]
+    impl HostFactsProvider for FixedDisks {
+        fn name(&self) -> &str {
+            "host-facts-test-fixed-disks"
+        }
+
+        async fn get_facts(&self) -> Result<HostFacts> {
+            Ok(HostFacts {
+                disks: self.0.clone(),
+                ..HostFacts::default()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn collected_facts_carry_the_injected_disks() {
+        let root = MountUsage {
+            mount: "/".to_owned(),
+            total: 100,
+            used: 40,
+            free: 60,
+        };
+        let provider = Arc::new(FixedDisks(vec![root.clone()]));
+        register_provider(provider.clone());
+        let facts = collect().await;
+        deregister_provider(provider.name());
+        assert_eq!(facts.disks, vec![root]);
     }
 }

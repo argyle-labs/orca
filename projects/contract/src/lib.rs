@@ -213,7 +213,7 @@ pub mod tz;
 pub use topology::TopologyClaim;
 
 pub mod host_facts;
-pub use host_facts::{HostFacts, HostFactsProvider};
+pub use host_facts::{HostFacts, HostFactsProvider, MountUsage};
 
 pub mod secret_arg;
 pub use secret_arg::{SecretRefArg, SecretRefResolver};

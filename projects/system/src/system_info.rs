@@ -107,6 +107,9 @@ impl Refresher {
         {
             self.claims = crate::topology::collect_claims().await;
             self.facts = contract::host_facts::collect().await;
+            if self.facts.disks.is_empty() {
+                self.facts.disks = probe_mounts();
+            }
             self.amd_gids = amd_gpu_device_gids();
             self.claims_refreshed = Some(tokio::time::Instant::now());
         }
@@ -114,6 +117,7 @@ impl Refresher {
         snap.amd_gpu_device_gids.clone_from(&self.amd_gids);
         snap.claims.clone_from(&self.claims);
         snap.cluster.clone_from(&self.facts.cluster);
+        snap.disks.clone_from(&self.facts.disks);
         if let Some(limit) = rss_ceiling_mb(self.rss_ceiling) {
             rss_ceiling_watch(snap.process_rss_mb, rss_exceeds(&snap, limit), limit);
         }
@@ -154,7 +158,9 @@ pub fn spawn_refresher(rss_ceiling: Option<u64>) {
 
 #[must_use]
 pub fn collect_blocking() -> SystemInfoReport {
-    sample(vec![])
+    let mut report = sample(vec![]);
+    report.disks = probe_mounts();
+    report
 }
 
 fn process_refresh_kind() -> ProcessRefreshKind {
@@ -624,6 +630,67 @@ pub fn probe_disk(dir: &Path) -> Option<DiskUsage> {
     })
 }
 
+#[must_use]
+pub fn is_measured_filesystem(fs: &str, read_only: bool) -> bool {
+    !read_only && !matches!(fs, "composefs" | "squashfs" | "erofs" | "iso9660")
+}
+
+fn is_data_volume(mount: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        mount == "/System/Volumes/Data" || mount.starts_with("/Volumes/")
+    } else {
+        true
+    }
+}
+
+#[cfg(unix)]
+fn posix_usage(mount: &Path) -> Option<(u64, u64)> {
+    let st = rustix::fs::statvfs(mount).ok()?;
+    let used = st.f_blocks.saturating_sub(st.f_bfree);
+    Some((
+        used.saturating_mul(st.f_frsize),
+        st.f_bavail.saturating_mul(st.f_frsize),
+    ))
+}
+
+#[cfg(not(unix))]
+const fn posix_usage(_mount: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+#[must_use]
+pub fn probe_mounts() -> Vec<contract::MountUsage> {
+    let disks = Disks::new_with_refreshed_list();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for d in disks.list() {
+        if d.is_removable()
+            || !is_measured_filesystem(&d.file_system().to_string_lossy(), d.is_read_only())
+        {
+            continue;
+        }
+        let total = d.total_space();
+        if total == 0 {
+            continue;
+        }
+        let mount = d.mount_point().display().to_string();
+        if !is_data_volume(&mount) || !seen.insert(mount.clone()) {
+            continue;
+        }
+        let (used, free) = posix_usage(d.mount_point()).unwrap_or_else(|| {
+            let free = d.available_space();
+            (total.saturating_sub(free), free)
+        });
+        out.push(contract::MountUsage {
+            mount,
+            total,
+            used,
+            free,
+        });
+    }
+    out
+}
+
 fn orca_dir() -> Option<PathBuf> {
     files::ops::orca_home()
 }
@@ -833,6 +900,32 @@ mod tests {
             .filter(|target| target.starts_with("/proc") && target.ends_with("stat"))
             .count();
         assert_eq!(stat_fds, 0);
+    }
+
+    #[test]
+    fn only_data_volumes_are_sampled_on_macos() {
+        if cfg!(target_os = "macos") {
+            assert!(is_data_volume("/System/Volumes/Data"));
+            assert!(is_data_volume("/Volumes/ext"));
+            assert!(!is_data_volume("/"));
+            assert!(!is_data_volume("/System/Volumes/VM"));
+        } else {
+            assert!(is_data_volume("/"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_free_space_is_what_the_volume_can_write_now() {
+        let (_, free) = posix_usage(Path::new("/")).unwrap();
+        assert!(free > 0);
+    }
+
+    #[test]
+    fn read_only_and_image_roots_are_not_measured() {
+        assert!(!is_measured_filesystem("composefs", false));
+        assert!(!is_measured_filesystem("overlay", true));
+        assert!(is_measured_filesystem("btrfs", false));
     }
 
     #[test]
