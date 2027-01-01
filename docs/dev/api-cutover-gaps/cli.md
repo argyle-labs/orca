@@ -4,7 +4,7 @@ Every CLI command this slice removed or renamed. The CLI is generated from `/v1`
 resource registrations and calls the daemon over `/v1` REST only. Recover any
 source with `git show 2c6eb6848:<file>`.
 
-Status values: `renamed-to <command>`, `gap -> <what should absorb it>`.
+Status values: `renamed-to <command>`, `replaced-by <resource.verb>`, `gap -> <what should absorb it>`.
 
 # Commands
 
@@ -30,7 +30,7 @@ Status values: `renamed-to <command>`, `gap -> <what should absorb it>`.
 - old: `orca system update [--id] [--version] [--fleet-option …] [--dev-source]`, `orca update`
 - new: none
 - callers: `projects/system-lifecycle/src/fleet_update.rs` tests `bare_orca_update_is_a_cli_alias_for_system_update` (uses `dispatch::cli::alias_target`, now deleted), `projects/system-lifecycle/src/{commands,package,system}.rs`, `projects/mesh/src/wire_compat.rs`, `docs/rollout.md`, `README.md`; the severed-daemon run-record recovery and progress tail in `dispatch/src/cli.rs` (deleted)
-- status: gap -> `rollouts` / `systems` resource action
+- status: replaced-by `systems` resource update action (built by the mesh slice)
 
 ## `orca system join`
 
@@ -38,7 +38,7 @@ Status values: `renamed-to <command>`, `gap -> <what should absorb it>`.
 - old: `orca system join --action init|offer|accept|connect …`
 - new: none; `orca mesh …` local commands remain
 - callers: `docs/mesh.md`, `docs/install-runbook.md`, `docs/fleet-wipe-rejoin-runbook.md`
-- status: gap -> `systems` resource / mesh membership resource
+- status: replaced-by `systems` resource join action (built by the mesh slice)
 
 ## `orca system list`, `orca system detail`
 
@@ -46,14 +46,14 @@ Status values: `renamed-to <command>`, `gap -> <what should absorb it>`.
 - old: `orca system list [--discovery|--pending]`, `orca system detail [--id]`
 - new: none
 - callers: `docs/mesh.md`, `docs/install-runbook.md`, `docs/fleet-wipe-rejoin-runbook.md`, `docs/force-update-runbook.md`, `docs/rollout.md`, `docs/learn/00-what-orca-is.md`, `projects/system/src/system_id.rs`, `projects/system-lifecycle/src/{daemon_latency,maintenance}.rs`
-- status: gap -> `systems` resource `list` / `get`
+- status: replaced-by `systems.list` / `systems.get` (built by the mesh slice)
 
 ## `orca system mesh update`, `orca system mesh tier update`
 
 - ids: `system.mesh.update`, `system.mesh.tier.update` (`projects/mesh/src/lib.rs`)
 - new: none
 - callers: `docs/mesh.md`, `docs/install-runbook.md`, `docs/fleet-wipe-rejoin-runbook.md`, `projects/db/src/replicate_engine.rs`, `projects/pki/src/lib.rs`, `projects/secrets/src/lib.rs` (text)
-- status: gap -> `systems` resource `patch`
+- status: replaced-by `systems.patch` tier (built by the mesh slice)
 
 ## `orca system serve_release`, `orca plugin serve_asset`
 
@@ -64,10 +64,18 @@ Status values: `renamed-to <command>`, `gap -> <what should absorb it>`.
 
 ## `orca plugin list`, `orca plugin update`
 
-- ids: `plugin.list`, `plugin.update` (`projects/system-plugins/src/plugin_manager.rs`)
-- new: none
-- callers: `PLUGINS.md`, `docs/plugin-authoring/manifest-plugins.md`, `projects/system-plugins/src/{install_guard,plugin_manager}.rs`, `projects/system-lifecycle/src/daemon_latency.rs`
-- status: gap -> `plugins` resource
+- ids: `plugin.list` (`8ce5360c-ab9d-7d84-9677-e472c4859035`), `plugin.update` (`70cc8d12-ff1c-7b7d-b877-6ed9ab64c208`), both deleted from `projects/system-plugins/src/plugin_manager.rs`
+- old: `orca plugin list [--limit] [--cursor]`, `orca plugin update <name> [--id] [--all-systems] [--version] [--prereleases] [--unsigned]`
+- new: `orca plugins list|get|watch`; `orca plugins updates create --id <name> [--system] [--all-systems] [--version] [--prereleases] [--unsigned]`; `orca plugins patch --id <name> [--enabled] [--pin] [--version]`; `orca plugins create --name <catalog-entry>` (install)
+- callers: `projects/system-lifecycle/src/{fleet_update,target_roll}.rs` (moved to `plugins.list` / `plugins.updates.create`), remediation text in `projects/system-plugins/src/{install_guard,plugin_manager}.rs`, `PLUGINS.md`, `docs/plugin-authoring/manifest-plugins.md` (updated); `projects/system-lifecycle/src/daemon_latency.rs` (text); `projects/mesh/src/listener.rs` test names `plugin.update`
+- status: replaced-by `plugins.list`, `plugins.get`, `plugins.updates.create`, `plugins.patch`, `plugins.create`
+
+## `orca plugin data …`
+
+- ids: `plugin.data.list|detail|create|update|delete` (see [core.md](core.md))
+- new: `orca plugins data list --id <plugin>`, `orca plugins data create --id <plugin> --key K [--value JSON]` (no `--value` removes the entry), `orca plugins patch --id <plugin> --enabled`
+- callers: none left
+- status: replaced-by `plugins.data.list`, `plugins.data.create`, `plugins.patch`; registering a manifest plugin (`plugin.data.create --manifest`) and plugin credentials remain gap -> `secrets`
 
 ## Every other `#[orca::tool]` CLI command
 

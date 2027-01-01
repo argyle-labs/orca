@@ -49,11 +49,9 @@ columns — the host re-reads it at dial time.
 
 ## Register
 
-```bash
-orca plugin install ~/code/my-plugin/orca-plugin.toml
-orca plugin list
-orca plugin uninstall my-plugin
-```
+Registering a manifest has no CLI command yet; see
+[api-cutover-gaps/cli.md](../dev/api-cutover-gaps/cli.md). `orca plugins list`
+shows every plugin.
 
 ## Writing the MCP server (TypeScript)
 

@@ -157,7 +157,7 @@ async fn an_ungated_verb_forwards_without_execute() {
 async fn plugin_create_invoke_runs_a_read_verb_without_execute() {
     let gated = dispatch::core_planned_names();
     assert!(!gated.contains(&"plugin.create"));
-    assert!(!gated.contains(&"plugin.update"));
+    assert!(!gated.contains(&"plugins.updates.create"));
 
     let (ctx, spy) = peered_ctx(serde_json::json!({ "tool": "docker.list", "result": [] }));
 
@@ -297,8 +297,8 @@ async fn a_dry_run_forwards_dry_run_and_neutralized_args() {
             serde_json::json!({ "version": "9.9.9", "dryRun": true }),
         ),
         (
-            "plugin.update",
-            serde_json::json!({ "name": "docker", "dryRun": true }),
+            "plugins.updates.create",
+            serde_json::json!({ "id": "docker", "dryRun": true }),
         ),
     ];
     for (tool, args) in cases {

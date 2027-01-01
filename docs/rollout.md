@@ -8,7 +8,7 @@ credentials.
 ## The policy document
 
 The policy is `config/_fleet/rollout.toml` in the meerkat checkout. Systems are
-named by id (`orca system list` shows each one). Every field is typed, unknown
+named by id (`orca systems list` shows each one). Every field is typed, unknown
 fields are rejected, and all times are UTC.
 
 ```toml
@@ -138,7 +138,7 @@ For plugins, the `orca-plugin-toolkit` version is also read from the plugin's
 `Cargo.lock` at the release tag.
 
 The verified digests are recorded in the plan, and every update is pinned to
-them. A system's `system.update` or `plugin.update` refuses any downloaded
+them. A system's update and a plugin's update (`plugins/{id}/updates`) refuse any downloaded
 bytes that match none of them, whether it fetched directly or through a peer.
 
 A release that is not fully signed is still recorded, but every system in it is
@@ -182,7 +182,7 @@ recent finished plans and their audit are kept.
 ## Rolling
 
 Every minute the controller looks for work. It holds the fleet lock while it
-rolls, so a manual `orca system update` on the controller and an automatic roll
+rolls, so a manual update on the controller and an automatic roll
 never overlap. The lock is renewed before every system.
 
 1. A system left `applying` is recovered first, whatever the plan's state, for
@@ -244,7 +244,7 @@ mid-roll.
 
 The fleet lock is a file on the controller. It keeps two rolls driven from the
 controller apart, and only the named controller rolls automatically. A manual
-`orca system update` started on another system is not excluded by it, because
+update started on another system is not excluded by it, because
 the mesh has no fleet-wide lease yet.
 
 ## Enabling it on the fleet
@@ -254,7 +254,7 @@ the mesh has no fleet-wide lease yet.
    key plugins already sign with, `plugin.release.signing_key` in meerkat's
    `[ci]` secrets). Releases published after that are signed; earlier ones are
    held as `unsigned`.
-2. Find the system ids: `orca system list`.
+2. Find the system ids: `orca systems list`.
 3. Commit `config/_fleet/rollout.toml` to the config repo:
    - name the controller;
    - mark the gateway, DNS and the mesh anchor `update = "protected"`;

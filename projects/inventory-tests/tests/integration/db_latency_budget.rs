@@ -53,7 +53,7 @@ async fn p95_per_tool(
     let mut p95s = Vec::new();
     for (tool, args) in [
         ("system.list", serde_json::json!({})),
-        ("plugin.list", serde_json::json!({})),
+        ("plugins.list", serde_json::json!({})),
         ("secrets.get", serde_json::json!({ "id": secret })),
         ("service.list", serde_json::json!({})),
     ] {

@@ -20,15 +20,13 @@ Orca has two ways to extend the tool surface. Both are first-class.
 ## Quick start
 
 ```bash
-# Register a manifest plugin
-orca plugin create ~/code/my-plugin/orca-plugin.toml
-
-# List registered plugins
-orca plugin list
-
-# Remove a plugin
-orca plugin delete my-plugin
+orca plugins list                              # every plugin and its state
+orca plugins create --name <catalog-entry>     # install from the catalog
+orca plugins updates create --id <plugin>      # update one plugin
 ```
+
+Registering a manifest plugin has no command yet; see
+[api-cutover-gaps/cli.md](docs/dev/api-cutover-gaps/cli.md).
 
 ## Guides
 

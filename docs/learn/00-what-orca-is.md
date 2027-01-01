@@ -108,9 +108,9 @@ the spine above. `CRATE_RESPONSIBILITIES.md` is the north star for where code
 1. Confirm the binary and its version:
    `orca --version`
 2. Pick any noun from `orca --help` and find the crate that owns it:
-   `grep -rl "orca::tool" --include="*.rs" projects/ | xargs grep -l "<noun>"`
+   `grep -rl "resource = \"<noun>\"" --include="*.rs" projects/`
    You should land in a domain crate, never in `projects/server`.
-3. Ask the live daemon for the fleet's shape: `orca system list`. Each row is
+3. Ask the live daemon for the fleet's shape: `orca systems list`. Each row is
    a host running this same binary.
 4. Open `projects/db/src/ports.rs` and trace `http_port()`. Name the three
    resolution tiers without re-reading this lesson.
