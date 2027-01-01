@@ -17,7 +17,11 @@ gate_root() {
 }
 
 gate_dir_for() {
-  printf '%s/prepush-gate-%s\n' "$(gate_root)" "$(basename "$1")"
+  printf '%s/prepush-gate-%s-%s\n' "$(gate_root)" "$(basename "$1")" "$(printf '%s' "$1" | cksum | cut -d' ' -f1)"
+}
+
+gate_src_for() {
+  printf '%s/src\n' "$(gate_dir_for "$1")"
 }
 
 gate_claim() {
@@ -43,7 +47,7 @@ gate_worktrees() {
 gate_orphans() {
   local dir owner worktrees
   worktrees="$(gate_worktrees)"
-  for dir in "$(gate_root)"/prepush-gate-* "$(gate_root)/prepush-src"; do
+  for dir in "$(gate_root)"/prepush-gate-*; do
     [ -d "$dir" ] || continue
     gate_in_use "$dir" && continue
     owner="$(cat "$dir/.worktree" 2>/dev/null || true)"
