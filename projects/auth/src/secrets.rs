@@ -485,8 +485,7 @@ fn set_grants(id: &str, wanted: &Holders, by: &str) -> anyhow::Result<()> {
                 return Err(OrcaError::invalid_field(
                     "grants",
                     format!("no user has the id `{user}`"),
-                )
-                .into());
+                ));
             }
             secrets::grant_user(tx, user, id, by)?;
         }

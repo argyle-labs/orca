@@ -1183,6 +1183,80 @@ sql = "CREATE TRIGGER se_fts_insert AFTER INSERT ON session_events BEGIN INSERT 
 name = "se_fts_delete"
 sql = "CREATE TRIGGER se_fts_delete AFTER DELETE ON session_events BEGIN INSERT INTO session_events_fts(session_events_fts, rowid, id, content) VALUES ('delete', old.rowid, old.id, old.content); END"
 
+[[table.sessions.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.sessions.columns]]
+name = "user_id"
+type = "text"
+nullable = false
+references = "users(id) ON DELETE CASCADE"
+
+[[table.sessions.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+
+[[table.sessions.columns]]
+name = "last_used_at"
+type = "text"
+nullable = false
+
+[[table.sessions.columns]]
+name = "expires_at"
+type = "text"
+nullable = false
+
+[[table.sessions.columns]]
+name = "revoked_at"
+type = "text"
+nullable = true
+
+[[table.sessions.columns]]
+name = "flags"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.sessions.columns]]
+name = "client"
+type = "text"
+nullable = true
+check = "client <> ''"
+
+[[table.sessions.indexes]]
+name = "idx_sessions_user_active"
+columns = ["user_id", "expires_at"]
+unique = false
+filter = "revoked_at IS NULL"
+
+[[table.sessions.triggers]]
+name = "credential_generation_session_revoke"
+sql = """
+CREATE TRIGGER credential_generation_session_revoke
+    AFTER UPDATE OF revoked_at, user_id, flags ON sessions BEGIN
+        UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
+    END"""
+
+[[table.sessions.triggers]]
+name = "credential_generation_session_shorten"
+sql = """
+CREATE TRIGGER credential_generation_session_shorten
+    AFTER UPDATE OF expires_at ON sessions WHEN NEW.expires_at < OLD.expires_at BEGIN
+        UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
+    END"""
+
+[[table.sessions.triggers]]
+name = "credential_generation_session_delete"
+sql = """
+CREATE TRIGGER credential_generation_session_delete
+    AFTER DELETE ON sessions BEGIN
+        UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
+    END"""
+
 [[table.settings.columns]]
 name = "key"
 type = "text"
@@ -1214,6 +1288,98 @@ unique = true
 name = "settings_uuidv7_autofill"
 sql = "CREATE TRIGGER settings_uuidv7_autofill AFTER INSERT ON settings WHEN NEW.uuidv7 IS NULL BEGIN UPDATE settings SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
 
+[table.user_passkeys]
+triggers = []
+
+[[table.user_passkeys.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.user_passkeys.columns]]
+name = "user_id"
+type = "text"
+nullable = false
+
+[[table.user_passkeys.columns]]
+name = "user_handle"
+type = "text"
+nullable = false
+
+[[table.user_passkeys.columns]]
+name = "rp_id"
+type = "text"
+nullable = false
+
+[[table.user_passkeys.columns]]
+name = "name"
+type = "text"
+nullable = false
+
+[[table.user_passkeys.columns]]
+name = "public_key"
+type = "text"
+nullable = false
+
+[[table.user_passkeys.columns]]
+name = "sign_count"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.user_passkeys.columns]]
+name = "backup"
+type = "text"
+nullable = false
+default = "'ineligible'"
+
+[[table.user_passkeys.columns]]
+name = "suspect"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.user_passkeys.columns]]
+name = "aaguid"
+type = "text"
+nullable = false
+
+[[table.user_passkeys.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+
+[[table.user_passkeys.columns]]
+name = "last_used_at"
+type = "text"
+nullable = true
+
+[[table.user_passkeys.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+
+[[table.user_passkeys.columns]]
+name = "sealed_by"
+type = "text"
+nullable = false
+
+[[table.user_passkeys.columns]]
+name = "sealed_at"
+type = "text"
+nullable = false
+
+[[table.user_passkeys.columns]]
+name = "seal"
+type = "text"
+nullable = false
+
+[[table.user_passkeys.indexes]]
+name = "user_passkeys_user"
+columns = ["user_id"]
+unique = false
+
 [table.user_recovery_codes]
 triggers = []
 
@@ -1227,6 +1393,7 @@ constraint = "key"
 name = "user_id"
 type = "text"
 nullable = false
+references = "users(id) ON DELETE CASCADE"
 
 [[table.user_recovery_codes.columns]]
 name = "code_hash"
@@ -1242,6 +1409,175 @@ nullable = false
 name = "user_recovery_codes_user"
 columns = ["user_id"]
 unique = false
+
+[[table.users.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.users.columns]]
+name = "username"
+type = "text"
+nullable = false
+
+[[table.users.columns]]
+name = "username_lower"
+type = "text"
+nullable = false
+constraint = "unique"
+
+[[table.users.columns]]
+name = "password_hash"
+type = "text"
+nullable = false
+
+[[table.users.columns]]
+name = "role"
+type = "text"
+nullable = false
+check = "role IN ('admin', 'member', 'read-only', 'read', 'user', 'super-admin')"
+
+[[table.users.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+
+[[table.users.columns]]
+name = "password_updated_at"
+type = "text"
+nullable = false
+
+[[table.users.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+default = "'1970-01-01T00:00:00Z'"
+
+[[table.users.columns]]
+name = "email"
+type = "text"
+nullable = true
+
+[[table.users.columns]]
+name = "disabled"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.users.columns]]
+name = "user_handle"
+type = "blob"
+nullable = true
+
+[[table.users.indexes]]
+name = "users_user_handle"
+columns = ["user_handle"]
+unique = true
+
+[[table.users.triggers]]
+name = "users_user_handle_autofill"
+sql = """
+CREATE TRIGGER users_user_handle_autofill
+AFTER INSERT ON users
+WHEN NEW.user_handle IS NULL
+BEGIN
+    UPDATE users SET user_handle = randomblob(32) WHERE id = NEW.id;
+END"""
+
+[[table.users.triggers]]
+name = "users_cascade_credentials"
+sql = """
+CREATE TRIGGER users_cascade_credentials
+AFTER DELETE ON users
+BEGIN
+    DELETE FROM user_passkeys WHERE user_id = OLD.id;
+    DELETE FROM user_two_factor WHERE user_id = OLD.id;
+    DELETE FROM settings WHERE key IN (
+        'secrets.auth.totp.' || OLD.id,
+        'secrets.auth.totp.' || OLD.id || '#previous',
+        'secrets.auth.totp.' || OLD.id || '#restore',
+        'secrets.auth.totp_pending.' || OLD.id,
+        'secrets.auth.totp_pending.' || OLD.id || '#previous',
+        'secrets.auth.totp_pending.' || OLD.id || '#restore',
+        'auth.totp_last_step.' || OLD.id
+    );
+END"""
+
+[[table.users.triggers]]
+name = "users_delete_revokes_credentials"
+sql = """
+CREATE TRIGGER users_delete_revokes_credentials
+    BEFORE DELETE ON users BEGIN
+        DELETE FROM api_tokens WHERE user_id = old.id;
+        UPDATE sessions
+           SET revoked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE user_id = old.id AND revoked_at IS NULL;
+    END"""
+
+[[table.users.triggers]]
+name = "users_demotion_revokes_credentials"
+sql = """
+CREATE TRIGGER users_demotion_revokes_credentials
+    AFTER UPDATE OF role ON users
+    WHEN (CASE new.role WHEN 'super-admin' THEN 4 WHEN 'admin' THEN 3
+                        WHEN 'user' THEN 2 WHEN 'member' THEN 2
+                        WHEN 'read-only' THEN 1 WHEN 'read' THEN 1 ELSE 0 END)
+       < (CASE old.role WHEN 'super-admin' THEN 4 WHEN 'admin' THEN 3
+                        WHEN 'user' THEN 2 WHEN 'member' THEN 2
+                        WHEN 'read-only' THEN 1 WHEN 'read' THEN 1 ELSE 0 END)
+    BEGIN
+        DELETE FROM api_tokens
+         WHERE user_id = new.id
+           AND ((role = 'admin' AND new.role NOT IN ('super-admin', 'admin'))
+             OR (role = 'super-admin' AND new.role <> 'super-admin'));
+        UPDATE sessions
+           SET revoked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE user_id = new.id AND revoked_at IS NULL;
+    END"""
+
+[[table.users.triggers]]
+name = "users_delete_revokes_invites"
+sql = """
+CREATE TRIGGER users_delete_revokes_invites
+    AFTER DELETE ON users BEGIN
+        UPDATE invites
+           SET revoked_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+         WHERE created_by = old.id AND revoked_at IS NULL;
+    END"""
+
+[[table.users.triggers]]
+name = "users_demotion_revokes_invites"
+sql = """
+CREATE TRIGGER users_demotion_revokes_invites
+    AFTER UPDATE OF role ON users
+    WHEN (CASE new.role WHEN 'super-admin' THEN 4 WHEN 'admin' THEN 3
+                        WHEN 'user' THEN 2 WHEN 'member' THEN 2
+                        WHEN 'read-only' THEN 1 WHEN 'read' THEN 1 ELSE 0 END)
+       < (CASE old.role WHEN 'super-admin' THEN 4 WHEN 'admin' THEN 3
+                        WHEN 'user' THEN 2 WHEN 'member' THEN 2
+                        WHEN 'read-only' THEN 1 WHEN 'read' THEN 1 ELSE 0 END)
+    BEGIN
+        UPDATE invites
+           SET revoked_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+         WHERE created_by = old.id AND revoked_at IS NULL;
+    END"""
+
+[[table.users.triggers]]
+name = "credential_generation_user_update"
+sql = """
+CREATE TRIGGER credential_generation_user_update
+    AFTER UPDATE OF role, password_hash, username ON users BEGIN
+        UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
+    END"""
+
+[[table.users.triggers]]
+name = "credential_generation_user_delete"
+sql = """
+CREATE TRIGGER credential_generation_user_delete
+    AFTER DELETE ON users BEGIN
+        UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
+    END"""
 
 [table.webauthn_ceremonies]
 triggers = []

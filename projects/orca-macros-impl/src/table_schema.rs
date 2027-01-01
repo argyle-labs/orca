@@ -22,13 +22,20 @@ enum Nulls {
     Clear,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum OnDelete {
+    #[default]
+    Restrict,
+    Cascade,
+}
+
 #[derive(Default)]
 struct ColumnKeys {
     constraint: Option<ColumnRole>,
     nulls: Nulls,
     drop: bool,
     references: Option<syn::Path>,
-    cascade: bool,
+    on_delete: OnDelete,
     default: Option<ColumnDefault>,
     was: Option<LitStr>,
     assigned: bool,
@@ -65,7 +72,7 @@ impl ColumnKeys {
             }
             Meta::Path(p) if p.is_ident("clear") => self.nulls = Nulls::Clear,
             Meta::Path(p) if p.is_ident("drop") => self.drop = true,
-            Meta::Path(p) if p.is_ident("cascade") => self.cascade = true,
+            Meta::Path(p) if p.is_ident("cascade") => self.on_delete = OnDelete::Cascade,
             Meta::Path(p) if p.is_ident("auto") => self.assigned = true,
             Meta::NameValue(nv) if nv.path.is_ident("references") => {
                 self.references = Some(crate::parse_path(&nv.value)?);
@@ -355,7 +362,8 @@ fn references(
     ident: &syn::Ident,
     keys: &ColumnKeys,
 ) -> syn::Result<(TokenStream2, bool)> {
-    if keys.cascade && keys.references.is_none() {
+    let cascade = keys.on_delete == OnDelete::Cascade;
+    if cascade && keys.references.is_none() {
         return Err(syn::Error::new_spanned(
             ident,
             "`cascade` needs `references = Row`",
@@ -366,7 +374,7 @@ fn references(
             .as_ref()
             .map(|target| quote!(&<#target as #db::schema::DeclaredTable>::SCHEMA)),
     );
-    Ok((references, keys.cascade))
+    Ok((references, cascade))
 }
 
 fn conflict_columns(list: &MetaList) -> syn::Result<Vec<String>> {

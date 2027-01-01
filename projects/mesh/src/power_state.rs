@@ -243,7 +243,7 @@ pub fn model_ports(peer_id: &str) -> Result<Vec<u16>> {
 
 pub fn record_asleep(peer_id: &str, asserted: &WakeTarget) -> Result<()> {
     let since = utils::time::now().unix_seconds().to_string();
-    db::pool::with_pooled_or_open(|conn| {
+    {
         let known_lan_v4: Vec<String> = crate::store::peer_addresses(peer_id)?
             .iter()
             .filter(|r| r.kind == crate::dialer::LAN_V4)
@@ -255,8 +255,7 @@ pub fn record_asleep(peer_id: &str, asserted: &WakeTarget) -> Result<()> {
         if !wake.macs.is_empty() {
             ::settings::set(&format!("{WAKE_TARGET_PREFIX}{peer_id}"), &wake_json)?;
         }
-        Ok(())
-    })?;
+    }
     db::reachability::mark_asleep(peer_id, Instant::now());
     crate::roster_facts::refresh();
     tracing::info!("[mesh] system {peer_id} is asleep; no traffic goes to it until it wakes");

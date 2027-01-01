@@ -673,7 +673,6 @@ struct RoleGate<'a> {
 }
 
 fn authorize_role_gated(
-    conn: &rusqlite::Connection,
     peer_cn: &str,
     gate: RoleGate<'_>,
     presented: Presented<'_>,
@@ -851,22 +850,19 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
     )?;
     let needs_auth = remote_ok_gate(tool, dispatch::remote_ok::is_allowed(tool), required_role)?;
     let caller = if needs_auth {
-        Some(db::pool::with_pooled_or_open(|conn| {
-            authorize_role_gated(
-                conn,
-                peer_cn,
-                RoleGate {
-                    tool: &params.tool,
-                    args: &params.args,
-                    required_role,
-                },
-                Presented {
-                    caller_token: params.caller_token.as_ref(),
-                    ca_proof: params.ca_proof.as_deref(),
-                },
-                utils::time::now().unix_seconds(),
-            )
-        })?)
+        Some(authorize_role_gated(
+            peer_cn,
+            RoleGate {
+                tool: &params.tool,
+                args: &params.args,
+                required_role,
+            },
+            Presented {
+                caller_token: params.caller_token.as_ref(),
+                ca_proof: params.ca_proof.as_deref(),
+            },
+            utils::time::now().unix_seconds(),
+        )?)
     } else {
         None
     };
@@ -1598,7 +1594,6 @@ mod tests {
     fn authorize_role_gated_with_bogus_token_fails_verification() {
         let home = tempfile::tempdir().unwrap();
         system::host_identity::init(home.path()).ok();
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
         let env = pki::SignedEnvelope {
             payload: "not-canonical-json".into(),
             signer_pubkey_b64: "!!!not-base64!!!".into(),
@@ -1606,7 +1601,6 @@ mod tests {
             binding: None,
         };
         let err = authorize_role_gated(
-            &conn,
             "peer-a",
             RoleGate {
                 tool: "test.gate.probe",
@@ -1879,7 +1873,7 @@ mod tests {
 
     const ROLE_PEER: &str = "019e7105-0000-7000-8000-0000000abc0f";
 
-    fn seed_role_peer_and_root(conn: &rusqlite::Connection, role: &str) -> tempfile::TempDir {
+    fn seed_role_peer_and_root(role: &str) -> tempfile::TempDir {
         pki::init_mesh_ca(&pki_dir(), "founder").unwrap();
         let signer = tempfile::tempdir().unwrap();
         let key = pki::load_or_init_bootstrap_key(signer.path()).unwrap();
@@ -1908,17 +1902,13 @@ mod tests {
 
     fn with_role_gate_fixture(
         user_role: &'static str,
-        body: impl FnOnce(
-            &rusqlite::Connection,
-            &dyn Fn(&str) -> pki::SignedEnvelope,
-            &dyn Fn(&pki::SignedEnvelope) -> String,
-        ) + Send
+        body: impl FnOnce(&dyn Fn(&str) -> pki::SignedEnvelope, &dyn Fn(&pki::SignedEnvelope) -> String)
+        + Send
         + 'static,
     ) {
         let _home = system::test_env::fresh_home();
         with_db(async move {
-            let conn = db::open_default().unwrap();
-            let signer = seed_role_peer_and_root(&conn, user_role);
+            let signer = seed_role_peer_and_root(user_role);
             let claimed = contract::CallerIdentity {
                 user_id: "u-admin".into(),
                 username: "root".into(),
@@ -1952,17 +1942,17 @@ mod tests {
                 )
                 .unwrap()
             };
-            body(&conn, &mint, &proof_for);
+            body(&mint, &proof_for);
         });
     }
 
     #[serial_test::serial(env)]
     #[test]
     fn a_refused_caller_token_does_not_spend_its_nonce() {
-        with_role_gate_fixture("admin", |conn, mint, _| {
+        with_role_gate_fixture("admin", |mint, _| {
             let env = mint("test.gate.probe");
             assert!(identities::users::delete_by_id("u-admin").unwrap());
-            let err = authorize_as_peer(conn, "test.gate.probe", "admin", &env, None).unwrap_err();
+            let err = authorize_as_peer("test.gate.probe", "admin", &env, None).unwrap_err();
             assert!(err.to_string().contains(DENIED), "{err}");
             identities::users::insert(&identities::users::NewUser {
                 id: "u-admin",
@@ -1972,11 +1962,10 @@ mod tests {
                 now: "t0",
             })
             .unwrap();
-            let err =
-                authorize_as_peer(conn, "test.gate.probe", "super-admin", &env, None).unwrap_err();
+            let err = authorize_as_peer("test.gate.probe", "super-admin", &env, None).unwrap_err();
             assert!(err.to_string().contains(DENIED), "{err}");
-            authorize_as_peer(conn, "test.gate.probe", "admin", &env, None).unwrap();
-            let err = authorize_as_peer(conn, "test.gate.probe", "admin", &env, None).unwrap_err();
+            authorize_as_peer("test.gate.probe", "admin", &env, None).unwrap();
+            let err = authorize_as_peer("test.gate.probe", "admin", &env, None).unwrap_err();
             assert!(format!("{err:#}").contains("replay"), "{err:#}");
         });
     }
@@ -1994,10 +1983,9 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn every_authorization_refusal_looks_the_same_to_the_peer() {
-        with_role_gate_fixture("admin", |conn, mint, proof_for| {
+        with_role_gate_fixture("admin", |mint, proof_for| {
             let tool = "system.update";
             let no_token = authorize_role_gated(
-                conn,
                 ROLE_PEER,
                 RoleGate {
                     tool,
@@ -2009,15 +1997,14 @@ mod tests {
             )
             .unwrap_err();
             let local_only = remote_ok_gate(tool, false, "admin").unwrap_err();
-            let no_ca_proof =
-                authorize_as_peer(conn, tool, "admin", &mint(tool), None).unwrap_err();
+            let no_ca_proof = authorize_as_peer(tool, "admin", &mint(tool), None).unwrap_err();
             let env = mint(tool);
-            let role = authorize_as_peer(conn, tool, "super-admin", &env, Some(&proof_for(&env)))
-                .unwrap_err();
+            let role =
+                authorize_as_peer(tool, "super-admin", &env, Some(&proof_for(&env))).unwrap_err();
             assert!(identities::users::delete_by_id("u-admin").unwrap());
             let env = mint(tool);
             let unknown_user =
-                authorize_as_peer(conn, tool, "admin", &env, Some(&proof_for(&env))).unwrap_err();
+                authorize_as_peer(tool, "admin", &env, Some(&proof_for(&env))).unwrap_err();
             for refusal in [local_only, no_ca_proof, role, unknown_user] {
                 assert_eq!(without_ref(&refusal), "system.update: permission denied");
             }
@@ -2026,14 +2013,12 @@ mod tests {
     }
 
     fn authorize_as_peer(
-        conn: &rusqlite::Connection,
         tool: &str,
         required: &str,
         env: &pki::SignedEnvelope,
         proof: Option<&str>,
     ) -> Result<contract::CallerIdentity> {
         authorize_role_gated(
-            conn,
             ROLE_PEER,
             RoleGate {
                 tool,
@@ -2051,10 +2036,10 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn a_remote_admin_safe_tool_runs_as_admin_without_a_ca_proof() {
-        with_role_gate_fixture("admin", |conn, mint, _| {
+        with_role_gate_fixture("admin", |mint, _| {
             let env = mint("test.gate.probe");
             assert_eq!(
-                authorize_as_peer(conn, "test.gate.probe", "admin", &env, None)
+                authorize_as_peer("test.gate.probe", "admin", &env, None)
                     .unwrap()
                     .role,
                 "admin"
@@ -2065,18 +2050,18 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn an_admin_token_for_a_member_row_is_refused_a_remote_admin_safe_tool() {
-        with_role_gate_fixture("member", |conn, mint, _| {
+        with_role_gate_fixture("member", |mint, _| {
             let env = mint("test.gate.probe");
-            let err = authorize_as_peer(conn, "test.gate.probe", "admin", &env, None).unwrap_err();
+            let err = authorize_as_peer("test.gate.probe", "admin", &env, None).unwrap_err();
             assert!(err.to_string().contains(DENIED), "got: {err}");
         });
     }
 
     fn assert_custody_refused_without_a_ca_proof(tool: &'static str, required: &'static str) {
-        with_role_gate_fixture("admin", move |conn, mint, proof_for| {
+        with_role_gate_fixture("admin", move |mint, proof_for| {
             let refused = |proof: Option<&str>, why: &str| {
                 let env = mint(tool);
-                let err = authorize_as_peer(conn, tool, required, &env, proof).unwrap_err();
+                let err = authorize_as_peer(tool, required, &env, proof).unwrap_err();
                 assert!(err.to_string().contains(DENIED), "{tool} {why}: {err}");
             };
             refused(None, "no proof");
@@ -2090,7 +2075,7 @@ mod tests {
             let env = mint(tool);
             let proof = proof_for(&env);
             assert_eq!(
-                authorize_as_peer(conn, tool, required, &env, Some(&proof))
+                authorize_as_peer(tool, required, &env, Some(&proof))
                     .unwrap()
                     .role,
                 "admin",
@@ -2175,12 +2160,10 @@ mod tests {
             )
             .remote_admin(true),
         )]);
-        with_role_gate_fixture("admin", |conn, mint, _| {
+        with_role_gate_fixture("admin", |mint, _| {
             let env = mint(TOOL);
             assert_eq!(
-                authorize_as_peer(conn, TOOL, "admin", &env, None)
-                    .unwrap()
-                    .role,
+                authorize_as_peer(TOOL, "admin", &env, None).unwrap().role,
                 "admin"
             );
         });
@@ -2195,7 +2178,7 @@ mod tests {
             install_fake_plugin();
             dispatch::remote_ok::install(dispatch::local_only_names());
             let conn = db::open_default().unwrap();
-            let signer = seed_role_peer_and_root(&conn, "admin");
+            let signer = seed_role_peer_and_root("admin");
             drop(conn);
             let caller = contract::CallerIdentity {
                 user_id: "u-admin".into(),
@@ -2289,7 +2272,6 @@ mod tests {
     fn exec_as_params_prove_ca_possession_from_the_key_not_the_secure_flag() {
         let _home = system::test_env::fresh_home();
         with_db(async {
-            let conn = db::open_default().unwrap();
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, "founder").unwrap();
             let key = pki::load_or_init_bootstrap_key(&pki).unwrap();
@@ -2347,7 +2329,6 @@ mod tests {
             };
             let authorize = |token: &pki::SignedEnvelope, proof: Option<&str>| {
                 authorize_role_gated(
-                    &conn,
                     me,
                     RoleGate {
                         tool: custody,
@@ -2406,9 +2387,7 @@ mod tests {
 
     #[test]
     fn authorize_role_gated_without_token_refuses() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
         let err = authorize_role_gated(
-            &conn,
             "peer-a",
             RoleGate {
                 tool: "test.gate.probe",

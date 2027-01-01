@@ -488,7 +488,6 @@ fn credentials(draft: &SessionDraft) -> anyhow::Result<(&str, &str)> {
 }
 
 fn verified_user(
-    conn: &db::Conn,
     ctx: &ToolCtx,
     draft: &SessionDraft,
 ) -> anyhow::Result<identities::users::UserAuth> {
@@ -623,11 +622,7 @@ fn write_host_session(ctx: &ToolCtx, sid: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn start_host_session(
-    conn: &db::Conn,
-    ctx: &ToolCtx,
-    user: SessionUser<'_>,
-) -> anyhow::Result<OrcaSession> {
+fn start_host_session(ctx: &ToolCtx, user: SessionUser<'_>) -> anyhow::Result<OrcaSession> {
     if LoginTransport::of(ctx.transport().as_ref()) != LoginTransport::Loopback {
         return Err(OrcaError::forbidden("a `host` session is signed in on this host only").into());
     }
@@ -671,7 +666,6 @@ fn native_authorize(draft: &SessionDraft) -> anyhow::Result<crate::native_signin
 }
 
 fn redeem_code(
-    conn: &db::Conn,
     ctx: &ToolCtx,
     draft: &SessionDraft,
     transport: LoginTransport,
@@ -712,13 +706,12 @@ fn redeem_code(
 }
 
 fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
-    let conn = db::open_default()?;
     let transport = login_transport(ctx, draft.insecure_ok)?;
     if draft.kind == SessionKind::Code {
-        return redeem_code(&conn, ctx, draft, transport);
+        return redeem_code(ctx, draft, transport);
     }
     if draft.kind == SessionKind::Passkey {
-        return passkey_sign_in(&conn, ctx, draft, transport);
+        return passkey_sign_in(ctx, draft, transport);
     }
     if draft
         .client
@@ -733,7 +726,7 @@ fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
     let native = (draft.kind == SessionKind::Native)
         .then(|| native_authorize(draft))
         .transpose()?;
-    let row = verified_user(&conn, ctx, draft)?;
+    let row = verified_user(ctx, draft)?;
     let user = SessionUser {
         user_id: &row.id,
         username: &row.username,
@@ -741,7 +734,7 @@ fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
     };
     match draft.kind {
         SessionKind::Web => start_web_session(ctx, user, transport.insecure()),
-        SessionKind::Host => start_host_session(&conn, ctx, user),
+        SessionKind::Host => start_host_session(ctx, user),
         SessionKind::Client => {
             let client = draft.client.as_deref().ok_or_else(|| {
                 OrcaError::invalid_field("client", "a `client` session names its client")
@@ -775,7 +768,6 @@ fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
 }
 
 fn passkey_sign_in(
-    conn: &db::Conn,
     ctx: &ToolCtx,
     draft: &SessionDraft,
     transport: LoginTransport,
@@ -1118,12 +1110,7 @@ fn session_for_action(
     Ok((sid, caller))
 }
 
-fn password_matches(
-    conn: &db::Conn,
-    ctx: &ToolCtx,
-    username: &str,
-    password: &str,
-) -> anyhow::Result<()> {
+fn password_matches(ctx: &ToolCtx, username: &str, password: &str) -> anyhow::Result<()> {
     let ip = client_key(ctx);
     match crate::login::verify_credentials(&ip, username, password)? {
         crate::login::VerifyOutcome::Verified(_) => Ok(()),
@@ -1150,8 +1137,7 @@ impl SubResource for SessionStepUp {
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             let (sid, caller) = session_for_action(ctx, &key)?;
-            let conn = db::open_default()?;
-            password_matches(&conn, ctx, &caller.username, &body.password)?;
+            password_matches(ctx, &caller.username, &body.password)?;
             let needs_second_factor = crate::second_factor::SecondFactorPolicy::load()
                 .covers(&caller.role)
                 && crate::second_factor::enrolled(&caller.user_id)?;

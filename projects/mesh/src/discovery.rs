@@ -402,21 +402,19 @@ pub fn adopt_mesh_identity(pki_dir: &Path, theirs: &MeshIdentity) -> Result<bool
     if pki::mesh_ca_pin(&ca_cert_pem)? != theirs.mesh_fp || !utils::id::is_valid(&theirs.mesh_id) {
         return Ok(false);
     }
-    let changed = db::pool::with_pooled_or_open(|conn| {
-        let adopt_id = stored_mesh_id()?.is_none();
-        if adopt_id {
-            crate::store::set_mesh_id(&theirs.mesh_id)?;
-        }
-        let name = theirs
-            .mesh_name
-            .as_deref()
-            .filter(|n| valid_mesh_name(n))
-            .filter(|_| matches!(::settings::get(MESH_NAME_SETTING), Ok(None)));
-        if let Some(name) = name {
-            ::settings::set(MESH_NAME_SETTING, name)?;
-        }
-        Ok(adopt_id || name.is_some())
-    })?;
+    let adopt_id = stored_mesh_id()?.is_none();
+    if adopt_id {
+        crate::store::set_mesh_id(&theirs.mesh_id)?;
+    }
+    let name = theirs
+        .mesh_name
+        .as_deref()
+        .filter(|n| valid_mesh_name(n))
+        .filter(|_| matches!(::settings::get(MESH_NAME_SETTING), Ok(None)));
+    if let Some(name) = name {
+        ::settings::set(MESH_NAME_SETTING, name)?;
+    }
+    let changed = adopt_id || name.is_some();
     if changed && let Some(endpoints) = read_view().map(|v| v.endpoints) {
         refresh(pki_dir, endpoints)?;
     }
@@ -429,11 +427,7 @@ fn valid_mesh_name(name: &str) -> bool {
         && name.chars().all(|c| !c.is_control() && c != '=')
 }
 
-fn local_mesh(
-    conn: &db::Conn,
-    pki_dir: &Path,
-    document: Option<&MeshDocument>,
-) -> Result<Option<MeshIdentity>> {
+fn local_mesh(pki_dir: &Path, document: Option<&MeshDocument>) -> Result<Option<MeshIdentity>> {
     let Some(ca_cert_pem) = mesh_ca_pem(pki_dir) else {
         return Ok(None);
     };
@@ -462,7 +456,7 @@ pub fn local_facts(pki_dir: &Path, endpoints: ListenConfig) -> Result<DiscoveryF
             .map(utils::route::Route::from)
             .collect();
         Ok((
-            local_mesh(conn, pki_dir, document.as_ref())?,
+            local_mesh(pki_dir, document.as_ref())?,
             ::settings::get(PUBLIC_URL_SETTING)?,
             routes,
         ))

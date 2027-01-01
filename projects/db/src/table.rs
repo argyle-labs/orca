@@ -659,18 +659,6 @@ impl Tx<'_> {
             crate::replication_ops::DEFAULT_TTL_MS,
         )
     }
-
-    pub fn secret_get(&self, name: &str) -> Result<Option<String>> {
-        crate::settings::secret_get(self.0, name)
-    }
-
-    pub fn secret_set(&self, name: &str, secret: &str) -> Result<()> {
-        crate::settings::secret_set(self.0, name, secret)
-    }
-
-    pub fn secret_delete(&self, name: &str) -> Result<()> {
-        crate::settings::secret_delete(self.0, name).map(drop)
-    }
 }
 
 #[derive(Debug, Clone, Default)]

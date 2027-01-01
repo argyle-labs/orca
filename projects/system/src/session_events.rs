@@ -45,8 +45,9 @@ pub fn retention_days() -> u32 {
 }
 
 pub fn sweep(days: u32) -> Result<u64> {
-    let cutoff = chrono::Utc::now() - chrono::Duration::days(i64::from(days));
-    let cutoff = cutoff.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let cutoff = utils::time::now()
+        .minus(std::time::Duration::from_secs(u64::from(days) * 86_400))
+        .to_rfc3339();
     let swept = Table::<SessionEventRow>::delete_below("timestamp", SqlValue::Text(cutoff))?;
     Ok(u64::try_from(swept)?)
 }

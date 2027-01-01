@@ -594,7 +594,7 @@ fn sign_up(draft: &UserDraft) -> anyhow::Result<OrcaUser> {
         .map(str::trim)
         .filter(|e| !e.is_empty());
     db::pool::Db::process().tx(|tx| {
-        let users = db::table::Tx::from(&**tx);
+        let users = db::table::Tx::from(tx);
         if identities::users::find_auth_by_username_in(users, username)?.is_some() {
             return Err(
                 OrcaError::conflict(format!("a user named `{username}` already exists")).into(),
@@ -752,7 +752,6 @@ async fn signup(draft: UserDraft, ctx: &ToolCtx) -> anyhow::Result<Mutation<Orca
             "password must be at least 8 characters",
         ));
     }
-    let conn = db::open_default()?;
     let first_user = identities::users::count()? == 0;
     if !first_user && !public_signup_enabled() {
         return Err(OrcaError::forbidden(
@@ -1018,14 +1017,14 @@ impl Resource for OrcaUser {
                 }
                 let last_super_admin = current.role == RoleName::SuperAdmin
                     && current.state == UserState::Active
-                    && identities::users::count_super_admins_in(db::table::Tx::from(&**tx))? <= 1;
+                    && identities::users::count_super_admins_in(db::table::Tx::from(tx))? <= 1;
                 if last_super_admin {
                     return Err(OrcaError::conflict(
                         "refusing to delete the last super-admin on this system",
                     )
                     .into());
                 }
-                identities::users::delete_by_id_in(db::table::Tx::from(&**tx), id).map(|_| ())
+                identities::users::delete_by_id_in(db::table::Tx::from(tx), id).map(|_| ())
             })?;
             tracing::info!(target: "audit", caller = %caller.username, user_id = %id, "user delete");
             Ok(Mutation::Applied { value: current })
