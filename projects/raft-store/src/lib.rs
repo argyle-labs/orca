@@ -14,7 +14,7 @@ mod types;
 pub use client::{RaftClient, SessionEvicted};
 pub use node::{NodeConfig, Opener, RaftNode};
 pub use protocol::NodeStatus;
-pub use store::{ConsistentStore, Members, ReadPolicy, RemoteStore, Role, node_id};
+pub use store::{ConsistentStore, MemberRole, Members, ReadPolicy, RemoteStore, node_id};
 pub use tls_transport::RaftTls;
 pub use transport::{InProcessRouter, RaftTransport};
 pub use types::{MeshNode, Unavailable, Written};

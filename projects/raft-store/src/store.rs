@@ -22,7 +22,7 @@ pub fn node_id(system: &str) -> NodeId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
+pub enum MemberRole {
     Voter,
     Learner,
     Excluded,
@@ -38,19 +38,19 @@ impl Members {
     #[must_use]
     pub fn from_roster(
         roster: impl IntoIterator<Item = MeshNode>,
-        role: impl Fn(&MeshNode) -> Role,
+        role: impl Fn(&MeshNode) -> MemberRole,
     ) -> Self {
         let mut members = Self::default();
         for node in roster {
             let id = node_id(&node.system);
             match role(&node) {
-                Role::Voter => {
+                MemberRole::Voter => {
                     members.voters.insert(id, node);
                 }
-                Role::Learner => {
+                MemberRole::Learner => {
                     members.learners.insert(id, node);
                 }
-                Role::Excluded => {}
+                MemberRole::Excluded => {}
             }
         }
         if members.voters.is_empty()
@@ -283,9 +283,9 @@ mod tests {
     fn named_voters_vote_and_the_rest_learn() {
         let members = Members::from_roster(["thor", "frigg", "hemlock"].map(node), |n| {
             if n.system == "hemlock" {
-                Role::Learner
+                MemberRole::Learner
             } else {
-                Role::Voter
+                MemberRole::Voter
             }
         });
         assert_eq!(members.voters.len(), 2);
@@ -299,9 +299,9 @@ mod tests {
     fn excluded_members_never_join() {
         let members = Members::from_roster(["thor", "bragi"].map(node), |n| {
             if n.system == "bragi" {
-                Role::Excluded
+                MemberRole::Excluded
             } else {
-                Role::Voter
+                MemberRole::Voter
             }
         });
         assert_eq!(members.voters.len(), 1);
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn without_named_voters_the_lowest_id_votes_alone() {
-        let members = Members::from_roster(["a", "b"].map(node), |_| Role::Learner);
+        let members = Members::from_roster(["a", "b"].map(node), |_| MemberRole::Learner);
         let lowest = node_id("a").min(node_id("b"));
         assert_eq!(members.voters.keys().copied().collect::<Vec<_>>(), [lowest]);
         assert_eq!(members.learners.len(), 1);

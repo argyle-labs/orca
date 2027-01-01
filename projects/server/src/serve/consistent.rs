@@ -4,8 +4,8 @@ use std::time::Duration;
 use fleet_config::doc::{DocName, parse_doc};
 use fleet_config::fleet::{FleetFile, MeshStore, StoreReads};
 use raft_store::{
-    ConsistentStore, Members, MeshNode, NodeConfig, RaftTls, RaftTransport, ReadPolicy,
-    RemoteStore, Role,
+    ConsistentStore, MemberRole, Members, MeshNode, NodeConfig, RaftTls, RaftTransport, ReadPolicy,
+    RemoteStore,
 };
 
 const FLEET_DOCUMENT: &str = "fleet.toml";
@@ -75,13 +75,13 @@ fn named(list: &[String], name: &str, node: &MeshNode) -> bool {
     list.iter().any(|n| n == name || *n == node.system)
 }
 
-pub(crate) fn role_of(store: &MeshStore, name: &str, node: &MeshNode) -> Role {
+pub(crate) fn role_of(store: &MeshStore, name: &str, node: &MeshNode) -> MemberRole {
     if named(&store.voters, name, node) {
-        Role::Voter
+        MemberRole::Voter
     } else if named(&store.excluded, name, node) {
-        Role::Excluded
+        MemberRole::Excluded
     } else {
-        Role::Learner
+        MemberRole::Learner
     }
 }
 
@@ -106,7 +106,7 @@ fn roster() -> anyhow::Result<Vec<(String, MeshNode)>> {
 }
 
 pub(crate) fn members_of(store: &MeshStore, roster: Vec<(String, MeshNode)>) -> Members {
-    let roles: Vec<(String, Role)> = roster
+    let roles: Vec<(String, MemberRole)> = roster
         .iter()
         .map(|(name, node)| (node.system.clone(), role_of(store, name, node)))
         .collect();
@@ -114,7 +114,7 @@ pub(crate) fn members_of(store: &MeshStore, roster: Vec<(String, MeshNode)>) -> 
         roles
             .iter()
             .find(|(system, _)| *system == node.system)
-            .map_or(Role::Learner, |(_, role)| *role)
+            .map_or(MemberRole::Learner, |(_, role)| *role)
     })
 }
 
@@ -139,11 +139,11 @@ pub fn install_daemon_client(pki_dir: &std::path::Path) {
 fn excluded_here(store: &MeshStore, roster: &[(String, MeshNode)]) -> Option<MeshNode> {
     let own = system::host_identity::machine_id();
     let (name, node) = roster.iter().find(|(_, node)| node.system == own)?;
-    (role_of(store, name, node) == Role::Excluded)
+    (role_of(store, name, node) == MemberRole::Excluded)
         .then(|| {
             roster
                 .iter()
-                .find(|(name, node)| role_of(store, name, node) == Role::Voter)
+                .find(|(name, node)| role_of(store, name, node) == MemberRole::Voter)
                 .map(|(_, node)| node.clone())
         })
         .flatten()
