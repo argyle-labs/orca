@@ -64,8 +64,23 @@ pub fn admitted_peers() -> AdmittedPeers {
         .filter_map(|route| pki::parse_peer_addr(route, db::ports::mesh_port()).ok())
         .filter_map(|(host, _)| host.parse().ok())
         .collect();
-    AdmittedPeers::from_roster(roster.iter().filter_map(|a| a.parse::<IpAddr>().ok()))
+    AdmittedPeers::from_roster(roster.iter().filter_map(|addr| roster_ip(addr)))
         .with_federated(federated)
+}
+
+fn roster_ip(addr: &str) -> Option<IpAddr> {
+    let parsed = pki::parse_peer_addr(addr, db::ports::mesh_port())
+        .ok()
+        .and_then(|(host, _)| {
+            host.split_once('%')
+                .map_or(host.as_str(), |(ip, _zone)| ip)
+                .parse::<IpAddr>()
+                .ok()
+        });
+    if parsed.is_none() {
+        tracing::warn!("[mesh] roster address {addr:?} is not an IP address; not admitted");
+    }
+    parsed
 }
 
 #[derive(Debug)]
@@ -126,6 +141,15 @@ mod tests {
         assert!(peers.is_roster("10.0.0.5".parse().unwrap()));
         assert!(!peers.contains("10.0.0.6".parse().unwrap()));
         assert_eq!(peers.len(), 1);
+    }
+
+    #[test]
+    fn roster_addresses_parse_with_ports_and_zones() {
+        assert_eq!(roster_ip("10.0.0.5"), "10.0.0.5".parse().ok());
+        assert_eq!(roster_ip("10.0.0.5:12002"), "10.0.0.5".parse().ok());
+        assert_eq!(roster_ip("[fe80::1%eth0]:12002"), "fe80::1".parse().ok());
+        assert_eq!(roster_ip("fe80::1%eth0"), "fe80::1".parse().ok());
+        assert_eq!(roster_ip("node-1.lan:12002"), None);
     }
 
     #[test]

@@ -4,6 +4,10 @@ use anyhow::Result;
 use contract::risk::Risk;
 use contract::step_up::UserTwoFactor;
 use rusqlite::{Connection, OptionalExtension, params};
+use utils::json::ReplicaJson;
+
+const TOTP_STEPS: &str = "user_totp_steps";
+const TOTP_STEP_COLUMNS: &[&str] = &["user_id", "last_step_at"];
 
 pub fn get(conn: &Connection, user_id: &str) -> Result<UserTwoFactor> {
     let row = conn
@@ -48,6 +52,48 @@ pub fn put(conn: &Connection, user_id: &str, setting: &UserTwoFactor) -> Result<
     Ok(())
 }
 
+pub fn claim_totp_step(conn: &Connection, user_id: &str, step_at_millis: i64) -> Result<bool> {
+    let claimed = conn.execute(
+        "INSERT INTO user_totp_steps (user_id, last_step_at) VALUES (?1, ?2)
+         ON CONFLICT(user_id) DO UPDATE SET last_step_at = excluded.last_step_at
+         WHERE user_totp_steps.last_step_at < excluded.last_step_at",
+        params![user_id, step_at_millis],
+    )? == 1;
+    if claimed {
+        crate::replicate::notify_write(TOTP_STEPS);
+    }
+    Ok(claimed)
+}
+
+fn export(conn: &Connection) -> Result<ReplicaJson> {
+    ::replicate::replicate_table::export_table(conn, TOTP_STEPS, TOTP_STEP_COLUMNS, "user_id")
+}
+
+fn merge(conn: &Connection, rows: ReplicaJson) -> Result<usize> {
+    ::replicate::replicate_table::merge_table(
+        conn,
+        ::replicate::replicate_table::TableShape {
+            table: TOTP_STEPS,
+            columns: TOTP_STEP_COLUMNS,
+            pk: "user_id",
+            lww: "last_step_at",
+            peer_writable: &[],
+        },
+        rows,
+    )
+}
+
+inventory::submit! {
+    ::replicate::ReplicatedRegistration {
+        name: TOTP_STEPS,
+        export,
+        merge,
+        keys: &["user_id"],
+        peer_delete: None,
+        unhashed: &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,5 +123,27 @@ mod tests {
         s.step_up_tools.clear();
         put(&conn, &uid, &s).unwrap();
         assert_eq!(get(&conn, &uid).unwrap(), s);
+    }
+
+    #[test]
+    fn a_totp_step_is_claimed_once_and_only_forward() {
+        let conn = test_conn().unwrap();
+        let uid = utils::id::new();
+        assert!(claim_totp_step(&conn, &uid, 3_000_000).unwrap());
+        assert!(!claim_totp_step(&conn, &uid, 3_000_000).unwrap());
+        assert!(!claim_totp_step(&conn, &uid, 2_970_000).unwrap());
+        assert!(claim_totp_step(&conn, &uid, 3_030_000).unwrap());
+    }
+
+    #[test]
+    fn a_step_claimed_on_another_member_is_refused_here() {
+        let here = test_conn().unwrap();
+        let there = test_conn().unwrap();
+        let uid = utils::id::new();
+        assert!(claim_totp_step(&there, &uid, 3_000_000).unwrap());
+        assert_eq!(merge(&here, export(&there).unwrap()).unwrap(), 1);
+        assert!(!claim_totp_step(&here, &uid, 3_000_000).unwrap());
+        assert!(claim_totp_step(&here, &uid, 3_030_000).unwrap());
+        assert_eq!(merge(&here, export(&there).unwrap()).unwrap(), 0);
     }
 }
