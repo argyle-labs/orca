@@ -127,6 +127,7 @@ fn admit(
         !pki::revocation::bars_identity(
             &pdb::verified_revocations(conn, pki_d)?,
             system_id,
+            peer.first_seen_at,
             key_fp
         ),
         "re-enrol refused: {system_id} or its identity key is revoked; rejoin with a join token"
@@ -353,6 +354,57 @@ mod tests {
             crate::cert_rotation::revoke_here(&member.id).unwrap();
             let err = refusal(&ask(&member.key, &member.id));
             assert!(err.contains("is revoked"), "got: {err}");
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(env)]
+    fn a_kicked_system_that_rejoined_with_a_token_re_enrols_after_thirteen_hours() {
+        let dir = tempfile::tempdir().unwrap();
+        with_home_db(dir.path(), async {
+            let old = holder_with_member(dir.path());
+            let conn = db::open_default().unwrap();
+            let own = system::host_identity::machine_id().to_owned();
+            crate::trust_registry::grant(&conn, &pki_dir(), &own).unwrap();
+            drop(conn);
+            crate::cert_rotation::revoke_here(&old.id).unwrap();
+            let rejoined = Member {
+                id: old.id.clone(),
+                key: pki::new_bootstrap_key(),
+            };
+            let new_fp = pki::bootstrap_pubkey_fingerprint(&rejoined.key.verifying_key());
+            let conn = db::open_default().unwrap();
+            conn.execute("DELETE FROM mesh_peers WHERE peer_id = ?1", [&old.id])
+                .unwrap();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &rejoined.id,
+                    hostname: "member",
+                    addr: "127.0.0.1",
+                    port: 1,
+                },
+                Some(&new_fp),
+                "",
+            )
+            .unwrap();
+            let now = now_secs();
+            conn.execute(
+                "UPDATE mesh_peers SET first_seen_at = ?1, last_seen_at = ?2 WHERE peer_id = ?3",
+                rusqlite::params![now + 1, now - 13 * 3_600, rejoined.id],
+            )
+            .unwrap();
+            drop(conn);
+            let err = refusal(&ask(&old.key, &old.id));
+            assert!(
+                err.contains("does not match the identity pinned"),
+                "got: {err}"
+            );
+            let c = challenge(&rejoined);
+            assert!(matches!(
+                handle(&answer(&rejoined, &c), HOLDER).unwrap(),
+                ReEnrollReply::Enrolled(_)
+            ));
         });
     }
 

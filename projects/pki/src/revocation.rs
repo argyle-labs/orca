@@ -53,9 +53,10 @@ impl Revocation {
 }
 
 #[must_use]
-pub fn bars_identity(set: &[Revocation], subject: &str, identity_fp: &str) -> bool {
+pub fn bars_identity(set: &[Revocation], subject: &str, joined_at: i64, pinned_fp: &str) -> bool {
     set.iter().any(|r| {
-        r.subject.as_deref() == Some(subject) || r.identity_fp.as_deref() == Some(identity_fp)
+        (r.subject.as_deref() == Some(subject) && r.issued_before >= joined_at)
+            || r.identity_fp.as_deref() == Some(pinned_fp)
     })
 }
 
@@ -167,11 +168,12 @@ mod tests {
     }
 
     #[test]
-    fn an_identity_revocation_bars_the_subject_and_its_key() {
+    fn an_identity_revocation_bars_only_the_membership_it_revoked() {
         let set = [Revocation::of_subject("sys", Some("fp-1"), 10)];
-        assert!(bars_identity(&set, "sys", "fp-2"));
-        assert!(bars_identity(&set, "other", "fp-1"));
-        assert!(!bars_identity(&set, "other", "fp-2"));
+        assert!(bars_identity(&set, "sys", 5, "fp-2"));
+        assert!(bars_identity(&set, "sys", 20, "fp-1"));
+        assert!(!bars_identity(&set, "sys", 20, "fp-2"));
+        assert!(!bars_identity(&set, "other", 5, "fp-2"));
         assert_eq!(set[0].expires_at, 10 + 365 * 86_400);
     }
 

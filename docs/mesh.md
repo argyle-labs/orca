@@ -411,14 +411,15 @@ with CSRs in an envelope signed by the identity key and bound to that nonce,
 the holder and the method. The holder issues a fresh leaf only when:
 
 - the key matches the fingerprint pinned for that system;
-- the system is active, not forgotten, and neither it nor its identity key is
-  in the revocation set;
+- the system is active and not forgotten, no revocation of it is newer than
+  its current join, and its pinned key is not a revoked identity key, so a
+  system kicked and then rejoined with a token re-enrols again;
 - it was last seen within the max-offline window (`systems.patch
   max_offline_days`, default 90, 1–365, a CA-signed mesh policy).
 
 Each re-enrolment is audited; six for one key within an hour raise the
 `mesh.re_enroll_spike:<id>` finding. A refusal names its reason in the
-`mesh.cert_renewal` finding. Past the window, or once revoked or forgotten,
+`mesh.cert_renewal` finding. Past the window, or once its current membership is revoked or forgotten,
 the node needs a human: rejoin through a CA holder with a fresh join token
 (`systems.join_token` on the holder, then `systems.rejoin`).
 
