@@ -13,11 +13,11 @@ workspace = true
 [dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
-chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "help", "std", "suggestions", "usage"] }
 const-oid = { version = "0.10", default-features = false, features = ["db"] }
 crc32fast = { version = "1" }
+crossbeam-epoch = { version = "0.9" }
 derive_more = { version = "2", features = ["display", "error", "from", "is_variant"] }
 digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
 either = { version = "1", features = ["use_std"] }
@@ -31,9 +31,15 @@ futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
 hashbrown = { version = "0.17" }
 hyper = { version = "1", features = ["full"] }
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
+icu_collections = { version = "2", default-features = false, features = ["serde"] }
+icu_locale_core = { version = "2", default-features = false, features = ["alloc", "serde", "zerovec"] }
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data", "utf16_iter", "utf8_iter"] }
+icu_properties = { version = "2", features = ["serde"] }
+icu_provider = { version = "2", default-features = false, features = ["alloc", "baked", "deserialize_postcard_1", "sync"] }
 if-addrs = { version = "0.15", default-features = false, features = ["link-local"] }
-indexmap = { version = "2", features = ["serde"] }
+indexmap = { version = "2", features = ["rayon", "serde"] }
 libc = { version = "0.2", features = ["extra_traits"] }
+litemap = { version = "0.8", default-features = false, features = ["serde"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 mime_guess = { version = "2" }
@@ -45,6 +51,7 @@ once_cell = { version = "1" }
 percent-encoding = { version = "2" }
 phf = { version = "0.13", features = ["macros"] }
 phf_shared = { version = "0.13", default-features = false, features = ["std"] }
+potential_utf = { version = "0.1", default-features = false, features = ["alloc", "serde", "zerovec"] }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
 regex-automata = { version = "0.4" }
@@ -54,7 +61,6 @@ rustix = { version = "1", features = ["fs", "process", "system"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
 rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 schemars = { version = "1", features = ["uuid1"] }
-semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive"] }
 serde_core = { version = "1", features = ["alloc"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
@@ -65,11 +71,13 @@ socket2 = { version = "0.6", default-features = false, features = ["all"] }
 stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
 strum = { version = "0.28", features = ["derive"] }
 subtle = { version = "2", default-features = false, features = ["const-generics"] }
-syn = { version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "full"] }
+syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
+thiserror = { version = "2" }
 time = { version = "0.3", features = ["formatting", "large-dates", "local-offset", "macros", "parsing"] }
 time-core = { version = "0.1", default-features = false, features = ["large-dates"] }
-tinystr = { version = "0.8", features = ["zerovec"] }
+tinystr = { version = "0.8", features = ["serde", "zerovec"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-util = { version = "0.7", features = ["codec", "io", "rt"] }
@@ -81,20 +89,22 @@ unic-langid-impl = { version = "0.9", default-features = false, features = ["ser
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["serde", "v4", "v7"] }
 winnow = { version = "1" }
-yoke = { version = "0.8", features = ["derive"] }
+writeable = { version = "0.6", default-features = false, features = ["alloc"] }
+yoke = { version = "0.8", features = ["derive", "serde"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 zerofrom = { version = "0.1", default-features = false, features = ["alloc", "derive"] }
 zeroize = { version = "1", features = ["serde"] }
-zerovec = { version = "0.11", default-features = false, features = ["alloc", "derive", "yoke"] }
+zerotrie = { version = "0.2", default-features = false, features = ["serde", "yoke", "zerofrom", "zerovec"] }
+zerovec = { version = "0.11", default-features = false, features = ["alloc", "derive", "serde", "yoke"] }
 
 [build-dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
-chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "help", "std", "suggestions", "usage"] }
 const-oid = { version = "0.10", default-features = false, features = ["db"] }
 crc32fast = { version = "1" }
+crossbeam-epoch = { version = "0.9" }
 derive_more = { version = "2", features = ["display", "error", "from", "is_variant"] }
 derive_more-impl = { version = "2", features = ["display", "error", "from", "is_variant"] }
 digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
@@ -109,9 +119,15 @@ futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
 hashbrown = { version = "0.17" }
 hyper = { version = "1", features = ["full"] }
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
+icu_collections = { version = "2", default-features = false, features = ["serde"] }
+icu_locale_core = { version = "2", default-features = false, features = ["alloc", "serde", "zerovec"] }
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data", "utf16_iter", "utf8_iter"] }
+icu_properties = { version = "2", features = ["serde"] }
+icu_provider = { version = "2", default-features = false, features = ["alloc", "baked", "deserialize_postcard_1", "sync"] }
 if-addrs = { version = "0.15", default-features = false, features = ["link-local"] }
-indexmap = { version = "2", features = ["serde"] }
+indexmap = { version = "2", features = ["rayon", "serde"] }
 libc = { version = "0.2", features = ["extra_traits"] }
+litemap = { version = "0.8", default-features = false, features = ["serde"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 mime_guess = { version = "2" }
@@ -123,6 +139,7 @@ once_cell = { version = "1" }
 percent-encoding = { version = "2" }
 phf = { version = "0.13", features = ["macros"] }
 phf_shared = { version = "0.13", default-features = false, features = ["std"] }
+potential_utf = { version = "0.1", default-features = false, features = ["alloc", "serde", "zerovec"] }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
 regex-automata = { version = "0.4" }
@@ -132,7 +149,6 @@ rustix = { version = "1", features = ["fs", "process", "system"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "std", "tls12"] }
 rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 schemars = { version = "1", features = ["uuid1"] }
-semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive"] }
 serde_core = { version = "1", features = ["alloc"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
@@ -143,11 +159,13 @@ socket2 = { version = "0.6", default-features = false, features = ["all"] }
 stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
 strum = { version = "0.28", features = ["derive"] }
 subtle = { version = "2", default-features = false, features = ["const-generics"] }
-syn = { version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "full"] }
+syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
+thiserror = { version = "2" }
 time = { version = "0.3", features = ["formatting", "large-dates", "local-offset", "macros", "parsing"] }
 time-core = { version = "0.1", default-features = false, features = ["large-dates"] }
-tinystr = { version = "0.8", features = ["zerovec"] }
+tinystr = { version = "0.8", features = ["serde", "zerovec"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-util = { version = "0.7", features = ["codec", "io", "rt"] }
@@ -159,11 +177,13 @@ unic-langid-impl = { version = "0.9", default-features = false, features = ["ser
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["serde", "v4", "v7"] }
 winnow = { version = "1" }
-yoke = { version = "0.8", features = ["derive"] }
+writeable = { version = "0.6", default-features = false, features = ["alloc"] }
+yoke = { version = "0.8", features = ["derive", "serde"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 zerofrom = { version = "0.1", default-features = false, features = ["alloc", "derive"] }
 zeroize = { version = "1", features = ["serde"] }
-zerovec = { version = "0.11", default-features = false, features = ["alloc", "derive", "yoke"] }
+zerotrie = { version = "0.2", default-features = false, features = ["serde", "yoke", "zerofrom", "zerovec"] }
+zerovec = { version = "0.11", default-features = false, features = ["alloc", "derive", "serde", "yoke"] }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
 futures-io = { version = "0.3" }

@@ -31,7 +31,7 @@ serde_yaml = "0.9"
 serde_path_to_error = "0.1"
 # XML well-formedness checking (utils::config_format). Strict DOM parser — it
 # rejects the unquoted-attribute corruption a lenient pull parser lets through.
-roxmltree = "0.20"
+roxmltree = "0.21"
 
 # Async
 tokio = { version = "1", features = ["full"] }
@@ -39,7 +39,7 @@ tokio-util = "0.7"
 futures-util = "0.3"
 # Socket.IO client transport (dockge and other socket-only services). Async
 # client; EIO v4. Reachable via plugin_toolkit::socketio behind the feature.
-rust_socketio = { version = "0.6", features = ["async"] }
+rust_socketio = { package = "tf-rust-socketio", version = "0.9", features = ["async"] }
 native-tls = "0.2"
 
 # Tracing & terminal
@@ -186,22 +186,23 @@ oas3 = "0.22"
 once_cell = "1"
 openapiv3 = "2"
 proc-macro2 = "1"
-progenitor = "0.14"
-progenitor-client = "0.14"
+progenitor = "0.16"
+progenitor-client = "0.16"
 quote = "1"
 rcgen = { version = "0.14", default-features = false, features = ["pem"] }
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 pem = "4"
-regress = "0.11"
+regress = "0.12"
 rpassword = "7"
 syn = { version = "2", features = ["full"] }
 time = { version = "0.3", default-features = false, features = ["std"] }
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
 tower-http = { version = "0.6", features = ["cors"] }
-typst = "0.14"
-typst-assets = { version = "0.14", features = ["fonts"] }
-typst-pdf = "0.14"
+typst = "0.15"
+typst-assets = { version = "0.15", features = ["fonts"] }
+typst-layout = "0.15"
+typst-pdf = "0.15"
 unicode-width = "0.2"
 utoipa-axum = "0.2"
 wiremock = "0.6"

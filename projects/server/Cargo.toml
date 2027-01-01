@@ -21,7 +21,7 @@ default = []
 # owner). A headless daemon simply has no web provider registered.
 # Enable the /api/pdf endpoint — markdown → PDF rendering via typst.
 # Off by default; pulls ~10 MB of typst + font crates into the binary.
-pdf = ["dep:typst", "dep:typst-pdf", "dep:typst-assets"]
+pdf = ["dep:typst", "dep:typst-pdf", "dep:typst-assets", "dep:typst-layout"]
 [dependencies]
 # Global allocator — jemalloc. Chosen over mimalloc for its decay-based purge:
 # a background thread returns freed pages to the OS, bounding daemon RSS under
@@ -144,6 +144,7 @@ rustls = { workspace = true }
 typst = { workspace = true, optional = true }
 typst-pdf = { workspace = true, optional = true }
 typst-assets = { workspace = true, optional = true }
+typst-layout = { workspace = true, optional = true }
 
 # Database drivers (schema introspection — pure Rust, no CLI dependency)
 

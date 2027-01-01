@@ -129,7 +129,7 @@ curl -s https://crates.io/api/v1/crates/<crate>/<version>/dependencies \
 | `schemars`, `schemars_derive` | 1.2.1 | 1.2.3 | `schemars_derive` 1.2.2+ is on `syn` 3 and `serde_derive_internals` 0.30 |
 | `instability` | 0.3.12 | 0.3.14 | 0.3.13+ is on `syn` 3 and `darling` 0.24 |
 | `graphql_client_codegen` | 0.16.0 | 0.16.1 | 0.16.1 accepts `syn` 2 or 3 and resolves to 3 while `syn` 3 is in the graph, so the `syn::Visibility` that `plugin-toolkit-build` passes to `set_module_visibility` no longer matches |
-| `progenitor` / `typify-impl` | 0.14 / 0.6 | 0.17 / 0.11 | newer releases are on `syn` 3; both build on `schemars` 0.8 |
+| `progenitor` / `typify-impl` | 0.16 / 0.8 | 0.17 / 0.11 | `progenitor` 0.17 uses `typify` 0.10, which adds `typespace` and a second `jsonschema` (0.61 beside 0.66) and still builds on `schemars` 0.8 |
 | `zbus`, `zbus_macros` | 5.18.0 | 5.19.0 | `zbus_macros` 5.19 is on `syn` 3 |
 | `zbus_names` | 4.3.4 | 4.3.5 | 4.3.5 requires `zvariant` 5.15 |
 | `zvariant`, `zvariant_derive` | 5.13.1 | 5.15.1 | 5.14+ requires `zvariant_utils` 4, which is on `syn` 3 |

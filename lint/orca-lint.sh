@@ -29,7 +29,7 @@ rust_checks() {
   check rustfmt env -u RUSTFMT cargo fmt --all -- --check --config-path "$ORCA_ROOT/rustfmt.toml"
   check rustfmt-attributes rustfmt_attributes
   check doc-descriptions doc_descriptions
-  check clippy env CLIPPY_CONF_DIR="$ORCA_ROOT" cargo clippy --workspace --all-targets --locked -- -D warnings "${flags[@]}" -A clippy::multiple_crate_versions
+  check clippy env CLIPPY_CONF_DIR="$ORCA_ROOT" cargo clippy --workspace --all-targets --locked -- -D warnings "${flags[@]}"
   check dup-crates plugin_dup_crates
   local deny_config
   deny_config="$(mktemp)"

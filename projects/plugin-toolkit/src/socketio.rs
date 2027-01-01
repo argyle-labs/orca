@@ -161,7 +161,7 @@ impl SocketSession {
         self.client
             .emit_with_ack(
                 event.to_owned(),
-                Payload::Text(args),
+                Payload::Text(args, None),
                 timeout,
                 move |payload: Payload, _client: Client| {
                     let tx = Arc::clone(&tx);
@@ -196,7 +196,7 @@ impl SocketSession {
     /// Fire an event with **multiple positional arguments**, without an ack.
     pub async fn emit_args(&self, event: &str, args: Vec<UpstreamJson>) -> Result<()> {
         self.client
-            .emit(event.to_owned(), Payload::Text(args))
+            .emit(event.to_owned(), Payload::Text(args, None))
             .await
             .map_err(|e| anyhow!("emit '{event}': {e}"))
     }
@@ -229,13 +229,13 @@ fn unwrap_ack(v: UpstreamJson) -> UpstreamJson {
 /// Flatten a Socket.IO [`Payload`] into a single JSON value. A one-element text
 /// payload (the common ack shape) is unwrapped; multiple args become an array.
 fn payload_to_value(payload: Payload) -> UpstreamJson {
-    if let Payload::Text(mut items) = payload {
+    if let Payload::Text(mut items, _) = payload {
         if items.len() == 1 {
             items.pop().unwrap_or(UpstreamJson::Null)
         } else {
             UpstreamJson::Array(items)
         }
-    } else if let Payload::Binary(bytes) = payload {
+    } else if let Payload::Binary(bytes, _) = payload {
         UpstreamJson::String(format!("<binary {} bytes>", bytes.len()))
     } else {
         UpstreamJson::Null
@@ -258,13 +258,13 @@ mod tests {
 
     #[test]
     fn payload_single_arg_is_unwrapped() {
-        let p = Payload::Text(vec![json!({ "ok": true })]);
+        let p = Payload::Text(vec![json!({ "ok": true })], None);
         assert_eq!(payload_to_value(p), json!({ "ok": true }));
     }
 
     #[test]
     fn payload_multi_arg_is_array() {
-        let p = Payload::Text(vec![json!("a"), json!("b")]);
+        let p = Payload::Text(vec![json!("a"), json!("b")], None);
         assert_eq!(payload_to_value(p), json!(["a", "b"]));
     }
 

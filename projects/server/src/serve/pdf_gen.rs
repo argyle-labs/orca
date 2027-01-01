@@ -1,12 +1,12 @@
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::path::PathBuf;
 use typst::diag::{FileError, FileResult};
-use typst::foundations::{Bytes, Datetime};
-use typst::layout::PagedDocument;
+use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, Source};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
+use typst_layout::PagedDocument;
 
 // ── In-memory World ───────────────────────────────────────────────────────────
 
@@ -55,14 +55,14 @@ impl World for MemWorld {
             Ok(self.source.clone())
         } else {
             Err(FileError::NotFound(PathBuf::from(
-                id.vpath().as_rootless_path(),
+                id.vpath().get_without_slash(),
             )))
         }
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         Err(FileError::NotFound(PathBuf::from(
-            id.vpath().as_rootless_path(),
+            id.vpath().get_without_slash(),
         )))
     }
 
@@ -70,7 +70,7 @@ impl World for MemWorld {
         self.fonts.get(index).cloned()
     }
 
-    fn today(&self, _offset: Option<i64>) -> Option<Datetime> {
+    fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
         None
     }
 }
