@@ -337,7 +337,7 @@ impl Fixture {
     }
 
     async fn stored(&self) -> String {
-        crate::secrets::get_secret(&self.account.secret_ref)
+        crate::secrets::get_secret(&self.account.secret_ref, None)
             .await
             .unwrap()
             .1

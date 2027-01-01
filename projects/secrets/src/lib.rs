@@ -1,6 +1,7 @@
 pub mod allowed_refs;
 pub mod plugin_columns;
 pub mod reveals;
+pub mod vault_policy;
 
 use anyhow::Result;
 use rusqlite::Connection;

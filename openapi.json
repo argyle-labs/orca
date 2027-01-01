@@ -26879,6 +26879,21 @@
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
+          "vaultPolicies": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/VaultPolicy"
+              },
+              "type": "array"
+            },
+            "description": "Vault policies per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
           "webauthnOrigin": {
             "description": "Comma-separated WebAuthn origins, each https (or http on loopback) under the relying party id; empty clears it. Needs `super-admin`.",
             "type": [
@@ -26996,6 +27011,21 @@
             "description": "Proxy addresses or CIDR ranges, comma-separated, each no wider than /8 (IPv4) or /32 (IPv6); replaces the list. Needs `admin`.",
             "type": [
               "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "vaultPolicies": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/VaultPolicy"
+              },
+              "type": "array"
+            },
+            "description": "Vault policies per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system.",
+            "type": [
+              "object",
               "null"
             ],
             "x-orca-sensitive": false,
@@ -32724,6 +32754,18 @@
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
+          "vaultPolicies": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/VaultPolicy"
+              },
+              "type": "array"
+            },
+            "description": "Per secrets source, the vaults it serves and the tool domains each admits; a source with none serves only its default vault. Omitted below `admin`.",
+            "type": "object",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
           "webauthnOrigin": {
             "description": "Comma-separated WebAuthn origins; set with `webauthnRpId`. `null` works only from a loopback client on a loopback host.",
             "type": [
@@ -35919,6 +35961,10 @@
         ],
         "type": "string"
       },
+      "ToolDomain": {
+        "description": "A tool domain, lowercase `[a-z0-9.-]`, e.g. `media`.",
+        "type": "string"
+      },
       "ToolRole": {
         "enum": [
           "any",
@@ -37699,6 +37745,33 @@
             "x-orca-since": "0.2.27"
           }
         },
+        "type": "object"
+      },
+      "VaultName": {
+        "description": "A vault a secrets source serves, the first segment of its refs.",
+        "type": "string"
+      },
+      "VaultPolicy": {
+        "description": "A vault a secrets source serves and the tool domains that may resolve from it; empty `domains` admits no tool caller.",
+        "properties": {
+          "domains": {
+            "items": {
+              "$ref": "#/components/schemas/ToolDomain"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "vault": {
+            "$ref": "#/components/schemas/VaultName",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "vault",
+          "domains"
+        ],
         "type": "object"
       },
       "VaultStatus": {

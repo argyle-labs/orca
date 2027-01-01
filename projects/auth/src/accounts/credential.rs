@@ -165,7 +165,7 @@ fn for_caller(reason: &str, ctx: &contract::ToolCtx) -> String {
 }
 
 async fn current_value(secret_ref: &str) -> Result<String> {
-    let (_, value) = crate::secrets::get_secret(secret_ref).await?;
+    let (_, value) = crate::secrets::get_secret(secret_ref, None).await?;
     Ok(value.expose_secret().clone())
 }
 

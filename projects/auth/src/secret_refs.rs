@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail};
 use contract::config::ChildEnv;
+use secrets::vault_policy::ToolDomain;
 use tool_registry::ToolDispatcher;
 use tool_registry::cli::CliRunFuture;
 use utils::secret::Secret;
@@ -216,14 +217,15 @@ fn authorize(
     )
 }
 
-#[derive(Default)]
-struct Renderer {
+struct Renderer<'c> {
+    caller: Option<&'c ToolDomain>,
     allowlists: HashMap<String, Vec<String>>,
     resolved: HashMap<InjectRef, Secret<String>>,
 }
 
-impl Renderer {
+impl Renderer<'_> {
     async fn authorize(&mut self, backend: &str, ref_path: &str) -> anyhow::Result<()> {
+        crate::secrets::authorize_vault(backend, ref_path, self.caller)?;
         let scope = contract::secrets_backend::ref_scope(backend, ref_path).await?;
         if let Some(allowlist) = self.allowlists.get(backend) {
             return authorize(backend, allowlist, ref_path, &scope);
@@ -247,7 +249,7 @@ impl Renderer {
                 if row.backend != "inline" {
                     self.authorize(&row.backend, &row.ref_path).await?;
                 }
-                Ok(crate::secrets::get_secret(name).await?.1)
+                Ok(crate::secrets::get_secret(name, self.caller).await?.1)
             }
             InjectRef::Uri { scheme, path } => {
                 let backend = contract::secrets_backend::find_by_scheme(scheme).await?;
@@ -333,26 +335,46 @@ impl contract::SecretRefResolver for SecretRefs {
             } else {
                 format!("{{{{ secret \"{}\" }}}}", secret.as_str())
             };
-            render_template(&template).await
+            render_template(&template, None).await
         })
     }
 }
 
-pub async fn render_template(template: &str) -> anyhow::Result<String> {
-    let schemes = registered_schemes().await;
-    let pieces = parse_template(template, &schemes)?;
-    Renderer::default().render(&pieces).await
+impl<'c> Renderer<'c> {
+    fn new(caller: Option<&'c ToolDomain>) -> Self {
+        Self {
+            caller,
+            allowlists: HashMap::new(),
+            resolved: HashMap::new(),
+        }
+    }
 }
 
-pub async fn read_item(ref_path: &str) -> anyhow::Result<BTreeMap<String, String>> {
+pub async fn render_template(
+    template: &str,
+    caller: Option<&ToolDomain>,
+) -> anyhow::Result<String> {
+    let schemes = registered_schemes().await;
+    let pieces = parse_template(template, &schemes)?;
+    Renderer::new(caller).render(&pieces).await
+}
+
+pub async fn read_item(
+    ref_path: &str,
+    caller: Option<&ToolDomain>,
+) -> anyhow::Result<BTreeMap<String, String>> {
     let backend = contract::secrets_backend::find_by_scheme(scheme_of(ref_path)?).await?;
     let name = backend.name().to_owned();
-    authorize_ref(&name, ref_path).await?;
+    authorize_ref(&name, ref_path, caller).await?;
     backend.item(ref_path).await
 }
 
-pub(crate) async fn authorize_ref(backend: &str, ref_path: &str) -> anyhow::Result<()> {
-    Renderer::default().authorize(backend, ref_path).await
+pub(crate) async fn authorize_ref(
+    backend: &str,
+    ref_path: &str,
+    caller: Option<&ToolDomain>,
+) -> anyhow::Result<()> {
+    Renderer::new(caller).authorize(backend, ref_path).await
 }
 
 fn expand_env_vars<L: Fn(&str) -> Option<String>>(
@@ -883,6 +905,7 @@ mod tests {
             path: None,
             value: Some(VALUE_A),
             description: None,
+            caller: None,
         })
         .await
         .expect("seed alpha");
@@ -1073,9 +1096,7 @@ mod tests {
             seed(&["vault-one"]).await;
             let _slot = FAKE_BACKEND_SLOT.lock().await;
             let fake = fake_backend();
-            let rendered = render_template(
-                "A={{ secret \"alpha\" }} B=fv://vault-one/item/field B2=fv://vault-one/item/field",
-            )
+            let rendered = render_template("A={{ secret \"alpha\" }} B=fv://vault-one/item/field B2=fv://vault-one/item/field", None)
             .await;
             assert!(contract::secrets_backend::deregister_provider(BACKEND));
             assert_eq!(
@@ -1085,6 +1106,41 @@ mod tests {
                 )
             );
             assert_eq!(fake.calls.lock().unwrap().len(), 1);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn inline_refs_obey_the_vault_domain_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(dir.path().join("orca.db"), async {
+            seed(&["vault-media", "vault-one"]).await;
+            let policies: Vec<secrets::vault_policy::VaultPolicy> =
+                serde_json::from_str(r#"[{"vault":"vault-media","domains":["media"]}]"#)
+                    .expect("policies");
+            db::pool::Db::process()
+                .write(|_| secrets::vault_policy::store(BACKEND, &policies))
+                .expect("seed policies");
+            let _slot = FAKE_BACKEND_SLOT.lock().await;
+            let _fake = fake_backend();
+            let media: ToolDomain = "media".parse().expect("domain");
+            let network: ToolDomain = "network".parse().expect("domain");
+            let inline = "fv://vault-media/item/field";
+            let allowed = render_template(inline, Some(&media)).await;
+            let refused = render_template(inline, Some(&network)).await;
+            let operator = render_template(inline, None).await;
+            let unserved = render_template("fv://vault-one/item/field", None).await;
+            assert!(contract::secrets_backend::deregister_provider(BACKEND));
+            assert_eq!(allowed.expect("media"), format!("{VALUE_B}:{inline}"));
+            let refused = refused.unwrap_err().to_string();
+            assert!(
+                refused.contains("'network'") && refused.contains("[media]"),
+                "{refused}"
+            );
+            assert!(!refused.contains(VALUE_B), "{refused}");
+            assert!(operator.is_ok());
+            let unserved = unserved.unwrap_err().to_string();
+            assert!(unserved.contains("no vault 'vault-one'"), "{unserved}");
         })
         .await;
     }
@@ -1102,26 +1158,29 @@ mod tests {
                 path: Some("fv://vault-x/item/field"),
                 value: None,
                 description: None,
+                caller: None,
             })
             .await
             .expect("seed external");
-            let unknown = render_template("{{ secret \"alpha\" }} {{ secret \"missing\" }}")
+            let unknown = render_template("{{ secret \"alpha\" }} {{ secret \"missing\" }}", None)
                 .await
                 .unwrap_err()
                 .to_string();
-            let other_vault = render_template("{{ secret \"alpha\" }} fv://vault-x/item/field")
+            let other_vault =
+                render_template("{{ secret \"alpha\" }} fv://vault-x/item/field", None)
+                    .await
+                    .unwrap_err()
+                    .to_string();
+            let other_item =
+                render_template("fv://vault-one/i/f fv://vault-two/item-b/field", None)
+                    .await
+                    .unwrap_err()
+                    .to_string();
+            let named_external = render_template("{{ secret \"external\" }}", None)
                 .await
                 .unwrap_err()
                 .to_string();
-            let other_item = render_template("fv://vault-one/i/f fv://vault-two/item-b/field")
-                .await
-                .unwrap_err()
-                .to_string();
-            let named_external = render_template("{{ secret \"external\" }}")
-                .await
-                .unwrap_err()
-                .to_string();
-            let item_refused = read_item("fv://vault-two/item-b")
+            let item_refused = read_item("fv://vault-two/item-b", None)
                 .await
                 .unwrap_err()
                 .to_string();
@@ -1173,8 +1232,8 @@ mod tests {
             seed(&["vault-two/item-a"]).await;
             let _slot = FAKE_BACKEND_SLOT.lock().await;
             let _fake = fake_backend();
-            let fields = read_item("fv://vault-two/item-a").await;
-            let unknown_scheme = read_item("zz://vault-two/item-a").await.is_err();
+            let fields = read_item("fv://vault-two/item-a", None).await;
+            let unknown_scheme = read_item("zz://vault-two/item-a", None).await.is_err();
             assert!(contract::secrets_backend::deregister_provider(BACKEND));
             let fields = fields.expect("item");
             assert_eq!(fields["password"], VALUE_B);

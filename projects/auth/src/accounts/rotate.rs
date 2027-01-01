@@ -408,7 +408,7 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
     let rotation = db::table::in_transaction(|_| store::begin_rotation(account, now()))?;
     report.rotation_id = Some(rotation.id.clone());
 
-    let previous = match crate::secrets::get_secret(&account.secret_ref).await {
+    let previous = match crate::secrets::get_secret(&account.secret_ref, None).await {
         Ok((_, value)) => value,
         Err(e) => {
             journal(
@@ -678,7 +678,7 @@ fn finish_roll_back(report: &mut AccountRotateReport, rotation: &Id, vault_resto
 
 async fn restore_vault_to(secret_ref: &str, previous: &Secret<String>) -> Result<()> {
     crate::secrets::restore_secret(secret_ref).await?;
-    let (_, now_stored) = crate::secrets::get_secret(secret_ref).await?;
+    let (_, now_stored) = crate::secrets::get_secret(secret_ref, None).await?;
     if now_stored.expose_secret() != previous.expose_secret() {
         bail!("the restored value is not the value held before the rotation");
     }
@@ -703,7 +703,7 @@ pub async fn recover(account: &Account) -> Result<AccountRotateReport> {
         || crate::secrets::restore_secret(&account.secret_ref)
             .await
             .is_ok();
-    let (_, previous) = crate::secrets::get_secret(&account.secret_ref).await?;
+    let (_, previous) = crate::secrets::get_secret(&account.secret_ref, None).await?;
     let scrub = Scrub::of([&previous]);
     if !vault_restored && !nothing_stored {
         report.rollback_errors.push(format!(
@@ -748,7 +748,7 @@ pub async fn recover(account: &Account) -> Result<AccountRotateReport> {
 pub async fn verify(account: &Account) -> Result<AccountVerifyReport> {
     let owner = account.owner_ref()?;
     let targets = targets_of(account, &owner).await?;
-    let (_, current) = crate::secrets::get_secret(&account.secret_ref).await?;
+    let (_, current) = crate::secrets::get_secret(&account.secret_ref, None).await?;
     let scrub = Scrub::of([&current]);
     let mut checked = Vec::with_capacity(targets.len());
     for target in &targets {

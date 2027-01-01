@@ -8,6 +8,7 @@
   "PatchArgs_for_Singleton_and_SettingsChanges.secondFactorPolicy": "0.2.28",
   "PatchArgs_for_Singleton_and_SettingsChanges.timezone": "v1",
   "PatchArgs_for_Singleton_and_SettingsChanges.trustedProxies": "0.2.28",
+  "PatchArgs_for_Singleton_and_SettingsChanges.vaultPolicies": "0.2.28",
   "PatchArgs_for_Singleton_and_SettingsChanges.webauthnOrigin": "0.2.28",
   "PatchArgs_for_Singleton_and_SettingsChanges.webauthnRpId": "0.2.28"
 }
