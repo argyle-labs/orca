@@ -1,21 +1,11 @@
+use db::table::value;
 use plugin_toolkit::storage::{MountHealth, RemountPolicy};
 
 pub const TABLE: &str = "mounts";
 
-const REPLICATED_COLS: &[&str] = &[
-    "id",
-    "name",
-    "share_id",
-    "host",
-    "target",
-    "guest",
-    "remount_policy",
-    "enabled",
-    "created_at",
-    "updated_at",
-];
+pub const LOCAL_TABLE: &str = "mount_state";
 
-const LOCAL_ONLY_COLS: &[&str] = &[
+const LOCAL_COLS: &[&str] = &[
     "health",
     "active_route",
     "active_options",
@@ -24,49 +14,49 @@ const LOCAL_ONLY_COLS: &[&str] = &[
 ];
 
 const CREATE_TABLE_SQL: &str = "CREATE TABLE IF NOT EXISTS mounts (\n    \
-    id TEXT PRIMARY KEY,\n    \
+    id TEXT NOT NULL UNIQUE,\n    \
     name TEXT NOT NULL,\n    \
     share_id TEXT NOT NULL,\n    \
     host TEXT NOT NULL,\n    \
     target TEXT NOT NULL,\n    \
     guest TEXT,\n    \
     remount_policy TEXT,\n    \
+    enabled INTEGER NOT NULL DEFAULT 1,\n    \
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),\n    \
+    PRIMARY KEY(host, name)\n);";
+
+const CREATE_LOCAL_SQL: &str = "CREATE TABLE IF NOT EXISTS mount_state (\n    \
+    host TEXT NOT NULL,\n    \
+    name TEXT NOT NULL,\n    \
     health TEXT NOT NULL DEFAULT 'missing',\n    \
     active_route TEXT,\n    \
     active_options TEXT,\n    \
     drift INTEGER NOT NULL DEFAULT 0,\n    \
     multi_mounted INTEGER NOT NULL DEFAULT 0,\n    \
-    enabled INTEGER NOT NULL DEFAULT 1,\n    \
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),\n    \
-    updated_at INTEGER NOT NULL DEFAULT 0,\n    \
-    UNIQUE(host, name)\n);";
+    PRIMARY KEY(host, name)\n);";
 
 plugin_toolkit::inventory::submit! {
     plugin_toolkit::SchemaFragment { name: TABLE, sql: CREATE_TABLE_SQL }
 }
 
 plugin_toolkit::inventory::submit! {
-    plugin_toolkit::ReplicatedRegistration {
-        name: TABLE,
-        export: |conn| plugin_toolkit::replicate_table::export_table(conn, TABLE, REPLICATED_COLS, "id"),
-        merge: |conn, rows| plugin_toolkit::replicate_table::merge_table_natural(
-            conn,
-            plugin_toolkit::replicate_table::TableShape {
-                table: TABLE,
-                columns: REPLICATED_COLS,
-                pk: "id",
-                lww: "updated_at",
-                peer_writable: &[],
-            },
-            plugin_toolkit::replicate_table::NaturalKey {
-                columns: &["host", "name"],
-                preserve: LOCAL_ONLY_COLS,
-            },
-            rows,
-        ),
-        keys: &["id"],
-        peer_delete: None,
-        unhashed: &[],
+    plugin_toolkit::SchemaFragment { name: LOCAL_TABLE, sql: CREATE_LOCAL_SQL }
+}
+
+inventory::submit! {
+    db::consistent::ConsistentTable {
+        table: TABLE,
+        key: &["host", "name"],
+        columns: &["id", "name", "share_id", "host", "target", "remount_policy", "enabled", "guest"],
+        mutable: &["share_id", "target", "remount_policy", "enabled", "guest"],
+        unique: &[&["id"]],
+        local: Some(db::consistent::LocalColumns { table: LOCAL_TABLE, columns: LOCAL_COLS }),
+        on_apply: None,
+        verify: None,
+        admit: None,
+        delete: db::consistent::DeletePolicy::Verified,
+        expires: None,
+        node_only_read: false,
     }
 }
 
@@ -106,135 +96,180 @@ pub struct EndpointRow {
     pub guest: Option<String>,
 }
 
-pub mod endpoint_db {
-    use super::{EndpointRow, TABLE};
-    use plugin_toolkit::abi::{DbOp, DbRow, DbValue};
-    use plugin_toolkit::anyhow::Result;
-    use plugin_toolkit::runtime::{ToDbValue, db_op, field_from_row};
+impl db::table::TableRow for EndpointRow {
+    const TABLE: &'static str = TABLE;
+    const KEY: &'static [&'static str] = &["host", "name"];
+    const COLUMNS: &'static [&'static str] = Self::WRITTEN;
+    const WRITTEN: &'static [&'static str] = &[
+        "id",
+        "name",
+        "share_id",
+        "host",
+        "target",
+        "remount_policy",
+        "health",
+        "active_route",
+        "active_options",
+        "drift",
+        "multi_mounted",
+        "enabled",
+        "guest",
+    ];
 
-    fn to_dbrow(ep: &EndpointRow) -> DbRow {
-        let mut m = DbRow::new();
-        m.insert("id".to_owned(), DbValue::Text(ep.id.clone()));
-        m.insert("name".to_owned(), DbValue::Text(ep.name.clone()));
-        m.insert("share_id".to_owned(), DbValue::Text(ep.share_id.clone()));
-        m.insert("host".to_owned(), DbValue::Text(ep.host.clone()));
-        m.insert("target".to_owned(), DbValue::Text(ep.target.clone()));
-        m.insert("guest".to_owned(), ToDbValue::to_dbvalue(&ep.guest));
-        m.insert(
-            "remount_policy".to_owned(),
-            ep.remount_policy.as_ref().map_or(DbValue::Null, |p| {
-                DbValue::Text(serde_json::to_string(p).unwrap_or_else(|_| "{}".to_owned()))
-            }),
-        );
-        m.insert(
-            "health".to_owned(),
-            DbValue::Text(
-                serde_json::to_value(ep.health)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_else(|| "missing".to_owned()),
-            ),
-        );
-        m.insert(
-            "active_route".to_owned(),
-            ToDbValue::to_dbvalue(&ep.active_route),
-        );
-        m.insert(
-            "active_options".to_owned(),
-            ToDbValue::to_dbvalue(&ep.active_options),
-        );
-        m.insert("drift".to_owned(), DbValue::Bool(ep.drift.is_drifted()));
-        m.insert("multi_mounted".to_owned(), DbValue::Bool(ep.multi_mounted));
-        m.insert("enabled".to_owned(), DbValue::Bool(ep.enabled));
-        m.insert(
-            "updated_at".to_owned(),
-            DbValue::Int(plugin_toolkit::now_millis_since_epoch()),
-        );
-        m
+    fn key(&self) -> db::table::sqlite::Result<Vec<db::table::SqlValue>> {
+        Ok(vec![value(&self.host)?, value(&self.name)?])
     }
 
-    fn from_dbrow(m: &DbRow) -> Result<EndpointRow> {
-        Ok(EndpointRow {
-            id: field_from_row(m, "id")?,
-            name: field_from_row(m, "name")?,
-            share_id: field_from_row(m, "share_id")?,
-            host: field_from_row(m, "host")?,
-            target: field_from_row(m, "target")?,
-            guest: field_from_row(m, "guest")?,
-            remount_policy: {
-                let raw: Option<String> = field_from_row(m, "remount_policy")?;
-                raw.as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(serde_json::from_str::<plugin_toolkit::storage::RemountPolicy>)
-                    .transpose()
-                    .unwrap_or(None)
-            },
-            health: {
-                let raw: String = field_from_row(m, "health")?;
-                serde_json::from_value(serde_json::Value::String(raw))
-                    .unwrap_or(plugin_toolkit::storage::MountHealth::Missing)
-            },
-            active_route: field_from_row(m, "active_route")?,
-            active_options: field_from_row(m, "active_options")?,
-            drift: crate::mounts::OptionsDrift::of(field_from_row::<bool>(m, "drift")?),
-            multi_mounted: field_from_row::<bool>(m, "multi_mounted")?,
-            enabled: field_from_row::<bool>(m, "enabled")?,
+    fn written(&self) -> db::table::sqlite::Result<Vec<db::table::SqlValue>> {
+        let policy = self
+            .remount_policy
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| db::table::sqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let health = serde_json::to_value(self.health)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "missing".to_owned());
+        Ok(vec![
+            value(&self.id)?,
+            value(&self.name)?,
+            value(&self.share_id)?,
+            value(&self.host)?,
+            value(&self.target)?,
+            value(&policy)?,
+            value(&health)?,
+            value(&self.active_route)?,
+            value(&self.active_options)?,
+            value(&self.drift.is_drifted())?,
+            value(&self.multi_mounted)?,
+            value(&self.enabled)?,
+            value(&self.guest)?,
+        ])
+    }
+
+    fn read(row: &db::table::SqlRow<'_>) -> db::table::sqlite::Result<Self> {
+        let policy: Option<String> = row.get("remount_policy")?;
+        let health: Option<String> = row.get("health")?;
+        Ok(Self {
+            id: row.get("id")?,
+            name: row.get("name")?,
+            share_id: row.get("share_id")?,
+            host: row.get("host")?,
+            target: row.get("target")?,
+            remount_policy: policy
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .and_then(|s| serde_json::from_str::<RemountPolicy>(s).ok()),
+            health: health
+                .and_then(|h| serde_json::from_value(serde_json::Value::String(h)).ok())
+                .unwrap_or(MountHealth::Missing),
+            active_route: row.get("active_route")?,
+            active_options: row.get("active_options")?,
+            drift: OptionsDrift::of(row.get::<_, Option<bool>>("drift")?.unwrap_or_default()),
+            multi_mounted: row.get::<_, Option<bool>>("multi_mounted")?.unwrap_or_default(),
+            enabled: row.get("enabled")?,
+            guest: row.get("guest")?,
         })
     }
+}
+
+pub mod endpoint_db {
+    use super::EndpointRow;
+    use anyhow::Result;
+    use db::consistent::{Consistent, WriteOutcome};
 
     pub fn list() -> Result<Vec<EndpointRow>> {
-        let reply = db_op(&DbOp::List {
-            namespace: String::new(),
-            table: TABLE.to_owned(),
-        })?;
-        reply.rows.iter().map(from_dbrow).collect()
+        Consistent::<EndpointRow>::all()
     }
 
     pub fn get_by_id(id: &str) -> Result<Option<EndpointRow>> {
-        let reply = db_op(&DbOp::Get {
-            namespace: String::new(),
-            table: TABLE.to_owned(),
-            key_col: "id".to_owned(),
-            key: id.to_owned(),
-        })?;
-        match reply.rows.first() {
-            Some(r) => Ok(Some(from_dbrow(r)?)),
-            None => Ok(None),
-        }
+        Ok(Consistent::<EndpointRow>::matching(&[("id", db::table::SqlValue::Text(id.to_owned()))])?
+            .into_iter()
+            .next())
     }
 
     pub fn get_by_host_name(host: &str, name: &str) -> Result<Option<EndpointRow>> {
-        Ok(list()?
-            .into_iter()
-            .find(|m| m.host == host && m.name == name))
+        Consistent::<EndpointRow>::get(&(host, name))
     }
 
     pub fn insert(ep: &EndpointRow) -> Result<()> {
-        db_op(&DbOp::Insert {
-            namespace: String::new(),
-            table: TABLE.to_owned(),
-            row: to_dbrow(ep),
-        })?;
-        Ok(())
+        Consistent::<EndpointRow>::insert(ep)?
+            .require(format_args!("mount `{}` on `{}`", ep.name, ep.host))
     }
 
     pub fn update(ep: &EndpointRow) -> Result<bool> {
-        let reply = db_op(&DbOp::Update {
-            namespace: String::new(),
-            table: TABLE.to_owned(),
-            key_col: "id".to_owned(),
-            row: to_dbrow(ep),
-        })?;
-        Ok(reply.affected > 0)
+        Ok(Consistent::<EndpointRow>::update(ep)? == WriteOutcome::Applied)
     }
 
     pub fn remove(id: &str) -> Result<bool> {
-        let reply = db_op(&DbOp::Delete {
-            namespace: String::new(),
-            table: TABLE.to_owned(),
-            key_col: "id".to_owned(),
-            key: id.to_owned(),
-        })?;
-        Ok(reply.affected > 0)
+        let Some(ep) = get_by_id(id)? else {
+            return Ok(false);
+        };
+        Ok(Consistent::<EndpointRow>::delete(&(ep.host.as_str(), ep.name.as_str()))? == WriteOutcome::Applied)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_db(f: impl FnOnce()) {
+        let dir = tempfile::tempdir().unwrap();
+        db::consistent::testing::solo();
+        db::with_fragment_db(&dir.path().join("mounts.db"), f).unwrap();
+    }
+
+    fn mount(id: &str, host: &str, name: &str) -> EndpointRow {
+        EndpointRow {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            share_id: "share-1".to_owned(),
+            host: host.to_owned(),
+            target: format!("/mnt/{name}"),
+            remount_policy: None,
+            health: MountHealth::Ok,
+            active_route: Some("lan_v4".to_owned()),
+            active_options: None,
+            drift: OptionsDrift::Drifted,
+            multi_mounted: false,
+            enabled: true,
+            guest: None,
+        }
+    }
+
+    #[test]
+    fn mounts_write_through_the_consistent_store_and_keep_local_state() {
+        with_db(|| {
+        endpoint_db::insert(&mount("m-1", "willow", "media")).unwrap();
+        let stored = endpoint_db::get_by_host_name("willow", "media").unwrap().unwrap();
+        assert_eq!(stored.id, "m-1");
+        assert_eq!(stored.health, MountHealth::Ok);
+        assert_eq!(stored.drift, OptionsDrift::Drifted);
+        assert_eq!(stored.active_route.as_deref(), Some("lan_v4"));
+
+        let mut moved = stored;
+        moved.target = "/mnt/elsewhere".to_owned();
+        moved.health = MountHealth::Missing;
+        assert!(endpoint_db::update(&moved).unwrap());
+        let stored = endpoint_db::get_by_id("m-1").unwrap().unwrap();
+        assert_eq!(stored.target, "/mnt/elsewhere");
+        assert_eq!(stored.health, MountHealth::Missing);
+
+        assert!(endpoint_db::remove("m-1").unwrap());
+        assert!(endpoint_db::list().unwrap().is_empty());
+        assert!(!endpoint_db::remove("m-1").unwrap());
+        });
+    }
+
+    #[test]
+    fn host_and_name_identify_a_mount_and_ids_stay_unique() {
+        with_db(|| {
+        endpoint_db::insert(&mount("m-1", "willow", "media")).unwrap();
+        assert!(endpoint_db::insert(&mount("m-2", "willow", "media")).is_err());
+        assert!(endpoint_db::insert(&mount("m-1", "maple", "media")).is_err());
+        endpoint_db::insert(&mount("m-2", "maple", "media")).unwrap();
+        assert_eq!(endpoint_db::list().unwrap().len(), 2);
+        });
     }
 }

@@ -3648,6 +3648,7 @@ mod tests {
 
     fn with_db<F: FnOnce()>(name: &str, f: F) {
         let dir = tempfile::tempdir().expect("tempdir");
+        db::consistent::testing::solo();
         db::with_fragment_db(&dir.path().join(name), f).expect("open temp db");
     }
 
@@ -4081,6 +4082,7 @@ mod tests {
                 fail_remove: Arc::clone(&fail_remove),
             }));
         let dir = tempfile::tempdir().expect("tempdir");
+        db::consistent::testing::solo();
         db::set_thread_db_path(Some(&dir.path().join("guest_remove.db").to_string_lossy()));
         let conn = db::open_default().expect("open temp db");
         db::schema_fragments::apply_fragments(&conn).expect("apply fragments");
@@ -4332,6 +4334,7 @@ mod tests {
             }));
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("reconcile_guest.db");
+        db::consistent::testing::solo();
         db::set_thread_db_path(Some(&path.to_string_lossy()));
         {
             let conn = db::open_default().expect("open temp db");

@@ -14,7 +14,7 @@ const SHARES_TABLE: &str = "shares";
 #[orca::object(table(
     plugin = "storage.share",
     table = "shares",
-    lww = "updated_at",
+    consistent = "verified",
     skip = "list,detail,create,update,delete"
 ))]
 pub struct Share {
@@ -449,6 +449,7 @@ impl Watchable for ShareItem {
         db::changes::changes(&[
             SHARES_TABLE,
             crate::mounts::TABLE,
+            crate::mounts::LOCAL_TABLE,
             notifications::dismissable::AUDITS_TABLE,
         ])
     }
