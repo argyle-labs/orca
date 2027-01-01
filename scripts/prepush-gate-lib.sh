@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 
+gate_cargo() {
+  if command -v cargo-slot >/dev/null 2>&1; then
+    cargo-slot "$@"
+  else
+    cargo "$@"
+  fi
+}
+
 gate_repo_root() {
   dirname "$(git rev-parse --path-format=absolute --git-common-dir)"
 }
