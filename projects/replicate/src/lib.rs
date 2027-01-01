@@ -74,6 +74,7 @@ pub struct ConsistentTable {
     pub on_apply: Option<ApplyFn>,
     pub verify: Option<VerifyFn>,
     pub delete: DeletePolicy,
+    pub expires: Option<&'static str>,
 }
 
 ::inventory::collect!(ConsistentTable);

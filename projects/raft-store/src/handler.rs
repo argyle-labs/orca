@@ -260,9 +260,18 @@ impl RaftHandler {
 
     async fn at_leader(&self, op: LeaderOp) -> anyhow::Result<RaftResponse> {
         Ok(match op {
-            LeaderOp::Write(command) => {
-                RaftResponse::Written(self.raft.client_write(command).await?.data)
-            }
+            LeaderOp::Write(command) => RaftResponse::Written(
+                self.raft
+                    .client_write(command)
+                    .await
+                    .map_err(|error| match error.forward_to_leader() {
+                        Some(forward) if forward.leader_id.is_none() => {
+                            anyhow::Error::from(Unavailable::new("no leader elected"))
+                        }
+                        Some(_) | None => error.into(),
+                    })?
+                    .data,
+            ),
             LeaderOp::Read(key) => {
                 self.raft.ensure_linearizable(ReadPolicy::ReadIndex).await?;
                 RaftResponse::Value(self.state.read(&key).await?)
@@ -278,7 +287,7 @@ impl RaftHandler {
                     .index(),
             ),
             LeaderOp::AddLearner { id, node } => {
-                self.raft.add_learner(id, node, true).await?;
+                self.raft.add_learner(id, node, false).await?;
                 RaftResponse::Done
             }
             LeaderOp::ChangeMembership(voters) => {

@@ -803,16 +803,13 @@ async fn every_assertion_failure_is_the_same_refusal() {
 }
 
 #[tokio::test]
-async fn a_counter_that_does_not_grow_marks_the_passkey_suspect_until_confirmed() {
+async fn a_counter_that_does_not_grow_marks_the_passkey_suspect_for_good() {
     with_db(async {
         store::insert(stored(5)).unwrap();
         assert!(finish(CRED_ID, 5).is_err());
         let id = utils::encoding::base64url_encode(CRED_ID);
         assert!(store::get(&id).unwrap().unwrap().suspect);
         assert!(finish(CRED_ID, 6).is_err());
-        assert!(super::reconfirm(Some(&id), OWNER, false).is_err());
-        assert!(super::reconfirm(Some(&id), "u2", true).is_err());
-        assert!(super::reconfirm(Some(&id), OWNER, true).is_err());
         assert!(store::get(&id).unwrap().unwrap().suspect);
     })
     .await;
@@ -1218,4 +1215,26 @@ fn passkey_finishes_route_to_the_member_that_began_them() {
         assert_eq!((route.member_of)(&args).as_deref(), Some("member-a"));
         assert_eq!((route.member_of)(&serde_json::json!({})), None);
     }
+}
+
+#[tokio::test]
+async fn a_tombstone_past_the_offline_window_is_pruned_and_its_key_can_return() {
+    in_db(|| async {
+        let user = new_user("alice");
+        store::insert(passkey("cred", &user)).unwrap();
+        assert!(store::delete("cred").unwrap());
+        let now = utils::time::now().unix_seconds();
+        let insert = || {
+            db::consistent::Consistent::<store::StoredPasskey>::insert(&sealed(
+                passkey("cred", &user),
+                0,
+            ))
+            .unwrap()
+        };
+        db::consistent::prune_tombstones(now - 3_600).unwrap();
+        assert_eq!(insert(), db::consistent::WriteOutcome::Rejected);
+        db::consistent::prune_tombstones(now + 1).unwrap();
+        assert_eq!(insert(), db::consistent::WriteOutcome::Applied);
+    })
+    .await;
 }

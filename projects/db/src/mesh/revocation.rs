@@ -33,7 +33,8 @@ inventory::submit! {
     table = "mesh_revocations",
     on_apply = revocations_merged,
     verify = ca_signed,
-    delete = "append_only"
+    delete = "append_only",
+    expires = "expires_at"
 ),
 )]
 #[derive(orca::SqlRow)]
@@ -118,6 +119,11 @@ pub fn revocation_entries(conn: &Connection) -> Result<Vec<RevocationEntry>> {
     .map_err(Into::into)
 }
 
+pub fn prune_revocations(before: i64) -> Result<()> {
+    crate::consistent::Consistent::<RevocationEntry>::prune_expired(before)?
+        .require("expired revocation pruning")
+}
+
 pub fn verified_revocations(
     conn: &Connection,
     pki: &Path,
@@ -196,6 +202,25 @@ mod tests {
             assert_eq!(
                 revocation_entries(conn).unwrap(),
                 vec![entry("old", 100), entry("live", 300)]
+            );
+        });
+    }
+
+    #[test]
+    fn pruning_removes_only_revocations_whose_leaf_has_expired() {
+        in_db(|conn| {
+            for e in [entry("old", 100), entry("edge", 200), entry("live", 300)] {
+                conn.execute(
+                    "INSERT INTO mesh_revocations (id, serial, subject, identity_fp, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    rusqlite::params![e.id, e.serial, e.subject, e.identity_fp, e.issued_before, e.expires_at, e.signer_id, e.ca_fp, e.revoked_at, e.signature],
+                )
+                .unwrap();
+            }
+            prune_revocations(200).unwrap();
+            assert_eq!(
+                revocation_entries(conn).unwrap(),
+                vec![entry("edge", 200), entry("live", 300)]
             );
         });
     }

@@ -71,6 +71,12 @@ pub enum RowOp {
     Import {
         rows: Vec<Vec<Cell>>,
     },
+    PruneExpired {
+        before: i64,
+    },
+    PruneTombstones {
+        before: i64,
+    },
 }
 
 #[orca::object(no_schema, verbatim, eq)]
@@ -220,6 +226,7 @@ struct TableSpec {
     on_apply: Option<fn(&Connection)>,
     verify: Option<::replicate::VerifyFn>,
     delete: DeletePolicy,
+    expires: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -246,7 +253,8 @@ pub const IMPORTED: &str = "CREATE TABLE IF NOT EXISTS raft_imported (name TEXT 
 
 pub const TOMBSTONES: &str = "CREATE TABLE IF NOT EXISTS raft_tombstones (
     name TEXT NOT NULL,
-    key  NOT NULL,
+    key       NOT NULL,
+    buried_at INTEGER NOT NULL,
     PRIMARY KEY (name, key)
 )";
 
@@ -343,6 +351,9 @@ impl TableSpec {
             | RowOp::Delete { key }
             | RowOp::SealedDelete { key, .. } => return self.remove(conn, table, op, key),
             RowOp::Import { .. } => None,
+            RowOp::PruneExpired { before } | RowOp::PruneTombstones { before } => {
+                return self.prune(conn, table, op, *before);
+            }
         };
         let before = match &key {
             Some(key) => self.current(conn, table, key)?,
@@ -375,6 +386,33 @@ impl TableSpec {
             .map(|found| found.is_some())
     }
 
+    fn prune(
+        &self,
+        conn: &Connection,
+        table: &str,
+        op: &RowOp,
+        before: i64,
+    ) -> rusqlite::Result<WriteOutcome> {
+        let (sql, bound) = if matches!(op, RowOp::PruneExpired { .. })
+            && let Some(column) = self.expires
+        {
+            (
+                format!("DELETE FROM {table} WHERE {column} < ?1"),
+                vec![before.into()],
+            )
+        } else if matches!(op, RowOp::PruneTombstones { .. })
+            && self.delete == DeletePolicy::SealedTombstone
+        {
+            (
+                "DELETE FROM raft_tombstones WHERE name = ?1 AND buried_at < ?2".to_owned(),
+                vec![table.to_owned().into(), before.into()],
+            )
+        } else {
+            return Ok(WriteOutcome::Rejected);
+        };
+        Self::run(conn, &sql, bound).map(|_| WriteOutcome::Applied)
+    }
+
     fn remove(
         &self,
         conn: &Connection,
@@ -382,10 +420,18 @@ impl TableSpec {
         op: &RowOp,
         key: &Cell,
     ) -> rusqlite::Result<WriteOutcome> {
+        let mut buried_at = None;
         let admitted = match self.delete {
             DeletePolicy::AppendOnly => false,
             DeletePolicy::SealedTombstone => {
-                matches!(op, RowOp::SealedDelete { seal, .. } if seal.holds(conn, table, key))
+                if let RowOp::SealedDelete { seal, .. } = op
+                    && seal.holds(conn, table, key)
+                {
+                    buried_at = utils::time::Timestamp::parse_rfc3339(&seal.sealed_at)
+                        .ok()
+                        .map(|at| at.unix_seconds());
+                }
+                buried_at.is_some()
             }
             DeletePolicy::Verified => {
                 !matches!(op, RowOp::SealedDelete { .. })
@@ -399,11 +445,14 @@ impl TableSpec {
             return Ok(WriteOutcome::Rejected);
         }
         let outcome = self.apply_op(conn, table, op)?;
-        if outcome == WriteOutcome::Applied && self.delete == DeletePolicy::SealedTombstone {
+        if outcome == WriteOutcome::Applied
+            && let Some(buried_at) = buried_at
+        {
             conn.prepare_cached(
-                "INSERT INTO raft_tombstones (name, key) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+                "INSERT INTO raft_tombstones (name, key, buried_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (name, key) DO UPDATE SET buried_at = excluded.buried_at",
             )?
-            .execute(params![table, Value::from(key.clone())])?;
+            .execute(params![table, Value::from(key.clone()), buried_at])?;
         }
         Ok(outcome)
     }
@@ -489,7 +538,9 @@ impl TableSpec {
                 Self::run(conn, &delete_sql(table, self.key), vec![key.clone().into()])
             }
             RowOp::Import { rows } => self.import(conn, table, rows),
-            RowOp::Upsert { .. }
+            RowOp::PruneExpired { .. }
+            | RowOp::PruneTombstones { .. }
+            | RowOp::Upsert { .. }
             | RowOp::InsertUnique { .. }
             | RowOp::Update { .. }
             | RowOp::CompareDelete { .. } => Ok(WriteOutcome::Rejected),
@@ -514,6 +565,7 @@ impl ConsistentTables {
                 on_apply: table.on_apply,
                 verify: table.verify,
                 delete: table.delete,
+                expires: table.expires,
             },
         );
         self
@@ -735,6 +787,7 @@ pub trait Consensus: Send + Sync {
     fn write(&self, ops: Vec<TableOp>) -> Result<Vec<WriteOutcome>, Unavailable>;
     fn sync(&self) -> Result<(), Unavailable>;
     fn read(&self, table: &str, matching: &[(String, Cell)]) -> Result<Reading, Unavailable>;
+    fn leads(&self) -> bool;
 }
 
 static CONSENSUS: OnceLock<Arc<dyn Consensus>> = OnceLock::new();
@@ -749,6 +802,25 @@ fn consensus() -> Result<&'static Arc<dyn Consensus>, Unavailable> {
     CONSENSUS
         .get()
         .ok_or_else(|| Unavailable::new("this process does not run the consistent store"))
+}
+
+#[must_use]
+pub fn leads() -> bool {
+    CONSENSUS.get().is_some_and(|consensus| consensus.leads())
+}
+
+pub fn prune_tombstones(before: i64) -> Result<Vec<WriteOutcome>> {
+    let ops: Vec<TableOp> = ::inventory::iter::<ConsistentTable>()
+        .filter(|table| table.delete == DeletePolicy::SealedTombstone)
+        .map(|table| TableOp {
+            table: table.table.to_owned(),
+            op: RowOp::PruneTombstones { before },
+        })
+        .collect();
+    if ops.is_empty() {
+        return Ok(Vec::new());
+    }
+    write(ops)
 }
 
 fn write(ops: Vec<TableOp>) -> Result<Vec<WriteOutcome>> {
@@ -837,6 +909,11 @@ impl<R: TableRow> Consistent<R> {
         write_one(TableOp::delete::<R, K>(key)?)
     }
 
+    pub fn prune_expired(before: i64) -> Result<WriteOutcome> {
+        registered::<R>()?;
+        write_one(op::<R>(RowOp::PruneExpired { before }))
+    }
+
     pub fn sealed_delete<K: ToSql>(key: &K, seal: DeleteSeal) -> Result<WriteOutcome> {
         registered::<R>()?;
         write_one(TableOp::sealed_delete::<R, K>(key, seal)?)
@@ -909,6 +986,10 @@ pub mod testing {
         fn read(&self, _: &str, _: &[(String, Cell)]) -> Result<Reading, Unavailable> {
             Ok(Reading::Local)
         }
+
+        fn leads(&self) -> bool {
+            true
+        }
     }
 
     pub fn solo() {
@@ -936,6 +1017,7 @@ mod tests {
         on_apply: None,
         verify: None,
         delete: DeletePolicy::Verified,
+        expires: None,
     };
 
     inventory::submit! { CREDENTIALS }

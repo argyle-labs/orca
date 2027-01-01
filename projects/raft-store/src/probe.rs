@@ -12,6 +12,7 @@ pub const PROBE: ConsistentTable = ConsistentTable {
     on_apply: None,
     verify: None,
     delete: DeletePolicy::Verified,
+    expires: None,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

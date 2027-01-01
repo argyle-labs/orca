@@ -13,7 +13,7 @@ pub mod maintenance;
 pub mod mesh;
 pub mod metrics;
 pub mod openapi_specs;
-#[cfg(feature = "http")]
+#[cfg(all(feature = "http", feature = "config"))]
 pub mod openapi_specs_registry;
 #[cfg(feature = "http")]
 pub mod plugin_data;
@@ -24,6 +24,7 @@ pub mod plugin_manifest;
 pub mod plugin_tables;
 pub mod plugin_tools;
 pub mod plugin_types;
+#[cfg(feature = "config")]
 pub mod plugins;
 pub mod pool;
 pub mod reachability;
