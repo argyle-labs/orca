@@ -191,6 +191,7 @@ operation in its row; the MCP input is that operation's request body.
 | [`titles_patch`](titles.md) | Set fields of titles; `dryRun` returns the plan. | `PATCH /v1/titles/{id}` |
 | [`unit.identity.detail`](unit.md) | Detail for a single unit.identity endpoint. | — |
 | [`unit.identity.list`](unit.md) | List registered unit.identity endpoints. | — |
+| [`users.bootstrap`](users.md) | Sign up the first user, a `super-admin`, with the one-time bootstrap token. | — |
 | [`users_bulk_patch`](users.md) | Plan a PATCH of every users a filter matches, then apply the plan by `planId`. | `PATCH /v1/users` |
 | [`users_create`](users.md) | Create users; `dryRun` returns the plan. | `POST /v1/users` |
 | [`users_credentials_create`](users.md) | Record one of the credentials of users by `id`. | `POST /v1/users/{id}/credentials` |

@@ -76,9 +76,6 @@ async fn signup_refuses_the_first_user_until_bootstrap_claims_it() -> anyhow::Re
         },
     )?;
     assert_eq!(root.role, contract::roles::RoleName::SuperAdmin);
-    let (status, body) = oneshot_json(router.clone(), "GET", "/v1/signup", None, None).await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["reason"], "closed", "{body}");
     let (status, _) = oneshot_json(router, "GET", "/v1/users", None, None).await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     drop(env);

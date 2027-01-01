@@ -29775,7 +29775,7 @@
             "x-orca-since": "0.2.28"
           },
           "reason": {
-            "description": "`first_user`, `public_signup_enabled`, `closed`, `invite` or `invite_invalid`.",
+            "description": "`bootstrap`, `public_signup_enabled`, `closed`, `invite` or `invite_invalid`.",
             "type": "string",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"

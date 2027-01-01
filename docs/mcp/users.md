@@ -1,5 +1,19 @@
 # users
 
+## `users.bootstrap`
+
+Sign up the first user, a `super-admin`, with the one-time bootstrap token.
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `dryRun` | `boolean` | no | Describe the change without applying it: returns an ExecutionPlan and changes nothing. Omitted or false applies the change. |
+| `email` | `string or null` | no |  |
+| `password` | `string or object` | yes |  |
+| `token` | `string or object` | yes | The token the daemon prints while no user exists. |
+| `username` | `string` | yes |  |
+
 ## `users_bulk_patch`
 
 Plan a PATCH of every users a filter matches, then apply the plan by `planId`.
