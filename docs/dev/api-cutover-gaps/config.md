@@ -5,7 +5,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
 ## `account.overview`
 
 - **Tool id:** `account.overview` (`019b57ab-72a5-7d0d-8b71-28135eda9052`), `POST /api/v1/account.overview`
-- **Source:** `projects/views/src/overviews.rs:795` (`fn account_overview_verb`)
+- **Source:** views/src/overviews.rs:795 (removed) (`fn account_overview_verb`)
 - **Args:** none
 - **Output** (`SeamPage`):
   - `title: RichText` (required)
@@ -18,13 +18,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** Every account orca manages, counted by kind and app, with its roles.
-- **Callers:** CLI generated `orca account overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca account overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `account.credential.overview`
 
 - **Tool id:** `account.credential.overview` (`019b578a-4dc6-7409-94a8-d40f573798c1`), `POST /api/v1/account.credential.overview`
-- **Source:** `projects/views/src/home.rs:374` (`fn account_credential_overview_verb`)
+- **Source:** views/src/home.rs:374 (removed) (`fn account_credential_overview_verb`)
 - **Args:** none
 - **Output** (`SeamPage`):
   - `title: RichText` (required)
@@ -37,13 +37,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `read`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `true`, data-mutation `false`
 - **What it does:** For the signed-in person: each app login that is theirs, how to sign in to it, every way they can reach it ranked, and the reveal and change-password actions. Never carries a credential value.
-- **Callers:** CLI generated `orca account credential overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca account credential overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `acquire.overview`
 
 - **Tool id:** `acquire.overview` (`019b580a-4f47-7144-a91b-3f6d5e2aaf2d`), `POST /api/v1/acquire.overview`
-- **Source:** `projects/views/src/overviews.rs:941` (`fn acquire_overview_verb`)
+- **Source:** views/src/overviews.rs:941 (removed) (`fn acquire_overview_verb`)
 - **Args:** none
 - **Output** (`SeamPage`):
   - `title: RichText` (required)
@@ -56,13 +56,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `read`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** The download queue, wanted items and download clients. Not built yet: the acquire and download seams do not exist.
-- **Callers:** CLI generated `orca acquire overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca acquire overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `action.plan`
 
 - **Tool id:** `action.plan` (`019b581c-9bf7-7925-88e7-503454859528`), `POST /api/v1/action.plan`
-- **Source:** `projects/views/src/actions.rs:299` (`fn action_plan_verb`)
+- **Source:** views/src/actions.rs:299 (removed) (`fn action_plan_verb`)
 - **Args** (`ActionPlanArgs`):
   - `offer_id: Uuid` (required) — The fix a view offered you, from its `opens.offer`.
 - **Output** (`PlanView`):
@@ -77,7 +77,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `expires_at: i64` (required)
 - **Flags:** role `read`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `true`, data-mutation `false`
 - **What it does:** Plans a fix a view offered to the caller: runs that fix's verb as a dry run and answers the plan activities.patch runs. Only the person it was offered to can plan it, and the verb's own role and ownership checks apply.
-- **Callers:** CLI generated `orca action plan`; `docs/quick-view.md`, `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca action plan`; docs/quick-view.md (removed), inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> the per-verb `?dryRun=true` plan on each resource
 
 ## `agent.detail`
@@ -91,7 +91,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `prompt: String` (required)
 - **Flags:** role `any`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** Return the full system prompt for a named orca agent.
-- **Callers:** CLI generated `orca agent detail`; `projects/inventory-tests/tests/integration/inventory.rs`
+- **Callers:** CLI generated `orca agent detail`; inventory-tests/tests/integration/inventory.rs (removed)
 - **Status:** gap -> planned `agents` resource (get)
 
 ## `agent.list`
@@ -141,7 +141,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
 ## `backup.overview`
 
 - **Tool id:** `backup.overview` (`019b5810-4055-7bf2-94db-5ee457bb93c5`), `POST /api/v1/backup.overview`
-- **Source:** `projects/views/src/overviews.rs:778` (`fn backup_overview_verb`)
+- **Source:** views/src/overviews.rs:778 (removed) (`fn backup_overview_verb`)
 - **Args:** none
 - **Output** (`SeamPage`):
   - `title: RichText` (required)
@@ -154,13 +154,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** Every recorded backup across the fleet, counted by checksum and kind, with any system that did not answer and any backup that cannot be verified as attention.
-- **Callers:** CLI generated `orca backup overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca backup overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `change.overview`
 
 - **Tool id:** `change.overview` (`019b57a9-c6a2-703f-a2f7-de175bd4a362`), `POST /api/v1/change.overview`
-- **Source:** `projects/views/src/overviews.rs:907` (`fn change_overview_verb`)
+- **Source:** views/src/overviews.rs:907 (removed) (`fn change_overview_verb`)
 - **Args:** none
 - **Output** (`SeamPage`):
   - `title: RichText` (required)
@@ -173,13 +173,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** The config repo this system follows, what it applied, and any commit held for approval.
-- **Callers:** CLI generated `orca change overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca change overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `config.lint`
 
 - **Tool id:** `config.lint` (`019d6a41-7c3e-7b52-9a1f-5e2d8c4b7a10`), `POST /api/v1/config.lint`
-- **Source:** `projects/config-source/src/lint.rs:9` (`fn config_lint`)
+- **Source:** config-source/src/lint.rs:9 (removed) (`fn config_lint`)
 - **Args** (`ConfigLintArgs`):
   - `path: String` (required) — Root of the fleet config tree to lint.
 - **Output** (`LintReport`):
@@ -201,7 +201,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - (pub enum ApplyOutput)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `true`, local-only `true`
 - **What it does:** Validate, plan and apply the checkout's head on this system. Every problem is reported at once and nothing applies while any remain. A change whose introducing commit lacks the authority it needs is held. An approver with that authority lifts the hold by calling this with `commit` set to the held commit; the approval covers exactly the commits that introduced the held changes. `dryRun` plans without applying.
-- **Callers:** CLI generated `orca config source apply`; `docs/config-repo.md`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`
+- **Callers:** CLI generated `orca config source apply`; `docs/config-repo.md`, inventory-tests/tests/integration/dry_run_gate.rs (removed)
 - **Status:** gap -> `settings` action `config-repo.apply` (planned, dry-run aware)
 
 ## `config.source.diff`
@@ -232,7 +232,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - (pub enum ProposeOutput)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `true`, local-only `true`
 - **What it does:** Propose a change to a fleet document under `config/_fleet/` for review: validate the new document against its typed schema, commit it on a new `orca/propose/<id>` branch from `base` as orca's own unsigned, non-admin identity, push the branch, and open a change request on the config repo's forge through the registered change host. Nothing changes until a person with `admin` authority merges it with a signed commit and the config pipeline applies it. `dryRun` validates and plans without writing.
-- **Callers:** CLI generated `orca config source propose`; `docs/config-repo.md`, `docs/quick-view.md`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`
+- **Callers:** CLI generated `orca config source propose`; `docs/config-repo.md`, docs/quick-view.md (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed)
 - **Status:** gap -> `settings` action `config-repo.propose` (planned, dry-run aware)
 
 ## `config.source.pull`
@@ -266,7 +266,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `live_unit_ops: usize` (required)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** Report the config repo: its setting, the checkout's head, the last applied commit, any commit held for an approver, and daemon liveness. Read-only.
-- **Callers:** CLI generated `orca config source status`; `projects/config-source/tests/config_repo.rs`, `projects/views/src/home.rs`, `projects/views/src/overviews.rs`, `projects/views/src/quick.rs`
+- **Callers:** CLI generated `orca config source status`; `projects/config-source/tests/config_repo.rs`, views/src/home.rs (removed), views/src/overviews.rs (removed), views/src/quick.rs (removed)
 - **Status:** gap -> `settings.get` (`configRepo` field plus computed checkout/applied/held health)
 
 ## `config.source.sync`
@@ -360,13 +360,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `targets: Vec<DeployTargetRow>` (optional)
 - **Flags:** role `read`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** Every registered deploy target, addressed by its stable UUID.
-- **Callers:** CLI generated `orca deploy list`; `projects/deploy-target/src/lib.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/plugin-loader/src/lib.rs`, `projects/plugin-loader/src/tool_call.rs`, `projects/system-plugins/src/plugin_manager.rs`
+- **Callers:** CLI generated `orca deploy list`; `projects/deploy-target/src/lib.rs`, inventory-tests/tests/integration/inventory.rs (removed), `projects/plugin-loader/src/lib.rs`, `projects/plugin-loader/src/tool_call.rs`, `projects/system-plugins/src/plugin_manager.rs`
 - **Status:** gap -> deploy-target seam listing under `workloads` (kind=machine, runtime filter)
 
 ## `home.view`
 
 - **Tool id:** `home.view` (`019b580d-878c-72f0-a835-7874540ba254`), `POST /api/v1/home.view`
-- **Source:** `projects/views/src/home.rs:397` (`fn home_view_verb`)
+- **Source:** views/src/home.rs:397 (removed) (`fn home_view_verb`)
 - **Args:** none
 - **Output** (`SeamPage`):
   - `title: RichText` (required)
@@ -379,13 +379,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `read`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `true`, data-mutation `false`
 - **What it does:** The one home for everyone: the person's own apps, and for admins what waits for their approval and how many systems answer.
-- **Callers:** CLI generated `orca home view`; `docs/disk-guard.md`, `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca home view`; `docs/disk-guard.md`, inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `media.overview`
 
 - **Tool id:** `media.overview` (`019b5804-8c4a-7f50-9d94-83345fa5806f`), `POST /api/v1/media.overview`
-- **Source:** `projects/views/src/overviews.rs:812` (`fn media_overview_verb`)
+- **Source:** views/src/overviews.rs:812 (removed) (`fn media_overview_verb`)
 - **Args:** none
 - **Output** (`SeamPage`):
   - `title: RichText` (required)
@@ -398,13 +398,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `read`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** Which app serves or fetches each kind of media, counted by media type.
-- **Callers:** CLI generated `orca media overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca media overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `nav.search`
 
 - **Tool id:** `nav.search` (`019b57c2-0146-73cc-ad35-1aad56a38a97`), `POST /api/v1/nav.search`
-- **Source:** `projects/views/src/nav.rs:189` (`fn nav_search_verb`)
+- **Source:** views/src/nav.rs:189 (removed) (`fn nav_search_verb`)
 - **Args** (`NavSearchArgs`):
   - `query: String` (required) — What the person typed.
 - **Output** (`NavResults`):
@@ -412,25 +412,25 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `empty: RichText` (required)
 - **Flags:** role `read`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** Pages and tabs the caller may open, ranked for what they typed: label prefix first, then substring.
-- **Callers:** CLI generated `orca nav search`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca nav search`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> server-side `q` search on each resource list
 
 ## `nav.view`
 
 - **Tool id:** `nav.view` (`019b578c-8ed2-741c-a31e-848c556a871a`), `POST /api/v1/nav.view`
-- **Source:** `projects/views/src/nav.rs:174` (`fn nav_view_verb`)
+- **Source:** views/src/nav.rs:174 (removed) (`fn nav_view_verb`)
 - **Args:** none
 - **Output** (`NavView`):
   - `sections: Vec<NavSection>` (optional)
 - **Flags:** role `read`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** The app navigation for the caller: sections, items and area tabs. A member sees their media; admins also see the fleet, access and delivery.
-- **Callers:** CLI generated `orca nav view`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca nav view`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `notify.overview`
 
 - **Tool id:** `notify.overview` (`019b5805-13d3-7a4c-8df5-32f450c6bace`), `POST /api/v1/notify.overview`
-- **Source:** `projects/views/src/overviews.rs:829` (`fn notify_overview_verb`)
+- **Source:** views/src/overviews.rs:829 (removed) (`fn notify_overview_verb`)
 - **Args:** none
 - **Output** (`SeamPage`):
   - `title: RichText` (required)
@@ -443,13 +443,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** What orca has raised, counted by severity, with active warnings and errors as attention.
-- **Callers:** CLI generated `orca notify overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca notify overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `plugin.overview`
 
 - **Tool id:** `plugin.overview` (`019b5794-f21a-7daa-8e7d-6fec5c4e99f7`), `POST /api/v1/plugin.overview`
-- **Source:** `projects/views/src/overviews.rs:877` (`fn plugin_overview_verb`)
+- **Source:** views/src/overviews.rs:877 (removed) (`fn plugin_overview_verb`)
 - **Args:** none
 - **Output** (`SeamPage`):
   - `title: RichText` (required)
@@ -462,13 +462,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** Installed and available plugins, counted by state, with any that did not load as attention.
-- **Callers:** CLI generated `orca plugin overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`, `projects/views/src/args.rs`
+- **Callers:** CLI generated `orca plugin overview`; inventory-tests/tests/integration/view_dispatch.rs (removed), views/src/args.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `plugin.view`
 
 - **Tool id:** `plugin.view` (`019b57a5-32e1-7349-b84d-a82d58c99404`), `POST /api/v1/plugin.view`
-- **Source:** `projects/views/src/overviews.rs:891` (`fn plugin_view_verb`)
+- **Source:** views/src/overviews.rs:891 (removed) (`fn plugin_view_verb`)
 - **Args** (`PluginNameArgs`):
   - `name: String` (required) — The plugin's name, as plugin.overview lists it.
 - **Output** (`SeamPage`):
@@ -482,13 +482,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** One plugin: version, state and tool count, with what to do when it did not load.
-- **Callers:** CLI generated `orca plugin view`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca plugin view`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `quick.view`
 
 - **Tool id:** `quick.view` (`019f6b21-4c3a-7d8e-9f10-2a3b4c5d6e71`), `POST /api/v1/quick.view`
-- **Source:** `projects/views/src/quick.rs:634` (`fn quick_view_verb`)
+- **Source:** views/src/quick.rs:634 (removed) (`fn quick_view_verb`)
 - **Args:** none
 - **Output** (`QuickView`):
   - `attention_count: u32` (required)
@@ -497,39 +497,39 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `refreshed_at: Option<i64>` (optional)
 - **Flags:** role `read`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** A compact panel for thin clients: ordered sections of items, each with a status, an optional badge and the offers it allows (open-url, copy, run-plan through plan/apply, navigate). Admins see what needs attention and every system; everyone sees their apps and this mesh. Plugins add sections with a `<plugin>.quick.contribute` tool; core mints their offers and checks the caller's role. Answers from a cache refreshed every 15 seconds.
-- **Callers:** CLI generated `orca quick view`; `docs/disk-guard.md`, `docs/quick-view.md`
+- **Callers:** CLI generated `orca quick view`; `docs/disk-guard.md`, docs/quick-view.md (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `quick.update.apply`
 
 - **Tool id:** `quick.update.apply` (`019f7c32-5d4b-7e9f-8a21-3b4c5d6e7f82`), `POST /api/v1/quick.update.apply`
-- **Source:** `projects/views/src/updates.rs:177` (`fn update_apply`)
+- **Source:** views/src/updates.rs:177 (removed) (`fn update_apply`)
 - **Args** (`UpdateApplyArgs`):
   - `targets: Vec<String>` (optional) — What to update, as `orca@<version>` (every system) or `plugin/<name>@<version>` (this system). Repeatable.
 - **Output** (`UpdateApplyOutput`):
   - `results: Vec<UpdateApplyResult>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** Apply the listed updates: `orca@<version>` rolls every system to that orca version through `system.update`; `plugin/<name>@<version>` installs that plugin version on this system through `plugin.update`. Each target runs with the caller's own role checks. Plan it first; the quick view offers it as a plan.
-- **Callers:** CLI generated `orca quick update apply`; `docs/quick-view.md`
+- **Callers:** CLI generated `orca quick update apply`; docs/quick-view.md (removed)
 - **Status:** gap -> `workloads` update action (`apply` a pending update, planned)
 
 ## `quick.update.skip`
 
 - **Tool id:** `quick.update.skip` (`019f7c32-5d4b-7e9f-8a21-3b4c5d6e7f83`), `POST /api/v1/quick.update.skip`
-- **Source:** `projects/views/src/updates.rs:211` (`fn update_skip`)
+- **Source:** views/src/updates.rs:211 (removed) (`fn update_skip`)
 - **Args** (`UpdateSkipArgs`):
   - `target: String` (required) — The version to stop offering, as `<target>@<version>`.
 - **Output** (`UpdateSkipOutput`):
   - `skipped: String` (required)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** Stop offering one version of an update target in the quick view. A newer version is offered again.
-- **Callers:** CLI generated `orca quick update skip`; `docs/quick-view.md`
+- **Callers:** CLI generated `orca quick update skip`; docs/quick-view.md (removed)
 - **Status:** gap -> `workloads` update action (`skip` a pending update, planned)
 
 ## `release.promote`
 
 - **Tool id:** `release.promote` (`019b5c3e-6a41-7d2e-9f0b-3c8e1a4d7b62`), `POST /api/v1/release.promote`
-- **Source:** `projects/rollout/src/promote.rs:147` (`fn release_promote`)
+- **Source:** rollout/src/promote.rs:147 (removed) (`fn release_promote`)
 - **Args** (`ReleasePromoteArgs`):
   - `version: String` (required) — Plain version to promote, e.g. `0.3.1` (leading `v` optional).
   - `plugins: Vec<String>` (optional) — Plugin names whose release of the same version is promoted alongside orca.
@@ -541,7 +541,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `steps: Vec<PromoteStep>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `true`, local-only `false`
 - **What it does:** Promote one plain version from beta to stable by clearing the prerelease flag on its orca release and on the same version of each named plugin, through the registered release host. Nothing rebuilds: stable gets the assets beta already has. Every release must be published with assets before anything changes. `dryRun` returns the plan without changing anything.
-- **Callers:** CLI generated `orca release promote`; `projects/inventory-tests/tests/integration/dry_run_gate.rs`
+- **Callers:** CLI generated `orca release promote`; inventory-tests/tests/integration/dry_run_gate.rs (removed)
 - **Status:** gap -> `settings.patch` (`channel`) plus a `workloads` rollout action
 
 ## `rollout.control`
@@ -558,7 +558,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `message: String` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `true`, local-only `false`
 - **What it does:** Pause, resume, skip or force a roll plan. `pause` stops after the system in flight; `resume` continues in maintenance windows and retries the failed systems of a halted ring; `skip` abandons the release; `force` rolls the next ring now, ignoring windows, and needs `confirm`. Changes the recorded plan only; the controller acts on it within a minute. `dryRun` checks the action without changing anything.
-- **Callers:** CLI generated `orca rollout control`; `docs/rollout.md`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/inventory-tests/tests/integration/rollout_surface.rs`
+- **Callers:** CLI generated `orca rollout control`; `docs/rollout.md`, inventory-tests/tests/integration/dry_run_gate.rs (removed), inventory-tests/tests/integration/rollout_surface.rs (removed)
 - **Status:** gap -> `workloads` sub-resource `rollouts` (patch)
 
 ## `rollout.detail`
@@ -572,7 +572,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `audit: Vec<AuditEntry>` (optional) — Every audited step of this plan, oldest first.
 - **Flags:** role `any`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** One roll plan in full: the verified release, the policy revision it came from, every ring and target with its status, and every held system with the reason. Read-only.
-- **Callers:** CLI generated `orca rollout detail`; `projects/inventory-tests/tests/integration/rollout_surface.rs`
+- **Callers:** CLI generated `orca rollout detail`; inventory-tests/tests/integration/rollout_surface.rs (removed)
 - **Status:** gap -> `workloads` sub-resource `rollouts` (get)
 
 ## `rollout.list`
@@ -590,13 +590,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `releases: Vec<ReleaseWatch>` (optional) — What the controller last saw on every release feed it watches.
 - **Flags:** role `any`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** List recorded roll plans with their progress, and what the controller last saw on each release feed it watches. `--scope history` lists finished plans. Read-only; answers from the controller's records.
-- **Callers:** CLI generated `orca rollout list`; `projects/inventory-tests/tests/integration/rollout_surface.rs`, `projects/views/src/overviews.rs`
+- **Callers:** CLI generated `orca rollout list`; inventory-tests/tests/integration/rollout_surface.rs (removed), views/src/overviews.rs (removed)
 - **Status:** gap -> `workloads` sub-resource `rollouts` (list)
 
 ## `rollout.overview`
 
 - **Tool id:** `rollout.overview` (`019b57ff-5a26-7f37-bf27-b3fe56b0aac2`), `POST /api/v1/rollout.overview`
-- **Source:** `projects/views/src/overviews.rs:924` (`fn rollout_overview_verb`)
+- **Source:** views/src/overviews.rs:924 (removed) (`fn rollout_overview_verb`)
 - **Args:** none
 - **Output** (`SeamPage`):
   - `title: RichText` (required)
@@ -609,7 +609,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** Every rollout plan and watched release, counted by state, with halted rollouts as attention.
-- **Callers:** CLI generated `orca rollout overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca rollout overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `rollout.policy.apply`
@@ -627,7 +627,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `handover: Vec<HandoverResult>` (optional) — Every other system asked to drop a policy naming a different controller, so only one controller ever rolls.
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `true`, local-only `false`
 - **What it does:** Validate and apply the fleet update policy at the config repo commit this system last applied (`config/_fleet/rollout.toml`, read from that commit, never the unapplied head or a working tree), on the controller it names. The commit that last changed the document must carry `admin` authority. Every problem in the document is reported at once and nothing is applied unless it is all valid. Returns the revision and what changes; pass that revision back as `--revision` to apply exactly what was reviewed. The applying operator's authority is what automatic rolls act with, so re-applying an unchanged document renews it. Other systems holding a policy for a different controller drop it. `dryRun` validates and diffs without applying.
-- **Callers:** CLI generated `orca rollout policy apply`; `docs/quick-view.md`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/inventory-tests/tests/integration/rollout_surface.rs`
+- **Callers:** CLI generated `orca rollout policy apply`; docs/quick-view.md (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed), inventory-tests/tests/integration/rollout_surface.rs (removed)
 - **Status:** gap -> `settings` sub-resource `rollout-policies` (patch)
 
 ## `rollout.policy.detail`
@@ -640,7 +640,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `note: Option<String>` (optional) — Why there is no policy, when there is none.
 - **Flags:** role `any`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** Show the applied fleet update policy: the meerkat document, its revision, who applied it, and what it means for every system (update mode, channel, ring, UTC maintenance window). Read-only.
-- **Callers:** CLI generated `orca rollout policy detail`; `docs/quick-view.md`, `projects/inventory-tests/tests/integration/rollout_surface.rs`, `projects/views/src/quick.rs`
+- **Callers:** CLI generated `orca rollout policy detail`; docs/quick-view.md (removed), inventory-tests/tests/integration/rollout_surface.rs (removed), views/src/quick.rs (removed)
 - **Status:** gap -> `settings` sub-resource `rollout-policies` (get)
 
 ## `rollout.policy.retire`
@@ -725,7 +725,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
 ## `secret.overview`
 
 - **Tool id:** `secret.overview` (`019b579b-9535-75b7-a5a8-8a4550798bf0`), `POST /api/v1/secret.overview`
-- **Source:** `projects/views/src/overviews.rs:847` (`fn secret_overview_verb`)
+- **Source:** views/src/overviews.rs:847 (removed) (`fn secret_overview_verb`)
 - **Args:** none
 - **Output** (`SeamPage`):
   - `title: RichText` (required)
@@ -738,7 +738,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** Secret references counted by the store that keeps each; values never leave the store.
-- **Callers:** CLI generated `orca secret overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca secret overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `service.create`
@@ -754,7 +754,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - (pub enum ServiceCreateOutput)
 - **Flags:** role `any`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** Create a service artifact. `action=deploy` builds the backend's `WorkloadSpec` and places it on a matching deploy target — the service backend describes *what* to run; the deploy target runs it (composition, not duplication). `action=backup` snapshots a service instance's config/data, delegating to the backend's own backup engine (no duplicate logic here).
-- **Callers:** CLI generated `orca service create`; `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/listener.rs`, `projects/orca-macros-impl/src/tool.rs`, `projects/plugin-loader/src/lib.rs`, `projects/plugin-loader/src/tool_call.rs`, `projects/plugin-toolkit/src/tool_call.rs`, `projects/system-plugins/src/plugin_manager.rs`
+- **Callers:** CLI generated `orca service create`; inventory-tests/tests/integration/inventory.rs (removed), `projects/mesh/src/listener.rs`, `projects/orca-macros-impl/src/tool.rs`, `projects/plugin-loader/src/lib.rs`, `projects/plugin-loader/src/tool_call.rs`, `projects/plugin-toolkit/src/tool_call.rs`, `projects/system-plugins/src/plugin_manager.rs`
 - **Status:** gap -> `workloads.create` (workloads is read-only today)
 
 ## `service.detail`
@@ -770,7 +770,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `info: ServiceInfo` (optional) — Plugin-specific structured detail, surfaced through `service.status`. Fully typed (never opaque JSON): a tagged enum whose variants orca owns, one per data kind, so every shape is known.
 - **Flags:** role `any`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** Detail for a service instance. `view=status` returns health/diagnostics.
-- **Callers:** CLI generated `orca service detail`; `projects/inventory-tests/tests/integration/inventory.rs`
+- **Callers:** CLI generated `orca service detail`; inventory-tests/tests/integration/inventory.rs (removed)
 - **Status:** replaced-by `workloads.get`
 
 ## `service.health`
@@ -805,13 +805,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `total: Option<u64>` (optional) — Total providers across all pages.
 - **Flags:** role `any`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** Every service backend registered with this daemon, with the runtimes and lifecycle capabilities each advertises. Empty before any service plugin loads.
-- **Callers:** CLI generated `orca service list`; `projects/inventory-tests/tests/integration/db_latency_budget.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/service/src/lib.rs`
+- **Callers:** CLI generated `orca service list`; `projects/inventory-tests/tests/integration/db_latency_budget.rs`, inventory-tests/tests/integration/inventory.rs (removed), `projects/service/src/lib.rs`
 - **Status:** replaced-by `workloads.list`
 
 ## `service.overview`
 
 - **Tool id:** `service.overview` (`019b57d4-fca8-7813-9a2e-d198592082ce`), `POST /api/v1/service.overview`
-- **Source:** `projects/views/src/service.rs:174` (`fn service_overview_verb`)
+- **Source:** views/src/service.rs:174 (removed) (`fn service_overview_verb`)
 - **Args:** none
 - **Output** (`ServiceList`):
   - `health: HealthLevel` (required)
@@ -821,7 +821,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `services: Vec<ServiceRow>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** Every service instance orca manages and where it runs, counted by runtime and system, with any turned-off service as attention.
-- **Callers:** CLI generated `orca service overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca service overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `service.update`
@@ -837,13 +837,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `ok: bool` (optional)
 - **Flags:** role `any`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** Update a running service instance. `action=configure` applies a service-specific config payload idempotently; `action=restore` restores the instance from a backup artifact path (`--from`).
-- **Callers:** CLI generated `orca service update`; `projects/inventory-tests/tests/integration/inventory.rs`, `projects/plugin-loader/src/lib.rs`
+- **Callers:** CLI generated `orca service update`; inventory-tests/tests/integration/inventory.rs (removed), `projects/plugin-loader/src/lib.rs`
 - **Status:** gap -> `workloads.patch` (workloads is read-only today)
 
 ## `service.view`
 
 - **Tool id:** `service.view` (`019b581e-8688-7a32-a75d-e7eb51158373`), `POST /api/v1/service.view`
-- **Source:** `projects/views/src/service.rs:189` (`fn service_view_verb`)
+- **Source:** views/src/service.rs:189 (removed) (`fn service_view_verb`)
 - **Args** (`ServiceIdArgs`):
   - `service_id: Uuid` (required) — The service.
 - **Output** (`ServiceView`):
@@ -855,7 +855,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `sections: Vec<ServiceSection>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** One service: where it runs, its state, and how many routes it has, by seam. Its addresses are on its routes page.
-- **Callers:** CLI generated `orca service view`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca service view`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `service.instance.delete`
@@ -869,7 +869,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `changed: bool` (required)
 - **Flags:** role `any`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** Remove a service instance and its typed endpoints.
-- **Callers:** CLI generated `orca service instance delete`; `projects/inventory-tests/tests/integration/service_endpoint_delete_gate.rs`, `projects/system-services/src/service_endpoint.rs`
+- **Callers:** CLI generated `orca service instance delete`; inventory-tests/tests/integration/service_endpoint_delete_gate.rs (removed), `projects/system-services/src/service_endpoint.rs`
 - **Status:** gap -> `workloads.delete` (collection is read-only today)
 
 ## `service.instance.detail`
@@ -898,7 +898,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `total: Option<u64>` (optional)
 - **Flags:** role `any`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`
 - **What it does:** List registered service instances with their typed endpoints.
-- **Callers:** CLI generated `orca service instance list`; `projects/inventory-tests/tests/integration/mesh_relay_caller.rs`, `projects/inventory-tests/tests/integration/peer_forward_execute.rs`, `projects/system-services/src/service_endpoint.rs`, `projects/views/src/home.rs`, `projects/views/src/quick.rs`, `projects/views/src/service.rs`
+- **Callers:** CLI generated `orca service instance list`; inventory-tests/tests/integration/mesh_relay_caller.rs (removed), inventory-tests/tests/integration/peer_forward_execute.rs (removed), `projects/system-services/src/service_endpoint.rs`, views/src/home.rs (removed), views/src/quick.rs (removed), views/src/service.rs (removed)
 - **Status:** replaced-by `workloads.list`
 
 ## `service.instance.endpoint.create`
@@ -929,7 +929,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `changed: bool` (required)
 - **Flags:** role `any`, risk `none`, sensitive `false`, second-factor `false`, dry-run `true`, local-only `false`
 - **What it does:** Remove a typed endpoint from a service instance.
-- **Callers:** CLI generated `orca service instance endpoint delete`; `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/inventory-tests/tests/integration/service_endpoint_delete_gate.rs`
+- **Callers:** CLI generated `orca service instance endpoint delete`; inventory-tests/tests/integration/dry_run_gate.rs (removed), inventory-tests/tests/integration/service_endpoint_delete_gate.rs (removed)
 - **Status:** replaced-by `routes.delete`
 
 ## `service.instance.endpoint.list`
@@ -1036,7 +1036,7 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
 ## `storage.overview`
 
 - **Tool id:** `storage.overview` (`019b5818-cb2e-7b5f-aad6-11875ba6805a`), `POST /api/v1/storage.overview`
-- **Source:** `projects/views/src/storage.rs:594` (`fn storage_overview_verb`)
+- **Source:** views/src/storage.rs:594 (removed) (`fn storage_overview_verb`)
 - **Args** (`ScopeArgs`):
   - `scope_id: Option<Uuid>` (optional) — The system to scope to, or none for the fleet.
 - **Output** (`StorageOverview`):
@@ -1050,13 +1050,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `history: Vec<Series>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** Storage for the fleet or one system: each system's disk use and mount count, mounts and shares at a glance, disks filling up as attention, and this system's disk use over time.
-- **Callers:** CLI generated `orca storage overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca storage overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `storage.disk.overview`
 
 - **Tool id:** `storage.disk.overview` (`019b57eb-31d4-7be5-b92b-c5f8583a9fb8`), `POST /api/v1/storage.disk.overview`
-- **Source:** `projects/views/src/storage.rs:710` (`fn storage_disk_overview_verb`)
+- **Source:** views/src/storage.rs:710 (removed) (`fn storage_disk_overview_verb`)
 - **Args** (`ScopeArgs`):
   - `scope_id: Option<Uuid>` (optional) — The system to scope to, or none for the fleet.
 - **Output** (`DiskList`):
@@ -1068,13 +1068,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `groups: Vec<DiskGroup>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** Each system's fullest disk and how full it is. SMART is not reported by any provider yet.
-- **Callers:** CLI generated `orca storage disk overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca storage disk overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `storage.mount.overview`
 
 - **Tool id:** `storage.mount.overview` (`019b5802-f846-731d-8ca2-32df55008658`), `POST /api/v1/storage.mount.overview`
-- **Source:** `projects/views/src/storage.rs:626` (`fn storage_mount_overview_verb`)
+- **Source:** views/src/storage.rs:626 (removed) (`fn storage_mount_overview_verb`)
 - **Args** (`ScopeArgs`):
   - `scope_id: Option<Uuid>` (optional) — The system to scope to, or none for the fleet.
 - **Output** (`MountList`):
@@ -1086,13 +1086,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `mounts: Vec<MountSummary>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** Every mount for the fleet or one system, with its sources in rank order, its health and the fix for any that is not mounted.
-- **Callers:** CLI generated `orca storage mount overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca storage mount overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `storage.mount.view`
 
 - **Tool id:** `storage.mount.view` (`019b57bb-2737-7c75-8dd3-891e5d6a8256`), `POST /api/v1/storage.mount.view`
-- **Source:** `projects/views/src/storage.rs:641` (`fn storage_mount_view_verb`)
+- **Source:** views/src/storage.rs:641 (removed) (`fn storage_mount_view_verb`)
 - **Args** (`MountIdArgs`):
   - `mount_id: Uuid` (required) — The mount.
 - **Output** (`MountDetail`):
@@ -1101,13 +1101,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `facts: Vec<Fact>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** One mount: its sources in rank order, its health, where it is mounted and how.
-- **Callers:** CLI generated `orca storage mount view`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca storage mount view`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `storage.replication.overview`
 
 - **Tool id:** `storage.replication.overview` (`019b57a2-41b6-7b1c-b8b3-b3cb5be0b041`), `POST /api/v1/storage.replication.overview`
-- **Source:** `projects/views/src/storage.rs:685` (`fn storage_replication_overview_verb`)
+- **Source:** views/src/storage.rs:685 (removed) (`fn storage_replication_overview_verb`)
 - **Args** (`ScopeArgs`):
   - `scope_id: Option<Uuid>` (optional) — The system to scope to, or none for the fleet.
 - **Output** (`ReplicationList`):
@@ -1119,13 +1119,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `pairs: Vec<ReplicationPair>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** Every replication pair for the fleet or one system: its engine, folder and where each copy lives. A pair whose sync state no adapter reports is attention.
-- **Callers:** CLI generated `orca storage replication overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca storage replication overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `topology.node`
 
 - **Tool id:** `topology.node` (`019b57e2-2c0d-77dc-b486-8ac55afb847f`), `POST /api/v1/topology.node`
-- **Source:** `projects/views/src/topology.rs:462` (`fn topology_node_verb`)
+- **Source:** views/src/topology.rs:462 (removed) (`fn topology_node_verb`)
 - **Args** (`NodeArgs`):
   - `node_id: Uuid` (required) — The system or workload in the topology.
 - **Output** (`SeamPage`):
@@ -1139,13 +1139,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** One system or workload in the topology: its details and where to go from it.
-- **Callers:** CLI generated `orca topology node`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca topology node`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `topology.view`
 
 - **Tool id:** `topology.view` (`019b57f1-364f-77b5-b27b-e28753c2bcaa`), `POST /api/v1/topology.view`
-- **Source:** `projects/views/src/topology.rs:448` (`fn topology_view_verb`)
+- **Source:** views/src/topology.rs:448 (removed) (`fn topology_view_verb`)
 - **Args** (`FilterArgs`):
   - `filter_id: Option<Uuid>` (optional) — The system to show the subtree of, or none for everything.
 - **Output** (`TopologyView`):
@@ -1156,13 +1156,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `roots: Vec<TopologyNode>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** The fleet as one tree: clusters, systems and what each runs, filtered to any system, with what needs attention in the part shown.
-- **Callers:** CLI generated `orca topology view`; `projects/inventory-tests/tests/integration/view_dispatch.rs`, `docs/planned/README.md`
+- **Callers:** CLI generated `orca topology view`; inventory-tests/tests/integration/view_dispatch.rs (removed), `docs/planned/README.md`
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `workload.overview`
 
 - **Tool id:** `workload.overview` (`019b57f6-cf9a-7c11-8958-57055deb971a`), `POST /api/v1/workload.overview`
-- **Source:** `projects/views/src/topology.rs:477` (`fn workload_overview_verb`)
+- **Source:** views/src/topology.rs:477 (removed) (`fn workload_overview_verb`)
 - **Args** (`ScopeArgs`):
   - `scope_id: Option<Uuid>` (optional) — The system to scope to, or none for the fleet.
 - **Output** (`SeamPage`):
@@ -1176,13 +1176,13 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** Every VM, LXC, container and stack the fleet reports, grouped by the system that runs it, with counts by state and provider.
-- **Callers:** CLI generated `orca workload overview`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca workload overview`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)
 
 ## `workload.view`
 
 - **Tool id:** `workload.view` (`019b57cb-cb26-75b5-83ea-db4956a2abfa`), `POST /api/v1/workload.view`
-- **Source:** `projects/views/src/topology.rs:491` (`fn workload_view_verb`)
+- **Source:** views/src/topology.rs:491 (removed) (`fn workload_view_verb`)
 - **Args** (`WorkloadIdArgs`):
   - `workload_id: Uuid` (required) — The workload.
 - **Output** (`SeamPage`):
@@ -1196,5 +1196,5 @@ Every legacy tool this slice deleted. Recover any of them with `git show f16fb2e
   - `actions: Vec<AllowedAction>` (optional)
 - **Flags:** role `admin`, risk `none`, sensitive `false`, second-factor `false`, dry-run `false`, local-only `false`, data-mutation `false`
 - **What it does:** One workload: where it runs, as what, from which image, and its state.
-- **Callers:** CLI generated `orca workload view`; `projects/inventory-tests/tests/integration/view_dispatch.rs`
+- **Callers:** CLI generated `orca workload view`; inventory-tests/tests/integration/view_dispatch.rs (removed)
 - **Status:** gap -> generated `x-orca-view` (views leave the API; composite page slots render in the client)

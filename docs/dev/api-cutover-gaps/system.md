@@ -5,23 +5,23 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 ## `system.info.detail`
 
 - **Tool id:** `system.info.detail`, REST `/api/v1/system.info.detail`
-- **Source:** `projects/system/src/system_info_tool.rs:39` (fn `system_info_detail`)
+- **Source:** system/src/system_info_tool.rs:39 (removed) (fn `system_info_detail`)
 - **Args:** `SystemInfoDetailArgs`: `chart_width`: `Option<u32>`, optional; `chart_height`: `Option<u32>`, optional; `chart_points`: `Option<usize>`, optional
 - **Output:** `SystemInfoDetailOutput`: `host`: `SystemInfoReport`, required; variant `optional`; `charts`: `Option<SystemChartsView>`, optional
 - **Flags:** role=default
 - **What it does:** Fat host snapshot for one host: OS, hardware, per-process CPU, network interfaces, GPUs, filesystem capacity, and the metrics history ring. Pass `chartWidth`+`chartHeight` to additionally get SVG-projected metric charts. On-demand and peer-dispatchable — never embedded in the mesh roster.
-- **Callers:** CLI `orca system info detail`, peacock system detail; `projects/inventory-tests/tests/integration/inventory.rs`
+- **Callers:** CLI `orca system info detail`, peacock system detail; inventory-tests/tests/integration/inventory.rs (removed)
 - **Status:** replaced-by systems/{id}/status (summary facet) and systems.get
 
 ## `system.info.claims.list`
 
 - **Tool id:** `system.info.claims.list`, REST `/api/v1/system.info.claims.list`
-- **Source:** `projects/system/src/system_info_tool.rs:86` (fn `system_info_claims_list`)
+- **Source:** system/src/system_info_tool.rs:86 (removed) (fn `system_info_claims_list`)
 - **Args:** `SystemInfoClaimsArgs`: `limit`: `Option<u32>`, optional — Max items to return this page. Clamped to `[1, 200]`; defaults to 50.; `cursor`: `Option<String>`, optional
 - **Output:** `SystemInfoClaimsOutput`: `claims`: `Vec<contract::TopologyClaim>`, required; variant `optional`; `next_cursor`: `Option<String>`, optional; `total`: `Option<u64>`, optional
 - **Flags:** role=default
 - **What it does:** Cursor-paginated list of the topology claims this host reports — the one list on the fat host snapshot that grows with hosted VMs/containers. Mirrors `system.list` / `containers.list`.
-- **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`
+- **Callers:** inventory-tests/tests/integration/inventory.rs (removed)
 - **Status:** replaced-by workloads.list?parent=<system>
 
 ## `system.service.restart`
@@ -65,7 +65,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `MeshTopologyOutput`: `clusters`: `Vec<InventoryCluster>`, required; variant `default`; `causes`: `Vec<contract::Remedy>`, required
 - **Flags:** role=default, tool_callable=true
 - **What it does:** READ-ONLY. The canonical fleet topology: the deduped cluster → systems → guests tree. Every system (orca peer) is a node; each non-peer entity it runs (VM/LXC/container/stack) is attributed ONCE to the system it runs on (`runs_on`), deduped across every system that reported it — so a Proxmox cluster's guests, which every cluster member reports, appear once under their owning node instead of duplicated under each reporter.
-- **Callers:** views/src/topology.rs (tool_calls + fetch), plugin-toolkit/plugin-loader tests; `projects/orca-inventory/src/lib.rs`, `projects/plugin-loader/src/lib.rs`, `projects/plugin-toolkit/src/plugin.rs`, `projects/views/src/topology.rs`
+- **Callers:** views/src/topology.rs (tool_calls + fetch), plugin-toolkit/plugin-loader tests; `projects/orca-inventory/src/lib.rs`, `projects/plugin-loader/src/lib.rs`, `projects/plugin-toolkit/src/plugin.rs`, views/src/topology.rs (removed)
 - **Status:** replaced-by workloads.list (tree via `parent`); `orca_inventory::mesh_topology_view` kept public
 
 ## `container.list`
@@ -76,7 +76,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `ContainersListOutput`: `runtimes`: `Vec<String>`, required; `containers`: `Vec<Container>`, required; variant `default`; `adapter_errors`: `Vec<AdapterListError>`, required; variant `skip_if_none`; `next_cursor`: `Option<String>`, optional; `total`: `Option<u64>`, optional; variant `default`; `system_errors`: `Vec<String>`, required; variant `default`; `truncated`: `bool`, required
 - **Flags:** role=default
 - **What it does:** Lists containers from every registered runtime adapter on this host, or one/all systems by fanning `container.list` out over mesh exec; paged.
-- **Callers:** mesh/src/listener.rs tests, inventory-tests container_surface/id_args/mesh_relay_ambient_caller; `projects/containers/src/lib.rs`, `projects/inventory-tests/tests/integration/container_surface.rs`
+- **Callers:** mesh/src/listener.rs tests, inventory-tests container_surface/id_args/mesh_relay_ambient_caller; `projects/containers/src/lib.rs`, inventory-tests/tests/integration/container_surface.rs (removed)
 - **Status:** replaced-by workloads.list?kind=container (fleet fan-out removed; publish audit now lists locally)
 
 ## `container.detail`
@@ -87,7 +87,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `ContainersLogsOutput`: `id`: `String`, required; `runtime`: `String`, required; `logs`: `String`, required
 - **Flags:** role=default
 - **What it does:** Tails a container's logs via its runtime adapter (docker engine API / pct exec journal), finding the owning system over the mesh when not local; strips audit records for non-admins.
-- **Callers:** `projects/containers/src/lib.rs`, `projects/inventory-tests/tests/integration/container_surface.rs`, `projects/inventory-tests/tests/integration/id_args.rs`, `projects/inventory-tests/tests/integration/mesh_relay_ambient_caller.rs`
+- **Callers:** `projects/containers/src/lib.rs`, inventory-tests/tests/integration/container_surface.rs (removed), inventory-tests/tests/integration/id_args.rs (removed), inventory-tests/tests/integration/mesh_relay_ambient_caller.rs (removed)
 - **Status:** replaced-by workloads/{id}/logs
 
 ## `container.create`
@@ -98,7 +98,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `ContainerExecOutput`
 - **Flags:** role=default
 - **What it does:** Runs a one-shot command inside a container via the runtime adapter (`docker exec`/`pct exec`) and forgets the container listing cache.
-- **Callers:** `projects/inventory-tests/tests/integration/id_args.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/wire_compat.rs`
+- **Callers:** inventory-tests/tests/integration/id_args.rs (removed), `projects/mesh/src/listener.rs`, `projects/mesh/src/wire_compat.rs`
 - **Status:** replaced-by workloads/{id}/exec
 
 ## `container.update`
@@ -109,7 +109,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `ContainerUpdateOutput`: variant `Reconcile`(ReconcileOutput); variant `Unhold`(ContainersUnholdOutput); variant `Unwedge`(ContainersUnwedgeOutput)
 - **Flags:** role=default
 - **What it does:** Runs a real or dry-run reconcile pass over runtime adapters, clears a breaker hold, or unwedges a container (forwarded to the owning system over mesh exec).
-- **Callers:** `projects/containers/src/reconciler.rs`, `projects/inventory-tests/tests/integration/container_surface.rs`, `projects/inventory-tests/tests/integration/id_args.rs`
+- **Callers:** `projects/containers/src/reconciler.rs`, inventory-tests/tests/integration/container_surface.rs (removed), inventory-tests/tests/integration/id_args.rs (removed)
 - **Status:** replaced-by workloads/{id}/reconcile (`dryRun` plans)
 
 ## `system.mesh.neighbour.list`
@@ -131,7 +131,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `MeshListResult`: variant `Snapshot`(Box<MeshSnapshotOutput>); variant `Instances`(Box<MeshInstancesOutput>); variant `List`(MeshListOutput)
 - **Flags:** role=default
 - **What it does:** Unified systems roster: joined members + in-flight handshakes + mDNS-discovered candidates, each row tagged by `state`. A "peer" is just another system, so this is `system.list` — the canonical roster of systems (local + remote), replacing the old `system.list`.
-- **Callers:** `projects/contract/src/ctx.rs`, `projects/dispatch/src/cli.rs`, `projects/inventory-tests/tests/integration/db_latency_budget.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/exec.rs`, `projects/mesh/src/lib.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/roster_sync.rs`, `projects/views/src/home.rs`, `projects/views/src/service.rs`, `projects/views/src/source.rs`, `projects/views/src/storage.rs`
+- **Callers:** `projects/contract/src/ctx.rs`, `projects/dispatch/src/cli.rs`, `projects/inventory-tests/tests/integration/db_latency_budget.rs`, inventory-tests/tests/integration/inventory.rs (removed), `projects/mesh/src/exec.rs`, `projects/mesh/src/lib.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/roster_sync.rs`, views/src/home.rs (removed), views/src/service.rs (removed), views/src/source.rs (removed), views/src/storage.rs (removed)
 - **Status:** replaced-by systems.list / systems.get / systems watch; roster wire shape via systems/{id}/roster
 
 ## `system.join`
@@ -142,7 +142,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `MeshCreateOutput`: variant `Accept`(MeshAcceptOutput); variant `Offer`(MeshOfferOutput)
 - **Flags:** role=admin
 - **What it does:** Establish mesh membership. `action` selects the pairing path:   - `join`   — dial the inviter DIRECTLY over the bootstrap channel (no mDNS     required) and accept in one call (needs `addr` + `token`, optional `port`).   - `offer`  — push a membership offer to a joiner discovered via mDNS     (needs `addr`, optional `port`); returns a pairing code to show the     operator.
-- **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`
+- **Callers:** inventory-tests/tests/integration/inventory.rs (removed)
 - **Status:** replaced-by systems.create (token join) and systems/{id}/accept. The `offer` path has no v1 replacement; see [Mesh behaviour with no v1 replacement](#mesh-behaviour-with-no-v1-replacement).
 
 ## `system.mesh.update`
@@ -153,7 +153,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `MeshUpdateOutput`: variant `Settings`(MeshSettingsOutput); variant `Sync`(MeshSyncOutput); variant `Recover`(MeshRecoverOutput); variant `CancelOffer`(MeshCancelOfferOutput); variant `Unpin`(MeshUnpinOutput); variant `JoinToken`(MeshJoinTokenOutput); variant `Rejoin`(MeshAcceptOutput); variant `RequireBound`(MeshRequireBoundOutput)
 - **Flags:** role=admin
 - **What it does:** Mutate mesh membership state on this host (or a `--peer` target). `action` selects the operation:   - `settings`     — read this member's tier, or accept a promotion grant     (`secure=true` + `grant`). Default.
-- **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`, `projects/inventory-tests/tests/integration/mesh_relay_caller.rs`, `projects/inventory-tests/tests/integration/mesh_tier_gate.rs`, `projects/mesh/src/exec.rs`, `projects/mesh/src/listener.rs`
+- **Callers:** inventory-tests/tests/integration/inventory.rs (removed), inventory-tests/tests/integration/mesh_relay_caller.rs (removed), `projects/inventory-tests/tests/integration/mesh_tier_gate.rs`, `projects/mesh/src/exec.rs`, `projects/mesh/src/listener.rs`
 - **Status:** replaced-by systems/{id}/join_token, rejoin, recover, unpin, cancel_offer, sync, grant, require_bound
 
 ## `system.mesh.tier.update`
@@ -175,7 +175,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `MeshDeleteOutput`: variant `Kick`(MeshLeaveOutput); variant `Leave`(MeshLeaveSelfOutput); variant `Forget`(MeshForgetOutput)
 - **Flags:** role=admin
 - **What it does:** Kick a peer (notify + drop mesh_peers rows), leave the mesh, or forget a stale peer mesh-wide; `exec::leave_peer/leave_self/forget` kept.
-- **Callers:** system-lifecycle/src/system.rs automatic forget remedy still names it; listener local-only gate updated; `projects/inventory-tests/tests/integration/id_args.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/caller_token.rs`, `projects/mesh/src/listener.rs`, `projects/system-lifecycle/src/system.rs`
+- **Callers:** system-lifecycle/src/system.rs automatic forget remedy still names it; listener local-only gate updated; inventory-tests/tests/integration/id_args.rs (removed), inventory-tests/tests/integration/inventory.rs (removed), `projects/mesh/src/caller_token.rs`, `projects/mesh/src/listener.rs`, `projects/system-lifecycle/src/system.rs`
 - **Status:** replaced-by systems.delete (leave this system, or remove another) and systems/{id}/forget
 
 ## `system.update`
@@ -186,7 +186,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `()`
 - **Flags:** role=admin, core_planned=false
 - **What it does:** Update-verb role fixture.
-- **Callers:** `projects/dispatch/src/cli.rs`, `projects/inventory-tests/tests/integration/id_refusal.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/inventory-tests/tests/integration/peer_forward_execute.rs`, `projects/inventory-tests/tests/integration/system_update_args.rs`, `projects/mesh/src/lib.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/peer_info.rs`, `projects/mesh/src/wire_compat.rs`, `projects/server/src/serve/mod.rs`, `projects/system-lifecycle/src/config_tools.rs`, `projects/system-ops/src/action_items.rs`, `projects/views/src/updates.rs`
+- **Callers:** `projects/dispatch/src/cli.rs`, `projects/inventory-tests/tests/integration/id_refusal.rs`, inventory-tests/tests/integration/inventory.rs (removed), inventory-tests/tests/integration/peer_forward_execute.rs (removed), `projects/inventory-tests/tests/integration/system_update_args.rs`, `projects/mesh/src/lib.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/peer_info.rs`, `projects/mesh/src/wire_compat.rs`, `projects/server/src/serve/mod.rs`, system-lifecycle/src/config_tools.rs (removed), `projects/system-ops/src/action_items.rs`, views/src/updates.rs (removed)
 - **Status:** replaced-by systems/{id}/update and systems/{id}/roll (fleet)
 
 ## `system.power.wake`
@@ -197,7 +197,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `PowerWakeOutput`: `id`: `String`, required; `sent`: `magic_packet::WakeSent`, required
 - **Flags:** role=admin, core_planned=true
 - **What it does:** Sends a WoL magic packet broadcast on local nets to the target system's recorded armed MACs.
-- **Callers:** `projects/mesh/src/power_state.rs`, `projects/system-lifecycle/src/system.rs`, `projects/views/src/quick.rs`
+- **Callers:** `projects/mesh/src/power_state.rs`, `projects/system-lifecycle/src/system.rs`, views/src/quick.rs (removed)
 - **Status:** replaced-by systems/{id}/wake
 
 ## `system.power.forget_asleep`
@@ -230,7 +230,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `PowerSleepOutput`: `announced_to`: `Vec<AnnounceResult>`, required; variant `skip_if_none`; `unreadable_nics`: `Option<String>`, optional; variant `skip_if_none`; `no_wake_path`: `Option<String>`, optional
 - **Flags:** role=admin, core_planned=true
 - **What it does:** Announces sleep to every member then suspends via the power provider; `power::go_to_sleep` kept.
-- **Callers:** `projects/mesh/src/power/mod.rs`, `projects/views/src/quick.rs`
+- **Callers:** `projects/mesh/src/power/mod.rs`, views/src/quick.rs (removed)
 - **Status:** replaced-by systems/{id}/sleep
 
 ## `system.power.status`
@@ -252,7 +252,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `PowerConfigUpsertOutput`: `scope`: `String`, required; `config`: `PowerConfig`, required; `warning`: `Option<String>`, optional
 - **Flags:** role=admin, core_planned=true
 - **What it does:** Validates and stores a PowerConfig at fleet/class/member scope in config_store noun `system.power`; `PowerConfig::validate` now public.
-- **Callers:** `projects/system-lifecycle/src/config_tools.rs`
+- **Callers:** system-lifecycle/src/config_tools.rs (removed)
 - **Status:** replaced-by systems.patch `power`
 
 ## `system.power.inspect`
@@ -274,7 +274,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `SystemCronListOutput`: `user`: `String`, required; `entries`: `Vec<CronEntry>`, required; `raw`: `String`, required; `hash`: `String`, required
 - **Flags:** role=admin, remote_admin=true
 - **What it does:** Reads a user's crontab via the privileged cron helper and parses entries.
-- **Callers:** `projects/inventory-tests/tests/integration/dry_run_gate.rs`
+- **Callers:** inventory-tests/tests/integration/dry_run_gate.rs (removed)
 - **Status:** replaced-by systems/{id}/crontab
 
 ## `system.cron.diff`
@@ -285,7 +285,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `CronChangeOutput`: `user`: `String`, required; `changed`: `bool`, required; `applied`: `bool`, required; `before`: `String`, required; `after`: `String`, required; `diff`: `Vec<String>`, required; `expected_current`: `String`, required
 - **Flags:** role=admin, remote_admin=true
 - **What it does:** Plans a crontab edit (add/enable/disable/remove/replace) and returns the line diff and content hashes; writes nothing.
-- **Callers:** `projects/inventory-tests/tests/integration/dry_run_gate.rs`
+- **Callers:** inventory-tests/tests/integration/dry_run_gate.rs (removed)
 - **Status:** replaced-by systems/{id}/cron with dryRun
 
 ## `system.cron.update`
@@ -296,7 +296,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `CronChangeOutput`: `user`: `String`, required; `changed`: `bool`, required; `applied`: `bool`, required; `before`: `String`, required; `after`: `String`, required; `diff`: `Vec<String>`, required; `expected_current`: `String`, required
 - **Flags:** role=admin, data_mutation=false
 - **What it does:** Applies a crontab edit through the root cron helper, refusing when the current content hash differs from `expected`.
-- **Callers:** `projects/inventory-tests/tests/integration/dry_run_gate.rs`
+- **Callers:** inventory-tests/tests/integration/dry_run_gate.rs (removed)
 - **Status:** replaced-by systems/{id}/cron
 
 ## `lxc.dev_passthrough`
@@ -313,29 +313,29 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 ## `config.list`
 
 - **Tool id:** `config.list`, REST `/api/v1/config.list`
-- **Source:** `projects/system-lifecycle/src/config_tools.rs:134` (fn `config_list`)
+- **Source:** system-lifecycle/src/config_tools.rs:134 (removed) (fn `config_list`)
 - **Args:** `ConfigListArgs`: `noun`: `Option<String>`, optional — Filter by noun (service, schedule, backup_job, nfs_watch, …).; `host`: `Option<String>`, optional — Filter by owning system id.; `limit`: `Option<u32>`, optional — Max items to return this page (clamped to [1, 200]; default 50).; `cursor`: `Option<String>`, optional
 - **Output:** `ConfigListOutput`: `rows`: `Vec<ConfigRowOut>`, required; variant `skip_if_none`; `next_cursor`: `Option<String>`, optional; `total`: `Option<u64>`, optional
 - **Flags:** role=admin
 - **What it does:** Lists config_store rows (noun/name/value) with secrets and CSP rows redacted.
-- **Callers:** `projects/inventory-tests/tests/integration/mesh_relay_caller.rs`, `projects/inventory-tests/tests/integration/peer_forward_execute.rs`, `projects/system-lifecycle/src/config_tools.rs`
+- **Callers:** inventory-tests/tests/integration/mesh_relay_caller.rs (removed), inventory-tests/tests/integration/peer_forward_execute.rs (removed), system-lifecycle/src/config_tools.rs (removed)
 - **Status:** replaced-by settings.list
 
 ## `config.detail`
 
 - **Tool id:** `config.detail`, REST `/api/v1/config.detail`
-- **Source:** `projects/system-lifecycle/src/config_tools.rs:160` (fn `config_get`)
+- **Source:** system-lifecycle/src/config_tools.rs:160 (removed) (fn `config_get`)
 - **Args:** `ConfigGetArgs`: `noun`: `String`, required — Row noun (service, schedule, backup_job, …).; `name`: `String`, required — Row name (e.g. \"plex\", \"host.backup\").
 - **Output:** `ConfigGetOutput`: `row`: `Option<ConfigRowOut>`, optional; `effective_csp`: `Option<String>`, optional; `csp_restart_pending`: `Option<bool>`, optional
 - **Flags:** role=admin
 - **What it does:** Fetch a single config row by noun+name.
-- **Callers:** `projects/inventory-tests/tests/integration/peer_forward_execute.rs`, `projects/system-lifecycle/src/config_tools.rs`
+- **Callers:** inventory-tests/tests/integration/peer_forward_execute.rs (removed), system-lifecycle/src/config_tools.rs (removed)
 - **Status:** replaced-by settings.get
 
 ## `config.upsert`
 
 - **Tool id:** `config.upsert`, REST `/api/v1/config.upsert`
-- **Source:** `projects/system-lifecycle/src/config_tools.rs:203` (fn `config_set`)
+- **Source:** system-lifecycle/src/config_tools.rs:203 (removed) (fn `config_set`)
 - **Args:** `ConfigSetArgs`: `noun`: `String`, required; `name`: `String`, required; `json`: `String`, required — JSON payload for the row. Must be a valid JSON document.; `host`: `Option<String>`, optional
 - **Output:** `ConfigSetOutput`: `row`: `ConfigRowOut`, required; `created`: `bool`, required
 - **Flags:** role=default
@@ -346,12 +346,12 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 ## `config.delete`
 
 - **Tool id:** `config.delete`, REST `/api/v1/config.delete`
-- **Source:** `projects/system-lifecycle/src/config_tools.rs:268` (fn `config_delete`)
+- **Source:** system-lifecycle/src/config_tools.rs:268 (removed) (fn `config_delete`)
 - **Args:** `ConfigDeleteArgs`: `noun`: `String`, required; `name`: `String`, required; `host`: `Option<String>`, optional — Owning system id. Defaults to this host.
 - **Output:** `ConfigDeleteOutput`: `removed`: `bool`, required
 - **Flags:** role=default
 - **What it does:** Delete a config row owned by the local host.
-- **Callers:** `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/inventory-tests/tests/integration/peer_forward_execute.rs`
+- **Callers:** inventory-tests/tests/integration/dry_run_gate.rs (removed), inventory-tests/tests/integration/peer_forward_execute.rs (removed)
 - **Status:** replaced-by settings.patch (clear)
 
 ## `system.build`
@@ -362,7 +362,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `PackageBuildOutput`: `format`: `PackageFormat`, required; `version`: `String`, required; `arch`: `String`, required; `out_dir`: `PathBuf`, required
 - **Flags:** role=default, local_only=true
 - **What it does:** Build a distributable package (deb/rpm/apk/PKGBUILD/pkg/homebrew) from the current orca binary. Format auto-detected from host OS when not provided. Postinst scripts delegate to `system install --service-user orca` (which absorbed the old `system.bootstrap` + supervisor-install responsibilities).
-- **Callers:** mesh/src/wire_compat.rs, inventory-tests inventory.rs; `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/wire_compat.rs`
+- **Callers:** mesh/src/wire_compat.rs, inventory-tests inventory.rs; inventory-tests/tests/integration/inventory.rs (removed), `projects/mesh/src/wire_compat.rs`
 - **Status:** replaced-by the local `orca system build` CLI op
 
 ## `plugin.update.pin.set`
@@ -439,7 +439,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `SystemDetailOutput`: variant `Summary`(Box<SystemStatusReport>); variant `Capabilities`(CapabilityListOutput); variant `Retention`(RetentionListOutput)
 - **Flags:** role=default
 - **What it does:** Snapshot of orca's installation and state. `view=summary` (default) reports the lean install/state/config snapshot: binary, vault dir, PKI init, each agent host's setup, plus runtime/daemon state and lean topology facts. `view=capabilities` / `view=retention` surface the host capability registry and retention policy.
-- **Callers:** `projects/contract/src/remote.rs`, `projects/dispatch/src/remote_ok.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/peer_info.rs`, `projects/system-lifecycle/src/system.rs`
+- **Callers:** `projects/contract/src/remote.rs`, `projects/dispatch/src/remote_ok.rs`, inventory-tests/tests/integration/inventory.rs (removed), `projects/mesh/src/listener.rs`, `projects/mesh/src/peer_info.rs`, `projects/system-lifecycle/src/system.rs`
 - **Status:** replaced-by systems.get and systems/{id}/status
 
 ## `system.health`
@@ -450,7 +450,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `SystemHealthResult`: variant `Mesh`(Box<MeshHealthReport>); variant `One`(Box<HealthReport>)
 - **Flags:** role=default
 - **What it does:** Reports this daemon's liveness, identity, version and disk; with no id probes every peer over mesh exec and filters peer automatic remedies.
-- **Callers:** remedy text in db/src/sync_guard.rs; system-lifecycle verify texts now name `orca system detail`; `projects/db/src/sync_guard.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/server/tests/integration/http_api_v1.rs`, `projects/system-lifecycle/src/system.rs`
+- **Callers:** remedy text in db/src/sync_guard.rs; system-lifecycle verify texts now name `orca system detail`; `projects/db/src/sync_guard.rs`, inventory-tests/tests/integration/inventory.rs (removed), `projects/server/tests/integration/http_api_v1.rs`, `projects/system-lifecycle/src/system.rs`
 - **Status:** replaced-by systems.list `health`/`state`
 
 ## `web.update`
@@ -467,45 +467,45 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 ## `schedule.list`
 
 - **Tool id:** `schedule.list`, REST `/api/v1/schedule.list`
-- **Source:** `projects/system-lifecycle/src/schedule_tools.rs:156` (fn `schedule_list`)
+- **Source:** system-lifecycle/src/schedule_tools.rs:156 (removed) (fn `schedule_list`)
 - **Args:** `ScheduleListArgs`: `host`: `Option<String>`, optional — Filter by host_owner.; `limit`: `Option<u32>`, optional — Max items to return this page (clamped to [1, 200]; default 50).; `cursor`: `Option<String>`, optional
 - **Output:** `ScheduleListOutput`: `schedules`: `Vec<ScheduleEntry>`, required; variant `skip_if_none`; `next_cursor`: `Option<String>`, optional; `total`: `Option<u64>`, optional
 - **Flags:** role=default
 - **What it does:** List schedule rows with their next firing time.
-- **Callers:** `projects/system-lifecycle/src/schedule_tools.rs`
+- **Callers:** system-lifecycle/src/schedule_tools.rs (removed)
 - **Status:** replaced-by systems/{id}/schedules
 
 ## `schedule.detail`
 
 - **Tool id:** `schedule.detail`, REST `/api/v1/schedule.detail`
-- **Source:** `projects/system-lifecycle/src/schedule_tools.rs:194` (fn `schedule_status`)
+- **Source:** system-lifecycle/src/schedule_tools.rs:194 (removed) (fn `schedule_status`)
 - **Args:** `ScheduleStatusArgs`: `view`: `ScheduleDetailView`, optional, default `status` — Which facet to report. Defaults to `status`.; `job`: `Option<String>`, optional — If provided, return only this job's status.
 - **Output:** `ScheduleStatusOutput`: `jobs`: `Vec<JobStatus>`, required
 - **Flags:** role=default
 - **What it does:** Show per-job last-run status from the scheduler_runs history. `view=status` (the default and only view) reports the run history.
-- **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`, `projects/system-lifecycle/src/schedule_tools.rs`
+- **Callers:** inventory-tests/tests/integration/inventory.rs (removed), system-lifecycle/src/schedule_tools.rs (removed)
 - **Status:** replaced-by systems/{id}/schedules (last run fields)
 
 ## `schedule.owner.list`
 
 - **Tool id:** `schedule.owner.list`, REST `/api/v1/schedule.owner.list`
-- **Source:** `projects/system-lifecycle/src/schedule_tools.rs:226` (fn `schedule_owner_list`)
+- **Source:** system-lifecycle/src/schedule_tools.rs:226 (removed) (fn `schedule_owner_list`)
 - **Args:** `ScheduleOwnerListArgs`: `name`: `String`, required; `job`: `String`, required; `reason`: `String`, required
 - **Output:** `ScheduleOwnerListOutput`: `ownerless`: `Vec<OwnerlessSchedule>`, required
 - **Flags:** role=admin, remote_admin=true
 - **What it does:** List this host's schedules that the scheduler refuses to run for want of a valid local owner. Re-save each one to take ownership; nothing is assigned.
-- **Callers:** `projects/system-lifecycle/src/schedule_tools.rs`
+- **Callers:** system-lifecycle/src/schedule_tools.rs (removed)
 - **Status:** replaced-by systems/{id}/schedules `ownerless`
 
 ## `schedule.create`
 
 - **Tool id:** `schedule.create`, REST `/api/v1/schedule.create`
-- **Source:** `projects/system-lifecycle/src/schedule_tools.rs:258` (fn `schedule_run`)
+- **Source:** system-lifecycle/src/schedule_tools.rs:258 (removed) (fn `schedule_run`)
 - **Args:** `ScheduleRunArgs`: variant `default`; `action`: `ScheduleCreateAction`, required; `name`: `String`, required
 - **Output:** `ScheduleRunOutput`: `job`: `String`, required; `ok`: `bool`, required; `duration_ms`: `i64`, required; `error`: `Option<String>`, optional
 - **Flags:** role=default
 - **What it does:** Invoke a scheduled job immediately, out-of-band from the loop. Useful for testing schedule wiring without waiting for the next firing. `action=run` (the default and only action) runs the row's job now.
-- **Callers:** mesh/src/listener.rs custody test (name only); `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/listener.rs`, `projects/system-lifecycle/src/schedule_tools.rs`
+- **Callers:** mesh/src/listener.rs custody test (name only); inventory-tests/tests/integration/inventory.rs (removed), `projects/mesh/src/listener.rs`, system-lifecycle/src/schedule_tools.rs (removed)
 - **Status:** replaced-by systems/{id}/run_schedule
 
 ## `system.update.status`
@@ -527,7 +527,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `InstallReport`
 - **Flags:** role=default, local_only=true
 - **What it does:** Create/install orca on this host (`action=install`). Always wires the user-level install (binary, PKI, and every registered agent host). When `service_user` is set, also bootstraps a system service user with SSH access — replaces the former separate `system.bootstrap` tool.
-- **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/wire_compat.rs`
+- **Callers:** inventory-tests/tests/integration/inventory.rs (removed), `projects/mesh/src/wire_compat.rs`
 - **Status:** replaced-by the local `orca system install` bootstrap CLI op
 
 ## `system.uninstall`
@@ -538,7 +538,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `SystemDeleteOutput`: variant `Remove`(InstallReport); variant `Kill`(SystemKillOutput)
 - **Flags:** role=default, local_only=true
 - **What it does:** Delete orca state on this host. `action=remove` (default) uninstalls: removes binary, what each agent host set up, AND the daemon supervisor unit (launchd / systemd / openrc / unraid) — absorbed the former `system.daemon.uninstall`. `action=kill` reaps stale orca runtime processes (was `system.kill`).
-- **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`
+- **Callers:** inventory-tests/tests/integration/inventory.rs (removed)
 - **Status:** replaced-by the local `orca system uninstall` bootstrap CLI op
 
 ## `system.serve_release`
@@ -549,7 +549,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `FetchReleaseAssetOutput`: `asset_b64`: `String`, required; `sha256`: `String`, required; `version`: `String`, required
 - **Flags:** role=default, remote_admin=true
 - **What it does:** Serve a release asset from GitHub on behalf of a peer that lacks the `github_token` secret. Resolves the token locally, downloads the asset for the requested `target`, verifies sha256 against the release checksum blob, and returns the bytes base64-encoded.
-- **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`
+- **Callers:** inventory-tests/tests/integration/inventory.rs (removed)
 - **Status:** replaced-by systems/{id}/release (member-to-member asset relay)
 
 ## `system.update`
@@ -560,7 +560,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `SystemUpdateResult`: variant `Fleet`(Box<system::fleet::FleetUpdateOutput>); variant `Update`(Box<SystemUpdateOutput>); variant `Capability`(CapabilityRow); variant `Retention`(RetentionSetOutput)
 - **Flags:** role=default, dry_run_aware=true, core_planned=false
 - **What it does:** The single system-update tool. Covers orca binary updates, host identity (hostname/fqdn/addressing), and OS package upgrades. Fires by default — omit every arg to apply the channel-latest update; pass `dryRun`/`--dry-run` for a read-only preview instead.
-- **Callers:** `projects/dispatch/src/cli.rs`, `projects/inventory-tests/tests/integration/id_refusal.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/inventory-tests/tests/integration/peer_forward_execute.rs`, `projects/inventory-tests/tests/integration/system_update_args.rs`, `projects/mesh/src/lib.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/peer_info.rs`, `projects/mesh/src/wire_compat.rs`, `projects/server/src/serve/mod.rs`, `projects/system-lifecycle/src/config_tools.rs`, `projects/system-ops/src/action_items.rs`, `projects/views/src/updates.rs`
+- **Callers:** `projects/dispatch/src/cli.rs`, `projects/inventory-tests/tests/integration/id_refusal.rs`, inventory-tests/tests/integration/inventory.rs (removed), inventory-tests/tests/integration/peer_forward_execute.rs (removed), `projects/inventory-tests/tests/integration/system_update_args.rs`, `projects/mesh/src/lib.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/peer_info.rs`, `projects/mesh/src/wire_compat.rs`, `projects/server/src/serve/mod.rs`, system-lifecycle/src/config_tools.rs (removed), `projects/system-ops/src/action_items.rs`, views/src/updates.rs (removed)
 - **Status:** replaced-by systems/{id}/update and systems/{id}/roll (fleet)
 
 ## `identity.privilege.repair`
@@ -582,7 +582,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `ExecOutput`
 - **Flags:** role=admin
 - **What it does:** Runs an allowlisted command in a Proxmox LXC/VM through the guest_exec seam, forwarding to the owning node.
-- **Callers:** `projects/inventory-tests/tests/integration/id_args.rs`, `projects/system-lifecycle/src/guest_exec_provider.rs`
+- **Callers:** inventory-tests/tests/integration/id_args.rs (removed), `projects/system-lifecycle/src/guest_exec_provider.rs`
 - **Status:** replaced-by workloads/{id}/exec
 
 ## `guest.read_packages`
@@ -593,7 +593,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `GuestPackagesOutput`: `os_release`: `Option<String>`, optional; `dpkg_status`: `Option<String>`, optional; `apk_installed`: `Option<String>`, optional; `rpm_packages`: `Option<String>`, optional; `truncated`: `bool`, required
 - **Flags:** role=admin, tool_callable=true, core_planned=false
 - **What it does:** Read a guest's OS release and installed-package databases through a fixed command set.
-- **Callers:** security plugins via tool_calls (plugin-loader, plugin-toolkit tests); `projects/inventory-tests/tests/integration/id_args.rs`, `projects/plugin-loader/src/lib.rs`, `projects/plugin-toolkit/src/plugin.rs`, `projects/system-lifecycle/src/guest_exec_provider.rs`
+- **Callers:** security plugins via tool_calls (plugin-loader, plugin-toolkit tests); inventory-tests/tests/integration/id_args.rs (removed), `projects/plugin-loader/src/lib.rs`, `projects/plugin-toolkit/src/plugin.rs`, `projects/system-lifecycle/src/guest_exec_provider.rs`
 - **Status:** replaced-by workloads/{id}/packages
 
 ## `guest.write_file`
@@ -604,7 +604,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Output:** `()`
 - **Flags:** role=admin, tool_callable=true
 - **What it does:** Writes a file into a guest via the guest_exec seam (`pct push` / guest-agent) after a config-format parse guard.
-- **Callers:** `projects/inventory-tests/tests/integration/id_args.rs`
+- **Callers:** inventory-tests/tests/integration/id_args.rs (removed)
 - **Status:** replaced-by workloads/{id}/files
 
 

@@ -166,7 +166,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 
 ## pki.create
 - **Tool id:** `pki.create`, `/api/v1/pki.create`
-- **Source:** `projects/auth/src/pki.rs:82`. The whole file was removed, along with the `pki` dependency of auth.
+- **Source:** auth/src/pki.rs:82 (removed). The whole file was removed, along with the `pki` dependency of auth.
 - **Args:**
   - `kind: ca|cert` (default `ca`)
   - `pluginId: String?`: required for `cert`
@@ -179,7 +179,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 
 ## pki.list
 - **Tool id:** `pki.list`, `/api/v1/pki.list`
-- **Source:** `projects/auth/src/pki.rs:130`
+- **Source:** auth/src/pki.rs:130 (removed)
 - **Args:** `limit: u32?`, `cursor: String?`
 - **Output:** `certs: {pluginId, certPath}[]`, `nextCursor?`, `total?`
 - **Flags:** no role (default), read-only

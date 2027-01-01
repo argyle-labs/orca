@@ -185,7 +185,7 @@ fn assert_with(
     verify::assert(
         expected(&rp()),
         &soft.key(),
-        verify::Counters::local(stored),
+        verify::SignCounters::local(stored),
         Assertion {
             client_data_json: cdj,
             authenticator_data: &data,
@@ -206,7 +206,7 @@ fn a_p256_and_an_ed25519_passkey_register_then_assert() {
         let asserted = verify::assert(
             expected(&rp()),
             &key,
-            verify::Counters::local(registration.authenticated.sign_count),
+            verify::SignCounters::local(registration.authenticated.sign_count),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -359,7 +359,7 @@ fn authenticator_data_checks_rp_id_and_flags() {
         verify::assert(
             expected(&rp()),
             &soft.key(),
-            verify::Counters::local(0),
+            verify::SignCounters::local(0),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -385,7 +385,7 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
             verify::assert(
                 expected(&rp()),
                 &soft.key(),
-                verify::Counters::local(0),
+                verify::SignCounters::local(0),
                 Assertion {
                     client_data_json: &cdj,
                     authenticator_data: &data,
@@ -404,7 +404,7 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
         verify::assert(
             expected(&rp()),
             &Soft::ed().key(),
-            verify::Counters::local(0),
+            verify::SignCounters::local(0),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -418,26 +418,26 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
 
 #[test]
 fn the_sign_count_must_grow_unless_both_are_zero() {
-    assert!(verify::sign_count(verify::Counters::local(0), 0).is_ok());
-    assert!(verify::sign_count(verify::Counters::local(0), 1).is_ok());
-    assert!(verify::sign_count(verify::Counters::local(4), 5).is_ok());
+    assert!(verify::sign_count(verify::SignCounters::local(0), 0).is_ok());
+    assert!(verify::sign_count(verify::SignCounters::local(0), 1).is_ok());
+    assert!(verify::sign_count(verify::SignCounters::local(4), 5).is_ok());
     assert_eq!(
-        verify::sign_count(verify::Counters::local(5), 5),
+        verify::sign_count(verify::SignCounters::local(5), 5),
         Err(PasskeyRefusal::CounterRollback)
     );
     assert_eq!(
-        verify::sign_count(verify::Counters::local(5), 2),
+        verify::sign_count(verify::SignCounters::local(5), 2),
         Err(PasskeyRefusal::CounterRollback)
     );
     assert_eq!(
-        verify::sign_count(verify::Counters::local(5), 0),
+        verify::sign_count(verify::SignCounters::local(5), 0),
         Err(PasskeyRefusal::CounterRollback)
     );
 }
 
 #[test]
 fn a_count_a_peer_raised_is_not_a_clone_while_the_authenticator_beats_the_local_count() {
-    let raised = verify::Counters {
+    let raised = verify::SignCounters {
         stored: 1005,
         verified_here: 5,
     };
@@ -517,7 +517,7 @@ fn attested_credential_data_on_an_assertion_is_refused() {
         verify::assert(
             expected(&rp()),
             &soft.key(),
-            verify::Counters::local(0),
+            verify::SignCounters::local(0),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,

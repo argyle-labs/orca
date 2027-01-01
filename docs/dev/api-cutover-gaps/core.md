@@ -29,7 +29,7 @@ self-update).
 
 ## `/api/subscribe/fleet-update`
 
-- source: `projects/server/src/serve/mod.rs:1780`; test `projects/server/tests/integration/subscribe_fleet_update_ws.rs`
+- source: `projects/server/src/serve/mod.rs:1780`; test server/tests/integration/subscribe_fleet_update_ws.rs (removed)
 - role: admin. WebSocket.
 - did: streamed `mesh::subscribe::FleetUpdateFrame` text frames (per-host progress of a fleet roll) from the `subscribe_fleet_update` broadcast; on lag sent a `Gap { dropped }` frame.
 - callers: peacock fleet update screen; no Rust callers.
@@ -53,7 +53,7 @@ self-update).
 
 ## `/api/catalog/version`
 
-- source: `projects/server/src/serve/openapi.rs:163`; `projects/dispatch/src/catalog_cache.rs` (`CatalogVersion`, `CatalogDiskCache`, `VERSION_PATH`)
+- source: `projects/server/src/serve/openapi.rs:163`; dispatch/src/catalog_cache.rs (removed) (`CatalogVersion`, `CatalogDiskCache`, `VERSION_PATH`)
 - role: session.
 - did: returned `{epoch, generation, version, role, canMutate}` so the CLI could cache `/api/catalog` and `/api/mcp/catalog` on disk per daemon.
 - callers: `dispatch::cli::catalog_json` (deleted with the plugin and unit CLI).
@@ -61,7 +61,7 @@ self-update).
 
 ## `db-shared` store dialects (MySQL, Postgres)
 
-- source: `projects/db-shared` (`Store`, `Dialect`, `MysqlStore`, `PostgresStore`, `SqliteStore`, `migrate`, `provision_member_role`, `PoolPolicy`, breaker); test `projects/db-shared/tests/dialects.rs`; CI job `db-dialects` in `.github/workflows/ci.yml`
+- source: db-shared (removed) (`Store`, `Dialect`, `MysqlStore`, `PostgresStore`, `SqliteStore`, `migrate`, `provision_member_role`, `PoolPolicy`, breaker); test db-shared/tests/dialects.rs (removed); CI job `db-dialects` in `.github/workflows/ci.yml`
 - did: ran one migration source against SQLite, Postgres and MySQL behind a `Store` trait with pooled acquire/statement timeouts and a circuit breaker, and provisioned a per-member database role (`CREATE ROLE` on Postgres, `CREATE USER ... REQUIRE SUBJECT` on MySQL).
 - now: the crate is deleted. `mysql_async`, `mysql_common`, `tokio-postgres` and `postgres-protocol` are out of the graph. Orca stores data only in SQLite and raft.
 - callers: none outside its own tests and the CI job.
@@ -69,7 +69,7 @@ self-update).
 
 ## Remote database schema viewer (`db-remote`, `schema_databases`)
 
-- source: `projects/db-remote` (`view::build_schema_response`, `view::build_schema_domains`, `types`, `tls_postgres`); `projects/db/src/schema_databases.rs`; `projects/db/src/startup.rs` (`migrate_toml_schema_databases_to_db`); table dropped by `projects/db/migrations/20261231000300__drop_schema_databases.up.sql`
+- source: db-remote (removed) (`view::build_schema_response`, `view::build_schema_domains`, `types`, `tls_postgres`); db/src/schema_databases.rs (removed); `projects/db/src/startup.rs` (`migrate_toml_schema_databases_to_db`); table dropped by `projects/db/migrations/20261231000300__drop_schema_databases.up.sql`
 - did: introspected tables, columns and foreign keys of configured MySQL (native or `docker exec mysql`), Postgres and SQLite databases into `SchemaTab`s, with per-database TLS (`verify`, CA file, disabled) and domain files; imported `[schema.databases]` from `orca.toml`.
 - now: the crate, the `schema_databases` table and the `orca.toml` import are deleted. Existing rows are dropped by the migration.
 - callers: none; its tools were already off the surface and `server/src/link_all.rs` only linked the crate.
@@ -77,7 +77,7 @@ self-update).
 
 ## `plugin_toolkit::socketio`
 
-- source: `projects/plugin-toolkit/src/socketio.rs` (`SocketConfig`, `SocketSession::{connect, connect_with, emit, emit_args, emit_ack, emit_ack_args, disconnect}`, `PushHandler`), feature `socketio` over `rust_socketio`
+- source: plugin-toolkit/src/socketio.rs (removed) (`SocketConfig`, `SocketSession::{connect, connect_with, emit, emit_args, emit_ack, emit_ack_args, disconnect}`, `PushHandler`), feature `socketio` over `rust_socketio`
 - did: socket.io v4 client with untyped JSON emit, emit-with-ack and per-event push callbacks, optional invalid-cert TLS.
 - now: replaced by `plugin_toolkit::stream_client` (feature `stream-client`): `StreamClient<P: Protocol>` over `tokio-tungstenite` with typed events in and out, request/reply correlation, reconnect with backoff, bounded event and command buffers and `CancellationToken` cancellation. `SocketIo<In, Out>` is the engine.io v4 / socket.io adapter; events are serde enums tagged `event` with `args` content, acks decode through `StreamClient::ask`. `plugin-toolkit/src/delegated_ws.rs` stays separate: its socket is owned by the host (`plugin-loader/src/ws.rs`), not the plugin.
 - callers: `argyle-labs/dockge` (feature `socketio`); `argyle-labs/.github` `ci-image/warm/Cargo.toml` (feature `socketio`).
@@ -91,7 +91,7 @@ listed are false; none had a second factor.
 
 ## `diagnostics.diagnose`
 
-- source: `projects/dispatch/src/diagnostics_surface.rs:12`; CLI `projects/dispatch/src/cli.rs:375` (`dispatch_diagnostics`)
+- source: dispatch/src/diagnostics_surface.rs:12 (removed); CLI `projects/dispatch/src/cli.rs:375` (`dispatch_diagnostics`)
 - role any; read-only; risk low; not sensitive; no dry run; any system.
 - args (`contract::diagnostics::DiagnoseArgs`): `provider`: string, optional. Restrict to a single provider by registry name; omitted means all providers.
 - output: `{findings: [Finding]}` from `contract::diagnostics::diagnose`.
@@ -101,7 +101,7 @@ listed are false; none had a second factor.
 
 ## `diagnostics.repair`
 
-- source: `projects/dispatch/src/diagnostics_surface.rs:13`
+- source: dispatch/src/diagnostics_surface.rs:13 (removed)
 - role admin; mutates; risk medium; not sensitive; no dry run.
 - args (`RepairArgs`): `provider`: string, required. Provider registry name that owns the repair. `repair_id`: string, required. The `RepairSpec.id` to run. `confirm`: bool, optional, default false. Required to execute a non-automatic delegated repair; without it the outcome is plan-only.
 - output: `contract::diagnostics` repair outcome.
@@ -111,7 +111,7 @@ listed are false; none had a second factor.
 
 ## `ups.state`
 
-- source: `projects/dispatch/src/ups_surface.rs:12`
+- source: dispatch/src/ups_surface.rs:12 (removed)
 - role any; read-only.
 - args (`contract::ups::UpsQueryArgs`): `provider`: string, optional, all providers when omitted. `id`: string, optional, all UPSes when omitted.
 - output: `{states: [UpsState]}` (battery charge, runtime, load, on-battery).
@@ -121,7 +121,7 @@ listed are false; none had a second factor.
 
 ## `ups.config`
 
-- source: `projects/dispatch/src/ups_surface.rs:13`
+- source: dispatch/src/ups_surface.rs:13 (removed)
 - role any; read-only.
 - args: `UpsQueryArgs` as for `ups.state`.
 - output: `{configs: [UpsConfig]}` (thresholds, kill-power).
@@ -131,7 +131,7 @@ listed are false; none had a second factor.
 
 ## `ups.configure`
 
-- source: `projects/dispatch/src/ups_surface.rs:14`
+- source: dispatch/src/ups_surface.rs:14 (removed)
 - role admin; mutates.
 - args (`UpsConfigSetArgs`): `provider`: string, required. `config`: `UpsConfig`, required; only set fields change.
 - output: `UpsConfigOutcome`.
@@ -141,7 +141,7 @@ listed are false; none had a second factor.
 
 ## `tunnel.list`
 
-- source: `projects/dispatch/src/tunnel_surface.rs:12`; CLI `cli.rs:462` (`dispatch_tunnel`)
+- source: dispatch/src/tunnel_surface.rs:12 (removed); CLI `cli.rs:462` (`dispatch_tunnel`)
 - role any; read-only.
 - args (`contract::tunnel::TunnelQuery`): `id`: string, optional. Restrict to one tunnel.
 - output: tunnels (device, address, peers, handshakes) plus `errors` for failed providers.
@@ -151,7 +151,7 @@ listed are false; none had a second factor.
 
 ## `tunnel.apply`
 
-- source: `projects/dispatch/src/tunnel_surface.rs:13`
+- source: dispatch/src/tunnel_surface.rs:13 (removed)
 - role admin; mutates; dry run supported (the surface strips `dryRun` and reports a plan).
 - args (`TunnelApply`): `provider`: string, required. `tunnel_id`: string, required. `local_address`: CIDR string, required. `peer`: `PeerSpec`, required. `dns`: string list.
 - output: apply outcome.
@@ -161,7 +161,7 @@ listed are false; none had a second factor.
 
 ## `tunnel.port_alias_set`
 
-- source: `projects/dispatch/src/tunnel_surface.rs:14`
+- source: dispatch/src/tunnel_surface.rs:14 (removed)
 - role admin; mutates; dry run supported.
 - args (`PortAliasSetArgs`): `provider`: string, required. `set`: `PortAliasSet` (alias name and exact port list), required.
 - output: outcome.
@@ -171,7 +171,7 @@ listed are false; none had a second factor.
 
 ## `vpn.session`
 
-- source: `projects/dispatch/src/vpn_surface.rs:12`
+- source: dispatch/src/vpn_surface.rs:12 (removed)
 - role admin; mutates; dry run supported.
 - args (`contract::vpn::SessionArgs`): `provider`: string, required. `session`: `SessionReq` (client public key), required.
 - output: endpoint, server key and addresses.
@@ -181,7 +181,7 @@ listed are false; none had a second factor.
 
 ## `vpn.port_forward`
 
-- source: `projects/dispatch/src/vpn_surface.rs:13`
+- source: dispatch/src/vpn_surface.rs:13 (removed)
 - role admin; mutates; dry run supported.
 - args (`PortForwardArgs`): `provider`: string, required. `port_forward`: `PortForwardReq` (session), required.
 - output: the forwarded port.
@@ -191,7 +191,7 @@ listed are false; none had a second factor.
 
 ## Managed Unit ops (`<kind>.<verb>`)
 
-- source: `projects/dispatch/src/unit_surface.rs` (1818 lines; `unit_ops` at 160, `ops_for_verb` at 176, `unit_dispatch`, `register_unit_commands`); CLI `cli.rs:340-373,747-809` (`fetch_unit_ops`, `dispatch_unit`, `build_unit_args`, `run_unit`); server `main.rs:851-870`
+- source: dispatch/src/unit_surface.rs (removed) (1818 lines; `unit_ops` at 160, `ops_for_verb` at 176, `unit_dispatch`, `register_unit_commands`); CLI `cli.rs:340-373,747-809` (`fetch_unit_ops`, `dispatch_unit`, `build_unit_args`, `run_unit`); server `main.rs:851-870`
 - names: built at runtime from `contract::unit::catalog()`: `<kind>.list`, `<kind>.detail`, `<kind>.delete`, `<kind>.create|update|upsert`, and `<kind>.<action>` for each declared action (for example `vm.start`, `container.exec`).
 - role: list and detail any; create, update, upsert, delete admin and mutating. Only delete supported dry run.
 - args: from each provider's `KindDeclaration` schemas, plus `id` (unit name or manager-native id, resolved to the owning manager), `systemId` (run on that member), `dryRun` on delete.
@@ -204,7 +204,7 @@ listed are false; none had a second factor.
 
 ## `spec.detail`
 
-- id `1db2aa28-5b56-7871-96fe-47a67d3fd2a0`; REST `POST /api/v1/spec.detail`; source `projects/server/src/spec_detail.rs:43`
+- id `1db2aa28-5b56-7871-96fe-47a67d3fd2a0`; REST `POST /api/v1/spec.detail`; source server/src/spec_detail.rs:43 (removed)
 - flags: local-only=False, mutates=False, risk=low, role=any, second-factor=False, sensitive=False
 - args:
   - `format`: json, optional
@@ -216,7 +216,7 @@ listed are false; none had a second factor.
 
 ## `plugin.data.list`
 
-- id `76c6694b-5034-7eaa-a327-b0ca2d295d11`; REST `POST /api/v1/plugin.data.list`; source `projects/runtime/src/plugins.rs:68`
+- id `76c6694b-5034-7eaa-a327-b0ca2d295d11`; REST `POST /api/v1/plugin.data.list`; source runtime/src/plugins.rs:68 (removed)
 - flags: local-only=False, mutates=False, risk=low, role=any, second-factor=False, sensitive=False
 - args:
   - `tier`: string|null, optional, default `null`. Filter by tier (omit for all).
@@ -227,7 +227,7 @@ listed are false; none had a second factor.
 
 ## `plugin.data.detail`
 
-- id `1e338e88-3221-76df-bd22-423bd7135ca4`; REST `POST /api/v1/plugin.data.detail`; source `projects/runtime/src/plugins.rs:106`
+- id `1e338e88-3221-76df-bd22-423bd7135ca4`; REST `POST /api/v1/plugin.data.detail`; source runtime/src/plugins.rs:106 (removed)
 - flags: local-only=False, mutates=False, risk=low, role=any, second-factor=False, sensitive=False
 - args:
   - `dataKey`: string|null, optional. Fetch the value of a specific data key.
@@ -239,7 +239,7 @@ listed are false; none had a second factor.
 
 ## `plugin.data.create`
 
-- id `4d400fd2-b6e6-75da-a64b-379b8f4b72cd`; REST `POST /api/v1/plugin.data.create`; source `projects/runtime/src/plugins.rs:153`
+- id `4d400fd2-b6e6-75da-a64b-379b8f4b72cd`; REST `POST /api/v1/plugin.data.create`; source runtime/src/plugins.rs:153 (removed)
 - flags: dry-run=plan, local-only=False, mutates=True, risk=medium, role=admin, second-factor=False, sensitive=False
 - args:
   - `instanceId`: string|null, optional. Optional instance id override (defaults to the manifest's id).
@@ -251,7 +251,7 @@ listed are false; none had a second factor.
 
 ## `plugin.data.update`
 
-- id `0da9c1ec-f74e-7d87-b413-752a56eda944`; REST `POST /api/v1/plugin.data.update`; source `projects/runtime/src/plugins.rs:241`
+- id `0da9c1ec-f74e-7d87-b413-752a56eda944`; REST `POST /api/v1/plugin.data.update`; source runtime/src/plugins.rs:241 (removed)
 - flags: dry-run=plan, local-only=False, mutates=True, risk=medium, role=admin, second-factor=False, sensitive=True
 - args:
   - `credKey`: string|null, optional. Store a credential value. `cred_key` + `cred_value`.
@@ -268,7 +268,7 @@ listed are false; none had a second factor.
 
 ## `plugin.data.delete`
 
-- id `26865651-6e79-7fc9-89f8-a4018b41783a`; REST `POST /api/v1/plugin.data.delete`; source `projects/runtime/src/plugins.rs:333`
+- id `26865651-6e79-7fc9-89f8-a4018b41783a`; REST `POST /api/v1/plugin.data.delete`; source runtime/src/plugins.rs:333 (removed)
 - flags: dry-run=plan, local-only=False, mutates=True, risk=medium, role=admin, second-factor=False, sensitive=False
 - args:
   - `credKey`: string|null, optional. Remove a stored credential by key (leaves the plugin in place).
@@ -380,7 +380,7 @@ listed are false; none had a second factor.
 
 ## `code.search`
 
-- id `01a29bf4-3e2e-7e43-a4f6-7c4f55ba1f7d`; no REST path (dev only); source `projects/dev/src/code_search.rs:302`
+- id `01a29bf4-3e2e-7e43-a4f6-7c4f55ba1f7d`; no REST path (dev only); source dev/src/code_search.rs:302 (removed)
 - flags: role admin, dev_only, read-only, not sensitive, no dry run; network roots run on the mounting member over mesh peer dispatch.
 - args, output and behavior: see "Developer tools" below.
 - callers: MCP and CLI in dev mode; local-model agents; tests `dev/src/surface_tests.rs` and in-file.
@@ -388,7 +388,7 @@ listed are false; none had a second factor.
 
 ## `code.files`
 
-- id `01a29bf4-3e3a-7387-87f2-60bf71de8cff`; no REST path (dev only); source `projects/dev/src/code_files.rs:129`
+- id `01a29bf4-3e3a-7387-87f2-60bf71de8cff`; no REST path (dev only); source dev/src/code_files.rs:129 (removed)
 - flags: role admin, dev_only, core_planned false, risk low, read-only.
 - args, output and behavior: see below.
 - callers: as `code.search`.
@@ -396,7 +396,7 @@ listed are false; none had a second factor.
 
 ## `web.search`
 
-- id `01a29bf4-3e46-7486-900d-346014acc365`; no REST path (dev only); source `projects/dev/src/web_search.rs:117`
+- id `01a29bf4-3e46-7486-900d-346014acc365`; no REST path (dev only); source dev/src/web_search.rs:117 (removed)
 - flags: role admin, dev_only, read-only.
 - args, output and behavior: see below. External I/O: `GET <baseUrl>/search?format=json` on SearXNG.
 - callers: as `code.search`.

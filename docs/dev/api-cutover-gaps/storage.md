@@ -10,7 +10,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `verified`: `Vec<BackupVerifyRow>`, optional
 - **Flags:** role="admin", core_planned=false, local_only=true
 - **Behaviour:** Test-restore the newest backup of every kind/instance on THIS host: copy its payload from each configured target into scratch, compare the copy's digest with the `payloadDigest` recorded at commit, record the result beside the backup and remove the scratch copy. Live state is never touched. Schedule it with a `schedule` row whose job is `backup.verify`; the backup-safety audit raises an alert when it fails.
-- **Callers:** generated CLI `orca backup verify`, MCP, `docs/BACKUP-SUBSYSTEM.md`, `docs/storage-seam.md`, `projects/contract/src/backup.rs`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca backup verify`, MCP, `docs/BACKUP-SUBSYSTEM.md`, `docs/storage-seam.md`, `projects/contract/src/backup.rs`, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> activities (backup run/check/restore/sync/verify; list/detail)
 
 ## backup.detail
@@ -21,7 +21,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** variant `Providers(ProvidersOutput)`; variant `Targets(TargetsOutput)`
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Read-only backup detail. `view=providers` lists every backup kind registered with this daemon and the instances each advertises (empty before any provider registers); `view=targets` lists every registered target kind, which fit the current placement, and the targets backups currently fan out to.
-- **Callers:** generated CLI `orca backup detail`, MCP, `docs/BACKUP-SUBSYSTEM.md`, `docs/planned/plugin-seams.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/backup/src/backup/tools.rs (tests)`
+- **Callers:** generated CLI `orca backup detail`, MCP, `docs/BACKUP-SUBSYSTEM.md`, `docs/planned/plugin-seams.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/inventory.rs (removed), `projects/backup/src/backup/tools.rs (tests)`
 - **Status:** gap -> activities (backup run/check/restore/sync/verify; list/detail)
 
 ## backup.list
@@ -32,7 +32,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `backups`: `Vec<BackupRecord>`, optional. Matching backups, newest first.; `system_errors`: `Vec<String>`, optional, default type default. Systems that could not be asked. Non-empty means a restore is choosing from an INCOMPLETE set — the backup you want may exist on a host that was never reached.; `next_cursor`: `Option<String>`, optional. Opaque cursor for the next page, or absent on the last page.; `total`: `Option<u64>`, optional. Total backups across all pages.
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** List available backups, newest first — the set a restore selects from. Aggregates across every configured target (refreshing each first).
-- **Callers:** generated CLI `orca backup list`, MCP, `docs/BACKUP-SUBSYSTEM.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/views/src/overviews.rs`, `projects/backup/src/backup/tools.rs (tests)`
+- **Callers:** generated CLI `orca backup list`, MCP, `docs/BACKUP-SUBSYSTEM.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), views/src/overviews.rs (removed), `projects/backup/src/backup/tools.rs (tests)`
 - **Status:** gap -> activities (backup run/check/restore/sync/verify; list/detail)
 
 ## backup.run
@@ -43,7 +43,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `produced`: `Vec<BackupRecord>`, optional. Records produced this run (across every target fanned out to).; `targets`: `Vec<String>`, optional. Targets this run wrote to (`<kind>/<name>`).; `errors`: `Vec<BackupError>`, optional. Per-(target,kind,instance) failures — the run does not abort on one.; `unchanged`: `Vec<UnchangedBackup>`, optional, default type default. Backups the kind skipped because nothing changed since the latest one.; `system_errors`: `Vec<String>`, optional, default type default. Systems that could not be asked to run. Distinct from `errors`: those are backups that were ATTEMPTED and failed, these were never started at all, and an operator must be able to tell those apart.
 - **Flags:** role="admin", data_mutation=true, core_planned=true
 - **Behaviour:** Run backups. `--kind` backs up that kind; `--all` fans out over every registered kind (log-and-skip on failure). All-kinds is opt-in: with neither, the run refuses and lists the kinds so the caller chooses explicitly. Each kind is written to every configured target that accepts it (this host's `backup`/`targets` config, or the built-in `local` fallback); old backups beyond the retention policy are pruned per instance, per target.
-- **Callers:** generated CLI `orca backup run`, MCP, `docs/BACKUP-SUBSYSTEM.md`, `projects/contract/src/plan.rs`, `projects/db/src/cron_dow.rs`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/system-lifecycle/src/schedule_tools.rs`, `projects/views/src/overviews.rs`, `projects/backup/src/backup/tools.rs (tests)`
+- **Callers:** generated CLI `orca backup run`, MCP, `docs/BACKUP-SUBSYSTEM.md`, `projects/contract/src/plan.rs`, `projects/db/src/cron_dow.rs`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed), system-lifecycle/src/schedule_tools.rs (removed), views/src/overviews.rs (removed), `projects/backup/src/backup/tools.rs (tests)`
 - **Status:** gap -> activities (backup run/check/restore/sync/verify; list/detail)
 
 ## backup.check
@@ -54,7 +54,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `collisions`: `Vec<CollisionInfo>`, optional. Fleet-wide same-folder collisions detected (empty = all clear).
 - **Flags:** role="admin", data_mutation=true
 - **Behaviour:** Check the whole fleet for backup destinations that write the same folder on the same backing (which corrupts backups). Re-publishes this host's resolved destinations, unions every node's, and raises a dismissable notification per collision — non-blocking, \"try to correct.\" Also clears notifications for collisions that no longer exist.
-- **Callers:** generated CLI `orca backup check`, MCP, `docs/BACKUP-SUBSYSTEM.md`, `docs/planned/plugin-seams.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/backup/src/backup/tools.rs (tests)`
+- **Callers:** generated CLI `orca backup check`, MCP, `docs/BACKUP-SUBSYSTEM.md`, `docs/planned/plugin-seams.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed), `projects/backup/src/backup/tools.rs (tests)`
 - **Status:** gap -> activities (backup run/check/restore/sync/verify; list/detail)
 
 ## backup.restore
@@ -65,7 +65,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `BackupRestoreOutput` (no fields)
 - **Flags:** role="admin", data_mutation=true, core_planned=true
 - **Behaviour:** Restore a kind/instance from a dated backup. Destructive: without `--id` or `--approve-all` it lists the available backups and restores nothing.
-- **Callers:** generated CLI `orca backup restore`, MCP, `docs/BACKUP-SUBSYSTEM.md`, `docs/CAPABILITY-REGISTRIES.md`, `docs/MANAGED-UNIT.md`, `docs/learn/README.md`, `docs/planned/README.md`, `docs/planned/minimal-backup-rfc.md`, `docs/planned/plugin-seams.md`, `projects/contract/src/backup.rs`, `projects/contract/src/plan.rs`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/inventory-tests/tests/integration/id_args.rs`, `projects/backup/src/backup/tools.rs (tests)`
+- **Callers:** generated CLI `orca backup restore`, MCP, `docs/BACKUP-SUBSYSTEM.md`, `docs/CAPABILITY-REGISTRIES.md`, `docs/MANAGED-UNIT.md`, `docs/learn/README.md`, `docs/planned/README.md`, `docs/planned/minimal-backup-rfc.md`, `docs/planned/plugin-seams.md`, `projects/contract/src/backup.rs`, `projects/contract/src/plan.rs`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed), inventory-tests/tests/integration/id_args.rs (removed), `projects/backup/src/backup/tools.rs (tests)`
 - **Status:** gap -> activities (backup run/check/restore/sync/verify; list/detail)
 
 ## backup.sync
@@ -76,7 +76,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `kind`: `String`, required; `targets`: `Vec<String>`, optional. Targets bound to the kind that were synced (`<kind>/<name>`).; `instances`: `Vec<SyncInstanceOutcome>`, optional; `errors`: `Vec<String>`, optional, default type default. Failures not tied to one instance: enumeration, target refresh/open/sync.
 - **Flags:** role="admin", data_mutation=true, core_planned=true, local_only=true
 - **Behaviour:** Sync one opted-in kind with the other hosts sharing its targets, on THIS host only. For each instance: pull the targets, restore the newest backup if another host wrote it, back up (a kind reporting nothing changed commits nothing), prune, then push the targets that changed. Restoring overwrites live state, so only kinds advertising `syncable` run, never `host`. A failing instance is reported and the rest still sync.
-- **Callers:** generated CLI `orca backup sync`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/backup/src/backup/tools.rs (tests)`
+- **Callers:** generated CLI `orca backup sync`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed), `projects/backup/src/backup/tools.rs (tests)`
 - **Status:** gap -> activities (backup run/check/restore/sync/verify; list/detail)
 
 ## files.list
@@ -87,7 +87,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `entries`: `Vec<FsEntry>`, optional. Populated when listing a directory (path supplied).; `roots`: `Vec<FsRootEntry>`, optional. Populated when listing registered roots (no path/root supplied).; `ignore_patterns`: `Vec<String>`, optional. Populated alongside `roots` — global ignore patterns.; `next_cursor`: `Option<String>`, optional. Opaque cursor for the next page of `entries`, or absent on the last page.; `total`: `Option<u64>`, optional. Total entries across all pages.
 - **Flags:** role="read", remote_admin=true
 - **Behaviour:** List filesystem resources. No args → registered roots + global ignore patterns. With `path` (and optional `root`) → directory contents at that path.
-- **Callers:** generated CLI `orca files list`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/files/src/tools.rs (tests)`
+- **Callers:** generated CLI `orca files list`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/files/src/tools.rs (tests)`
 - **Status:** gap -> shares (file browse under a share path)
 
 ## files.tree
@@ -98,7 +98,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `nodes`: `Vec<FsTreeNode>`, optional
 - **Flags:** role="read", remote_admin=true
 - **Behaviour:** Recursive directory tree. Compacted by default; pass `raw=true` for the unmodified filesystem layout.
-- **Callers:** generated CLI `orca files tree`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/files/src/tools.rs (tests)`
+- **Callers:** generated CLI `orca files tree`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/files/src/tools.rs (tests)`
 - **Status:** gap -> shares (file browse under a share path)
 
 ## files.read
@@ -109,7 +109,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `root`: `Option<String>`, optional; `path`: `String`, required; `content`: `String`, required
 - **Flags:** role="read"
 - **Behaviour:** Read a text file. `format=\"llm\"` strips decorative markdown; binary/multi-format reads are deferred to v2.
-- **Callers:** generated CLI `orca files read`, MCP, `projects/db/src/tool_mappings.rs`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/system-storage/src/mount_managers.rs`, `projects/files/src/tools.rs (tests)`
+- **Callers:** generated CLI `orca files read`, MCP, `projects/db/src/tool_mappings.rs`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/system-storage/src/mount_managers.rs`, `projects/files/src/tools.rs (tests)`
 - **Status:** gap -> shares (file browse under a share path)
 
 ## files.search
@@ -120,7 +120,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `query`: `String`, required; `hits`: `Vec<FsSearchHit>`, optional
 - **Flags:** role="read"
 - **Behaviour:** Case-insensitive line search across one or all registered roots. Returns hits only — LLM summarisation surface dropped 2026-05-29; callers can format hits themselves.
-- **Callers:** generated CLI `orca files search`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/files/src/tools.rs (tests)`
+- **Callers:** generated CLI `orca files search`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/files/src/tools.rs (tests)`
 - **Status:** gap -> shares (file browse under a share path)
 
 ## files.stat
@@ -131,7 +131,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `name`: `String`, required; `path`: `String`, required; `kind`: `FsNodeKind`, required; `size`: `u64`, required; `exists`: `bool`, optional, default false
 - **Flags:** role="read", remote_admin=true
 - **Behaviour:** Metadata for a single path — kind (file/dir), byte size, existence flag.
-- **Callers:** generated CLI `orca files stat`, MCP, `projects/files/src/lib.rs`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/files/src/tools.rs (tests)`
+- **Callers:** generated CLI `orca files stat`, MCP, `projects/files/src/lib.rs`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/files/src/tools.rs (tests)`
 - **Status:** gap -> shares (file browse under a share path)
 
 ## files.update
@@ -142,7 +142,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `applied`: `Vec<String>`, optional
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Combine any of: write a file (`path` + `content`), register/update a root (`register_root_*`), add a global ignore pattern (`add_ignore_pattern`).
-- **Callers:** generated CLI `orca files update`, MCP, `projects/files/src/ops.rs`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/files/src/tools.rs (tests)`
+- **Callers:** generated CLI `orca files update`, MCP, `projects/files/src/ops.rs`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/files/src/tools.rs (tests)`
 - **Status:** gap -> shares (file browse under a share path)
 
 ## files.delete
@@ -153,7 +153,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `applied`: `Vec<String>`, optional
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Combine any of: delete a file (`path`), unregister a root (`unregister_root`), remove a global ignore pattern (`remove_ignore_pattern`).
-- **Callers:** generated CLI `orca files delete`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/files/src/tools.rs (tests)`
+- **Callers:** generated CLI `orca files delete`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/files/src/tools.rs (tests)`
 - **Status:** gap -> shares (file browse under a share path)
 
 ## system.certs.list
@@ -164,7 +164,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `pki` (defined outside this slice)
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Mesh cert inventory + trust/secrets status for the host this runs on. Pure filesystem read of the PKI dir, plus the DB-backed `secure` flag layered on top.
-- **Callers:** generated CLI `orca system certs list`, MCP, `docs/fleet-wipe-rejoin-runbook.md`, `docs/force-update-runbook.md`, `docs/mesh.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/inventory.rs`
+- **Callers:** generated CLI `orca system certs list`, MCP, `docs/fleet-wipe-rejoin-runbook.md`, `docs/force-update-runbook.md`, `docs/mesh.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/inventory.rs (removed)
 - **Status:** gap -> activities / alerts (system diagnostics)
 
 ## db.detail
@@ -175,7 +175,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** variant `Summary(DbStatusReport)`; variant `Stats(DbStatsReport)`
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Read-only DB detail. `view=summary` shows the current schema version and pending-migration count; `view=stats` returns per-table storage cost (bytes + row count) from the SQLite `dbstat` virtual table — use it to find which table drives db file growth.
-- **Callers:** generated CLI `orca db detail`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/orca-inventory/src/lib.rs`, `projects/system-lifecycle/src/maintenance.rs`, `projects/system/src/remediation.rs`
+- **Callers:** generated CLI `orca db detail`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/inventory.rs (removed), `projects/orca-inventory/src/lib.rs`, `projects/system-lifecycle/src/maintenance.rs`, `projects/system/src/remediation.rs`
 - **Status:** gap -> activities (db maintenance)
 
 ## db.update
@@ -186,18 +186,18 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** variant `Migrate(DbMigrateReport)`; variant `Sweep(DbSweepReport)`; variant `Compact(DbCompactReport)`
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Drive DB maintenance. `action`:\n- `migrate`: apply all pending migrations.\n- `up`: apply the next pending migration (one step).\n- `down`: revert the most recently applied migration (one step).\n- `sweep`: delete rows older than `days` from `table` (FTS5 mirrors cascade;\n run `compact` afterwards to reclaim disk).\n- `compact`: reclaim disk space — full `VACUUM` (default) or `incremental`.
-- **Callers:** generated CLI `orca db update`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/system-ops/src/db_admin.rs (tests)`
+- **Callers:** generated CLI `orca db update`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/inventory.rs (removed), `projects/system-ops/src/db_admin.rs (tests)`
 - **Status:** gap -> activities (db maintenance)
 
 ## system.disk_usage
 
 - **Id:** `system.disk_usage` (`94f181d2-0032-755b-a3d8-6ec0418c1be2`), `POST /api/v1/system.disk_usage`
-- **Source:** `projects/system-ops/src/disk_usage_tools.rs:111` (`system_disk_usage`)
+- **Source:** system-ops/src/disk_usage_tools.rs:111 (removed) (`system_disk_usage`)
 - **Args:** `path`: `Option<String>`, optional. Defaults to the home directory.; `limit`: `Option<usize>`, optional; `max_secs`: `Option<u64>`, optional
 - **Output:** `path`: `String`, required; `entries`: `Vec<DiskUsageEntry>`, optional; `filesystem_total_bytes`: `Option<u64>`, optional; `filesystem_available_bytes`: `Option<u64>`, optional; `truncated`: `bool`, optional, default false. Set when the time budget cut the scan short; affected sizes are a lower bound.
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Report the largest entries under a path, sorted by size.
-- **Callers:** generated CLI `orca system disk_usage`, MCP, `docs/disk-guard.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/system-lifecycle/src/maintenance.rs`, `projects/system-lifecycle/src/system.rs`
+- **Callers:** generated CLI `orca system disk_usage`, MCP, `docs/disk-guard.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/system-lifecycle/src/maintenance.rs`, `projects/system-lifecycle/src/system.rs`
 - **Status:** gap -> activities / alerts (system diagnostics)
 
 ## system.history
@@ -208,7 +208,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `points`: `Vec<SystemHistoryPoint>`, optional. Samples, newest-first.; `next_cursor`: `Option<i64>`, optional. Cursor for the next (older) page, or `None` when the window is exhausted. Pass back as `cursor`.
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Read a cursor-paginated window of the host's `system` metric history.
-- **Callers:** generated CLI `orca system history`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/system-lifecycle/src/system.rs`, `projects/system/src/system_info_tool.rs`, `projects/views/src/storage.rs`
+- **Callers:** generated CLI `orca system history`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/inventory.rs (removed), `projects/system-lifecycle/src/system.rs`, system/src/system_info_tool.rs (removed), views/src/storage.rs (removed)
 - **Status:** gap -> activities / alerts (system diagnostics)
 
 ## media.library.scan
@@ -219,7 +219,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `media_type`: `String`, required; `results`: `Vec<MediaBackendResult<T>>`, optional. One row per backend asked. Empty is a legitimate answer: no backend of this type advertises the verb.
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Scan/refresh a library scope (whole library, one section, one path, or one item) on every server of the media type that advertises `scan`, or on `--backend` only.
-- **Callers:** generated CLI `orca media library scan`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca media library scan`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> titles
 
 ## media.library.status
@@ -230,7 +230,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `media_type`: `String`, required; `results`: `Vec<MediaBackendResult<T>>`, optional. One row per backend asked. Empty is a legitimate answer: no backend of this type advertises the verb.
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** What each server of the media type holds for a scope: item count and identity-keyed entries with the editions held.
-- **Callers:** generated CLI `orca media library status`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca media library status`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> titles
 
 ## media.library.dedupe
@@ -241,7 +241,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `media_type`: `String`, required; `results`: `Vec<MediaBackendResult<T>>`, optional. One row per backend asked. Empty is a legitimate answer: no backend of this type advertises the verb.
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Collapse duplicate copies of one identity within a scope. Each backend reports the changes it made, or under dry-run the changes it would make.
-- **Callers:** generated CLI `orca media library dedupe`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca media library dedupe`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> titles
 
 ## media.series.renumber
@@ -252,7 +252,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `media_type`: `String`, required; `results`: `Vec<MediaBackendResult<T>>`, optional. One row per backend asked. Empty is a legitimate answer: no backend of this type advertises the verb.
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Rewrite a series' sequence numbers to the canonical order. Each backend reports the changes it made, or under dry-run the changes it would make.
-- **Callers:** generated CLI `orca media series renumber`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca media series renumber`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> titles
 
 ## media.list
@@ -263,7 +263,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `providers`: `Vec<MediaProvider>`, optional; `next_cursor`: `Option<String>`, optional; `total`: `Option<u64>`, optional
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Every registered media provider (app × media-type × role) and its capabilities. Empty before any media plugin has bootstrapped.
-- **Callers:** generated CLI `orca media list`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/views/src/home.rs`, `projects/views/src/overviews.rs`
+- **Callers:** generated CLI `orca media list`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), views/src/home.rs (removed), views/src/overviews.rs (removed)
 - **Status:** gap -> titles
 
 ## media.detail
@@ -274,7 +274,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `media_type`: `String`, required; `downloaded_by`: `Vec<MediaProvider>`, optional. Acquirers registered for this type — capability, not fact. Empty is a legitimate answer (nothing registered yet), never an error.; `served_by`: `Vec<ServedByEntry>`, optional. Servers registered for this type. Multi-provider is normal (tv is served by BOTH plex and jellyfin).
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** The media TYPE as an entity: both halves of the served-by/downloaded-by relation at the registration level — what *can* acquire and what *can* serve it, each server with its reachable URL and, with `--user`, the orca-managed per-user credentials to set up a device. `media detail --media-type audiobooks --user skey` returns skey's username + URL for Audiobookshelf alongside the acquirers that feed it.
-- **Callers:** generated CLI `orca media detail`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/media/src/lib.rs`, `projects/rollout/src/plan.rs`
+- **Callers:** generated CLI `orca media detail`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/media/src/lib.rs`, `projects/rollout/src/plan.rs`
 - **Status:** gap -> titles
 
 ## notify.create
@@ -285,7 +285,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** variant `Ingest(crate::notify_ingest::IngestReport)`; variant `Send(notifications::notify_send::NotifySendOutput)`
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** `action=ingest` polls every registered external source and reconciles what they report into alerts; `action=send` fires an ephemeral event through the installed dispatcher (no persistent state). Alerts themselves are the `alerts` resource.
-- **Callers:** generated CLI `orca notify create`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/wire_compat.rs`, `projects/system-ops/src/notify_tools.rs (tests)`
+- **Callers:** generated CLI `orca notify create`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/inventory.rs (removed), `projects/mesh/src/wire_compat.rs`, `projects/system-ops/src/notify_tools.rs (tests)`
 - **Status:** gap -> alerts.create / alerts.patch
 
 ## notify.update
@@ -296,7 +296,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `crate` (defined outside this slice)
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Run the diagnostics→alerts reconcile pass: every open diagnostics finding is raised as an alert and every alert whose finding cleared is dismissed.
-- **Callers:** generated CLI `orca notify update`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/inventory.rs`
+- **Callers:** generated CLI `orca notify update`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/inventory.rs (removed)
 - **Status:** gap -> alerts.create / alerts.patch
 
 ## system.profile
@@ -307,18 +307,18 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `plugin`: `String`, required. The plugin the flag was set for.; `enabled`: `bool`, optional, default false. Whether instrumentation is now enabled for the plugin.; `prof_dir`: `Option<String>`, optional. Directory heap-profile dumps land in once the plugin respawns with profiling active. `None` if no state dir could be resolved.; `respawned`: `bool`, optional, default false. Whether this call respawned the plugin. Currently always `false` — the operator restarts the plugin to activate (toggle+restart contract).; `recipe`: `String`, required. Human-readable next step + the `jeprof` collect/diff recipe.
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Toggle heap profiling for a plugin. Takes effect on the plugin's next spawn.
-- **Callers:** generated CLI `orca system profile`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/server/tests/integration/http_api_v1.rs`, `projects/system-ops/src/profile_tool.rs (tests)`
+- **Callers:** generated CLI `orca system profile`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed), `projects/server/tests/integration/http_api_v1.rs`, `projects/system-ops/src/profile_tool.rs (tests)`
 - **Status:** gap -> activities / alerts (system diagnostics)
 
 ## system.refusal_detail
 
 - **Id:** `system.refusal_detail` (`a39f758a-f1d7-7596-a450-8c89e4964733`), `POST /api/v1/system.refusal_detail`
-- **Source:** `projects/system-ops/src/refusal_tools.rs:16` (`system_refusal_detail`)
+- **Source:** system-ops/src/refusal_tools.rs:16 (removed) (`system_refusal_detail`)
 - **Args:** `enabled`: `Option<bool>`, optional. Turn refusal detail on (`true`) or off (`false`). Omit to read the current setting.
 - **Output:** `enabled`: `bool`, optional, default false
 - **Flags:** role="admin"
 - **Behaviour:** Read or set whether refusals on this host include their reason. Off by default and only possible in a development build; the reason always goes to the audit log.
-- **Callers:** generated CLI `orca system refusal_detail`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/server/src/serve/middleware.rs`
+- **Callers:** generated CLI `orca system refusal_detail`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/server/src/serve/middleware.rs`
 - **Status:** gap -> activities / alerts (system diagnostics)
 
 ## security.scan
@@ -329,7 +329,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `member_id`: `String`, required; `unit_id`: `Id`, required; `scanners`: `Vec<ScannerOutcome>`, optional
 - **Flags:** role="admin", core_planned=true
 - **Behaviour:** Run registered security scanners against one unit and record their findings on this system. Requires the daemon.
-- **Callers:** generated CLI `orca security scan`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca security scan`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> alerts (security scan findings)
 
 ## system.telemetry.list
@@ -340,7 +340,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `TelemetrySnapshots` (unit)
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Per-host snapshot timeseries, newest-first. Latest snapshot is already on `system.list` (each member row enriches its `system` field from the same `host_status` table), so this verb is the timeseries tail behind it.
-- **Callers:** generated CLI `orca system telemetry list`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/system-ops/src/telemetry_tools.rs (tests)`
+- **Callers:** generated CLI `orca system telemetry list`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/inventory.rs (removed), `projects/system-ops/src/telemetry_tools.rs (tests)`
 - **Status:** gap -> activities / alerts (system diagnostics)
 
 ## ci.runner.env.set
@@ -351,7 +351,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** variant `Plan(Box<ExecutionPlan>)`; variant `Report(CiRunnerEnvReport)`
 - **Flags:** role="admin", core_planned=false, dry_run_aware=true
 - **Behaviour:** Set or remove allowlisted keys (`CI_TARGET_CACHE_*`, `SCCACHE_*`, `CARGO_TERM_*`, `CARGO_INCREMENTAL`, `RUST_BACKTRACE`, `RUST_LOG`; never a key naming a token, secret, key, password or credential) in this system's act_runner `runner.envs`, then restart the runner so jobs see them. The config is edited as text, so comments and ordering survive, and written atomically with its existing mode; a root-owned config is edited by orca's privileged helper, which takes only the key changes and refuses any edit outside `runner.envs` or a group/world-writable or setuid file. Values are never reported. The restart happens only once the forge plugin, asked through the endpoint whose address matches the runner's registration, reports the runner idle, waiting up to `idleTimeoutSecs`; a busy, offline or unknown runner is left with the restart pending. The service is the OpenRC service, systemd unit or launchd agent whose definition references the runner's config directory. `dryRun` returns the plan and changes nothing.
-- **Callers:** generated CLI `orca ci runner env set`, MCP, `docs/README.md`, `docs/ci-runner-env.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`
+- **Callers:** generated CLI `orca ci runner env set`, MCP, `docs/README.md`, `docs/ci-runner-env.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed)
 - **Status:** gap -> activities
 
 ## disk.guard.config.upsert
@@ -362,7 +362,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `scope`: `String`, required; `config`: `DiskGuardConfig`, required; `warning`: `Option<String>`, optional
 - **Flags:** role="admin"
 - **Behaviour:** Replace the low-disk monitor and cleanup config at one scope: free-space thresholds, the dev roots searched for build output and worktrees, cache locations and budgets, and whether the safe cleanup classes may run on their own at critical level.
-- **Callers:** generated CLI `orca disk guard config upsert`, MCP, `docs/disk-guard.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/system-lifecycle/src/config_tools.rs`, `projects/system-lifecycle/src/maintenance.rs`
+- **Callers:** generated CLI `orca disk guard config upsert`, MCP, `docs/disk-guard.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), system-lifecycle/src/config_tools.rs (removed), `projects/system-lifecycle/src/maintenance.rs`
 - **Status:** gap -> alerts (disk guard) + activities (cleanup)
 
 ## disk.cleanup
@@ -373,7 +373,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** variant `Plan(Box<ExecutionPlan>)`; variant `Report(DiskCleanupReport)`
 - **Flags:** role="admin", core_planned=false, dry_run_aware=true
 - **Behaviour:** Plan freeing disk space on this system from rebuildable data only: Rust `target/` output under the dev roots idle for `idleDays` (skipping any whose cargo lock is held, whose checkout a build process works in, or whose checkout has uncommitted changes), CI slots beyond the cache budget oldest first, sccache trimmed oldest first to its budget, the Go build cache, npm's cache and unreferenced pnpm packages, and, only when `worktrees` is named, clean idle worktrees whose branch is merged into the remote default branch. The plan pins every item with its size and last use; `activities.patch` removes only those, re-checking each and skipping any that changed. Without pinned items the verb only plans. Never touches VM disks, user data or anything outside the configured roots, and refuses to run as root.
-- **Callers:** generated CLI `orca disk cleanup`, MCP, `docs/README.md`, `docs/disk-guard.md`, `docs/planned/plugin-seams.md`, `docs/quick-view.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/system-lifecycle/src/maintenance.rs`
+- **Callers:** generated CLI `orca disk cleanup`, MCP, `docs/README.md`, `docs/disk-guard.md`, `docs/planned/plugin-seams.md`, docs/quick-view.md (removed), inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed), `projects/system-lifecycle/src/maintenance.rs`
 - **Status:** built -> `POST /v1/systems/{id}/repair` (kind `disk_cleanup`)
 
 ## disk.logs.repair
@@ -384,7 +384,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** variant `Plan(Box<ExecutionPlan>)`; variant `Report(LogRepairReport)`
 - **Flags:** role="admin", core_planned=false, dry_run_aware=true
 - **Behaviour:** Plan, then apply, repairs for runaway logs on this system: set the engine's log default (`logMaxSizeMb` x `logMaxFiles`) and restart the engine through its runtime adapter, truncate oversized container logs in place without stopping the container, recreate containers through their runtime adapter so they take the bounded options, cap and vacuum journald, add logrotate coverage for unrotated `/var/log` files, lower a verbose app's log level through its `app_logs` provider, prune act_runner cache entries by age, and restart a runner holding deleted files open only while no `GITEA-ACTIONS-TASK-*` container runs. Without pinned actions the verb only plans; `activities.patch` replays exactly the pinned actions, and host repairs are re-checked as root.
-- **Callers:** generated CLI `orca disk logs repair`, MCP, `docs/disk-guard.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/inventory-tests/tests/integration/id_args.rs`, `projects/system-lifecycle/src/maintenance.rs`
+- **Callers:** generated CLI `orca disk logs repair`, MCP, `docs/disk-guard.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed), inventory-tests/tests/integration/id_args.rs (removed), `projects/system-lifecycle/src/maintenance.rs`
 - **Status:** built -> `POST /v1/systems/{id}/repair` (kind `log_repair`)
 
 ## host.inventory
@@ -395,7 +395,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `inventories`: `Vec<HostInventory>`, optional; `errors`: `Vec<ProviderError>`, optional, default type default
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Every container, image, volume, network and build cache record on this host's engines: state (including never started), age, unique and shared size, owner, what uses it, and why a provider protects it.
-- **Callers:** generated CLI `orca host inventory`, MCP, `docs/host-reclaim.md`, `docs/planned/README.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca host inventory`, MCP, `docs/host-reclaim.md`, `docs/planned/README.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> activities (host inventory/usage)
 
 ## host.usage
@@ -406,7 +406,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `usage`: `Vec<HostUsage>`, optional; `errors`: `Vec<ProviderError>`, optional, default type default
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Filesystem capacity and per-kind engine totals (count, active, size, reclaimable) for this host's engines.
-- **Callers:** generated CLI `orca host usage`, MCP, `docs/host-reclaim.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca host usage`, MCP, `docs/host-reclaim.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> activities (host inventory/usage)
 
 ## reclaim.plan
@@ -417,7 +417,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `policy`: `ReclaimPolicy`, required; `providers`: `Vec<ProviderReclaim>`, optional
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Classify every resource on this host against the reclaim policy: what it would remove under which rule, what it keeps and why, and the bytes it expects to free. Resources a removed container frees are reconsidered when the policy is applied.
-- **Callers:** generated CLI `orca reclaim plan`, MCP, `docs/host-reclaim.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/system-storage/src/reclaim/monitor.rs`
+- **Callers:** generated CLI `orca reclaim plan`, MCP, `docs/host-reclaim.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/system-storage/src/reclaim/monitor.rs`
 - **Status:** gap -> activities (reclaim plan/apply runs) + alerts (monitor)
 
 ## reclaim.apply
@@ -428,7 +428,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `policy`: `ReclaimPolicy`, required; `providers`: `Vec<ProviderReclaim>`, optional
 - **Flags:** role="admin"
 - **Behaviour:** Apply the reclaim policy on this host. Each kind is re-inventoried and re-classified right before removal, so nothing removed was decided from a stale list; then the build cache is shrunk to its cap. Reports what was removed, what the engine refused, and the bytes measured freed. With dryRun it returns the plan and removes nothing.
-- **Callers:** generated CLI `orca reclaim apply`, MCP, `docs/host-reclaim.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/system-storage/src/reclaim/monitor.rs`
+- **Callers:** generated CLI `orca reclaim apply`, MCP, `docs/host-reclaim.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/system-storage/src/reclaim/monitor.rs`
 - **Status:** gap -> activities (reclaim plan/apply runs) + alerts (monitor)
 
 ## reclaim.monitor
@@ -439,7 +439,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `schedule_hours`: `Option<u64>`, optional. Hours between unattended runs; absent when the host has not opted in.; `last_run_at`: `Option<i64>`, optional. When the policy last ran on its own since the daemon started, unix seconds.; `findings`: `Vec<Finding>`, optional
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Findings for this host: filesystems below the free-space thresholds and engines holding more reclaimable space than the policy allows, each with the reclaim that fixes it, plus whether and when the policy runs on its own.
-- **Callers:** generated CLI `orca reclaim monitor`, MCP, `docs/host-reclaim.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca reclaim monitor`, MCP, `docs/host-reclaim.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> activities (reclaim plan/apply runs) + alerts (monitor)
 
 ## reclaim.policy.show
@@ -450,7 +450,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `dangling_images`: `Option<bool>`, optional. Remove untagged images. Default true.; `dangling_volumes`: `Option<bool>`, optional. Remove anonymous volumes nothing mounts. Default true.; `never_started_hours`: `Option<u64>`, optional. Remove containers created but never started once this many hours old. 0 turns the rule off. Default 24.; `unused_container_days`: `Option<u64>`, optional. Remove stopped containers nothing owns once unused this many days. 0 turns the rule off. Default 14.; `unused_image_days`: `Option<u64>`, optional. Remove tagged images no container uses once unused this many days, beyond the newest kept per repository. 0 turns the rule off. Default 30.; `keep_tags_per_repo`: `Option<u64>`, optional. Newest tagged images kept per repository regardless of age. Default 2.; `orphan_volume_days`: `Option<u64>`, optional. Remove named volumes nothing owns or mounts once this many days old. 0 turns the rule off. Default 7.; `unused_networks`: `Option<bool>`, optional. Remove networks nothing owns or uses. Default true.; `build_cache_keep_bytes`: `Option<u64>`, optional. Shrink the build cache to this many bytes. Default 10 GiB.; `protect`: `Vec<String>`, optional, default type default. Ids, names, image references or owner names never removed.; `schedule_hours`: `Option<u64>`, optional. Run this policy on its own every this many hours. Absent or 0: never runs unattended.; `warn_free_pct`: `Option<u8>`, optional. Warn when a filesystem has less than this percent free. Default 15.; `crit_free_pct`: `Option<u8>`, optional. Critical when a filesystem has less than this percent free. Default 5.; `warn_reclaimable_bytes`: `Option<u64>`, optional. Warn when the policy could reclaim at least this many bytes. Default 20 GiB.
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** The reclaim policy in effect on this host: the most specific stored scope's policy, absent fields taking their defaults.
-- **Callers:** generated CLI `orca reclaim policy show`, MCP, `docs/host-reclaim.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca reclaim policy show`, MCP, `docs/host-reclaim.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> activities (reclaim plan/apply runs) + alerts (monitor)
 
 ## reclaim.policy.upsert
@@ -461,7 +461,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `scope`: `String`, required; `policy`: `ReclaimPolicy`, required; `warning`: `Option<String>`, optional
 - **Flags:** role="admin"
 - **Behaviour:** Replace the reclaim policy at one scope. Setting `scheduleHours` opts this host into reclaiming on its own on that interval.
-- **Callers:** generated CLI `orca reclaim policy upsert`, MCP, `docs/host-reclaim.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca reclaim policy upsert`, MCP, `docs/host-reclaim.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> activities (reclaim plan/apply runs) + alerts (monitor)
 
 ## storage.lock
@@ -472,7 +472,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `id`: `utils::id::Id`, required; `path`: `String`, required; `holder`: `String`, required; `expires_unix`: `u64`, required
 - **Flags:** role="admin"
 - **Behaviour:** Lease a path on this member so the storage quota janitor leaves it, everything under it and anything containing it alone until the lease expires or is unlocked. Without orca, holding an exclusive flock on an `.orca-in-use` file inside a directory protects it the same way.
-- **Callers:** generated CLI `orca storage lock`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/system-storage/src/storage_quota.rs`, `projects/system-storage/src/storage_lease.rs (tests)`
+- **Callers:** generated CLI `orca storage lock`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/system-storage/src/storage_quota.rs`, `projects/system-storage/src/storage_lease.rs (tests)`
 - **Status:** gap -> shares (list/detail/lock/unlock)
 
 ## storage.unlock
@@ -483,7 +483,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `id`: `utils::id::Id`, required; `path`: `String`, required; `holder`: `String`, required; `expires_unix`: `u64`, required
 - **Flags:** role="admin"
 - **Behaviour:** Release a storage lease by id.
-- **Callers:** generated CLI `orca storage unlock`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca storage unlock`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> shares (list/detail/lock/unlock)
 
 ## storage.lock.reset
@@ -494,7 +494,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `moved_to`: `String`, required. Where the unreadable lease file now lives.
 - **Flags:** role="admin", risk="high"
 - **Behaviour:** Move a corrupt lease file aside (as a uniquely named `.corrupt` file) and start with no leases. Every lease it held is dropped.
-- **Callers:** generated CLI `orca storage lock reset`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca storage lock reset`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> shares (lease state + reset action)
 
 ## storage.lock.list
@@ -505,7 +505,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `active`: `Vec<Lease>`, optional; `expired`: `Vec<Lease>`, optional. Leases past their expiry; they protect nothing and are dropped by the next executing quota run.; `covering_root`: `Vec<Lease>`, optional, default type default. Active leases at or above a quota root; they protect nothing. Empty when the quota config cannot be loaded.
 - **Flags:** role="admin"
 - **Behaviour:** Storage leases on this member.
-- **Callers:** generated CLI `orca storage lock list`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca storage lock list`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> shares (lease state + reset action)
 
 ## storage.quota.list
@@ -516,7 +516,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `configured`: `bool`, optional, default false; `enabled`: `bool`, optional, default false; `layers`: `Vec<String>`, optional, default type default. Scopes the effective config was merged from, least specific first.; `ignored_layers`: `Vec<String>`, optional, default type default. Stored scopes skipped because their writer could not be trusted, as `name@owner`.; `floor_pct`: `u8`, required; `refused_bases`: `Vec<RefusedRoot>`, optional, default type default; `classes`: `Vec<ClassReport>`, optional; `volumes`: `Vec<VolumeReport>`, optional
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Usage of each declared path class against its budget, and free space of every volume a root lives on against the free floor. Reads only; results are cached for a minute.
-- **Callers:** generated CLI `orca storage quota list`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`
+- **Callers:** generated CLI `orca storage quota list`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed)
 - **Status:** gap -> shares (quota fields + enforce action)
 
 ## storage.quota.enforce
@@ -527,7 +527,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `dry_run`: `bool`, optional, default false; `evictions`: `Vec<Eviction>`, optional; `freed_bytes`: `u64`, required; `floor_shortfalls`: `Vec<FloorShortfall>`, optional, default type default; `build_cache`: `Vec<BuildCachePrune>`, optional, default type default; `dangling_images`: `Vec<DanglingImagePrune>`, optional, default type default; `refused_bases`: `Vec<RefusedRoot>`, optional, default type default. Configured bases refused on this member; nothing under them was considered.; `refused_roots`: `Vec<RefusedRoot>`, optional, default type default; `expired_leases`: `Vec<crate::storage_lease::Lease>`, optional, default type default. Storage leases past their expiry: listed on a dry run, dropped otherwise.
 - **Flags:** role="admin", core_planned=false, dry_run_aware=true
 - **Behaviour:** Delete items older than their class's max age, then least-recently-used items in rebuildable path classes (`cargo-target`, `ci-cache`, `sccache`, `tmp`) until every class is within budget, then (bounded by min age and per-run caps) until every volume is above the free floor. Never touches anything outside a declared root, and skips items whose cargo/CI lock is held. With `buildCacheKeepBytes` set, also prunes the build cache of every container runtime that supports it; with `pruneDanglingImages`, removes their dangling images. `dryRun` lists exactly what would be deleted and deletes nothing.\n\nEach directory item is renamed to a tombstone while its cargo/CI locks are held, so a build that starts after that recreates the item fresh rather than writing into the tree being deleted. An item modified after the scan but before its removal begins is skipped; a writer that holds no lock while the item is being removed is not protected. Tombstones left by an interrupted run are deleted on the next executing run.
-- **Callers:** generated CLI `orca storage quota enforce`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`
+- **Callers:** generated CLI `orca storage quota enforce`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed)
 - **Status:** gap -> shares (quota fields + enforce action)
 
 ## storage.quota.config.upsert
@@ -538,7 +538,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `scope`: `String`, required; `config`: `QuotaConfig`, required; `warning`: `Option<String>`, optional
 - **Flags:** role="admin"
 - **Behaviour:** Replace the storage quota config at one scope after validating it: bases may not be `/`, `$HOME`, its ancestors or system directories (fleet and class bases are checked for shape only, as existence is per member), the floor is capped at 90%, and every root must be a valid path or glob. Only rows this member wrote count; replicated rows are ignored.
-- **Callers:** generated CLI `orca storage quota config upsert`, MCP, `docs/dev/06-dev-mode.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/system-lifecycle/src/config_tools.rs`, `projects/system-storage/src/storage_quota.rs (tests)`
+- **Callers:** generated CLI `orca storage quota config upsert`, MCP, `docs/dev/06-dev-mode.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), system-lifecycle/src/config_tools.rs (removed), `projects/system-storage/src/storage_quota.rs (tests)`
 - **Status:** gap -> shares (quota fields + enforce action)
 
 ## storage.list
@@ -549,7 +549,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `providers`: `Vec<StorageProvider>`, optional; `next_cursor`: `Option<String>`, optional. Opaque cursor for the next page, or absent on the last page.; `total`: `Option<u64>`, optional. Total providers across all pages.
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Every storage backend registered with this daemon, with the capabilities each advertises. Empty before any storage adapter has bootstrapped.
-- **Callers:** generated CLI `orca storage list`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/storage/src/lib.rs`, `projects/system-storage/src/storage_tools.rs (tests)`
+- **Callers:** generated CLI `orca storage list`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/inventory.rs (removed), `projects/storage/src/lib.rs`, `projects/system-storage/src/storage_tools.rs (tests)`
 - **Status:** gap -> shares (list/detail/lock/unlock)
 
 ## storage.replication.detail
@@ -560,7 +560,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `relationship`: `crate::replication::ReplicationEntry`, required. The relationship config row — provider/folder, mode, members and routes.; `status`: `Option<storage::ReplicationStatus>`, optional. Observed sync health with per-member detail, resolved on read. `None` = unknown (no provider registered, or the relationship's provider has no adapter loaded).
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Detail for one replication relationship, folding in its observed [`ReplicationStatus`](storage::ReplicationStatus) with per-member mode, connection, state and errors, resolved host-local on read.
-- **Callers:** generated CLI `orca storage replication detail`, MCP, `docs/storage-seam.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/system-storage/src/storage_tools.rs (tests)`
+- **Callers:** generated CLI `orca storage replication detail`, MCP, `docs/storage-seam.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/system-storage/src/storage_tools.rs (tests)`
 - **Status:** gap -> shares (replication health on get; reconcile/repair as shares.patch action)
 
 ## storage.replication.reconcile
@@ -571,7 +571,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `change`: `Option<storage::ReplicationChange>`, optional. What the provider changed. Absent on a dry run.; `audit`: `storage::ReplicationAudit`, required. The audit after the change (before it, on a dry run).
 - **Flags:** role="admin", core_planned=false, dry_run_aware=true
 - **Behaviour:** Put the provider in the relationship's declared mode: set each member's mode, share the folder with every member and connect them. `dryRun` returns the audit findings reconcile would fix without changing anything.
-- **Callers:** generated CLI `orca storage replication reconcile`, MCP, `docs/storage-seam.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`
+- **Callers:** generated CLI `orca storage replication reconcile`, MCP, `docs/storage-seam.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed)
 - **Status:** gap -> shares (replication health on get; reconcile/repair as shares.patch action)
 
 ## storage.replication.repair
@@ -582,7 +582,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `change`: `Option<storage::ReplicationChange>`, optional. What the provider changed. Absent on a dry run.; `audit`: `storage::ReplicationAudit`, required. The audit after the change (before it, on a dry run).
 - **Flags:** role="admin", core_planned=false, dry_run_aware=true
 - **Behaviour:** Apply one repair to a replicated folder on every member: `rescan`, `clear_errors` (retry and clear pull errors) or `recreate_path` (create a missing folder path). Returns the change and the audit afterwards. `dryRun` returns the current audit without changing anything.
-- **Callers:** generated CLI `orca storage replication repair`, MCP, `docs/storage-seam.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`
+- **Callers:** generated CLI `orca storage replication repair`, MCP, `docs/storage-seam.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed)
 - **Status:** gap -> shares (replication health on get; reconcile/repair as shares.patch action)
 
 ## storage.exports
@@ -593,7 +593,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `exports`: `Vec<ExportRow>`, optional; `errors`: `Vec<StorageBackendError>`, optional. Per-backend enumeration errors (non-fatal), keyed by provider name, so a single unreachable backend doesn't blank the whole listing.
 - **Flags:** remote_admin=true
 - **Behaviour:** What this host *serves* to the network — the NFS/SMB server exports each registered backend publishes, distinct from the shares it mounts. Backends that don't advertise the `exports` capability are skipped; per-backend failures are collected into `errors` rather than failing the whole call. Empty until a backend implements `list_exports` (nfs reading `/etc/exports` / `showmount -e`, unraid reading share config).
-- **Callers:** generated CLI `orca storage exports`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/system-storage/src/storage_tools.rs (tests)`
+- **Callers:** generated CLI `orca storage exports`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/system-storage/src/storage_tools.rs (tests)`
 - **Status:** replaced-by `shares.list` (filter `exported`)
 
 ## storage.export.update
@@ -604,7 +604,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `provider`: `String`, required; `path`: `String`, required; `dry_run`: `bool`, optional, default false; `before`: `Option<ExportRow>`, optional; `after`: `Option<ExportRow>`, optional
 - **Flags:** role="admin", core_planned=false, dry_run_aware=true
 - **Behaviour:** Create or replace the export at `path` on `provider`. Clients must be IP addresses or CIDRs no wider than /24 (v4) or /64 (v6) unless `allowUnsafe`; options come from an allowlist. `dryRun` returns the before/after without writing.
-- **Callers:** generated CLI `orca storage export update`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/system-storage/src/storage_tools.rs (tests)`
+- **Callers:** generated CLI `orca storage export update`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed), `projects/system-storage/src/storage_tools.rs (tests)`
 - **Status:** replaced-by shares.patch (exported)
 
 ## storage.export.delete
@@ -615,7 +615,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `provider`: `String`, required; `path`: `String`, required; `dry_run`: `bool`, optional, default false; `before`: `Option<ExportRow>`, optional; `after`: `Option<ExportRow>`, optional
 - **Flags:** role="admin", core_planned=false, dry_run_aware=true
 - **Behaviour:** Withdraw the export at `path` on `provider`; the data is left untouched. `dryRun` returns the before/after without writing.
-- **Callers:** generated CLI `orca storage export delete`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/system-storage/src/storage_tools.rs (tests)`
+- **Callers:** generated CLI `orca storage export delete`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/dry_run_gate.rs (removed), `projects/system-storage/src/storage_tools.rs (tests)`
 - **Status:** replaced-by shares.patch (exported)
 
 ## storage.mount.update
@@ -626,7 +626,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** variant `Edit(StorageMountEditOutput)`; variant `Apply(StorageMountOutput)`; variant `Unmount(MountOutcome)`; variant `Recover(StorageRecoverOutput)`
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Edit a mount placement or drive one of the mount imperatives. `action` omitted → PATCH the `mounts` placement row (CRUD); `apply` / `unmount` / `recover` → the autofs-backed imperatives, byte-for-byte unchanged.
-- **Callers:** generated CLI `orca storage mount update`, MCP, `docs/design/nfs-share-model.md`, `docs/planned/README.md`, `docs/planned/storage-serving-followups.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/server/tests/integration/http_api_v1.rs`, `projects/system-storage/src/mount_converge.rs`, `projects/views/src/storage.rs`, `projects/system-storage/src/storage_tools.rs (tests)`
+- **Callers:** generated CLI `orca storage mount update`, MCP, `docs/design/nfs-share-model.md`, `docs/planned/README.md`, `docs/planned/storage-serving-followups.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/inventory.rs (removed), `projects/server/tests/integration/http_api_v1.rs`, `projects/system-storage/src/mount_converge.rs`, views/src/storage.rs (removed), `projects/system-storage/src/storage_tools.rs (tests)`
 - **Status:** replaced-by shares.patch (mounts placements)
 
 ## storage.mount.list
@@ -637,7 +637,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `Vec` (defined outside this slice)
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Every mount placement, oldest-authored order stable by `(host, name)`, as a plain array of the reference-object view. Optionally scoped to one host.\n\nLiveness for a placement is host-LOCAL to its owner and never replicates, so this read answers each foreign owner's own view from a per-system cache that refreshes in the background — an owner not yet heard from, or unreachable, renders `Unknown` rather than a stale column.
-- **Callers:** generated CLI `orca storage mount list`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/views/src/storage.rs`, `projects/system-storage/src/storage_tools.rs (tests)`
+- **Callers:** generated CLI `orca storage mount list`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/inventory.rs (removed), views/src/storage.rs (removed), `projects/system-storage/src/storage_tools.rs (tests)`
 - **Status:** replaced-by shares.patch (mounts placements)
 
 ## storage.mount.detail
@@ -648,7 +648,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `id`: `String`, required; `name`: `String`, required; `share`: `MountRef`, required; `host`: `MountRef`, required; `target`: `String`, required; `remount_policy`: `Option<storage::RemountPolicy>`, optional; `health`: `storage::MountHealth`, required. Last-known liveness, written by the convergence tick — the STORED value, never a live probe (the read path takes no fan-out).; `routes`: `Vec<MountRoute>`, optional. The share's canonical routes (failover candidates), each annotated with this placement's live state. **The route self-annotates `active`** — there is no separate `activeRoute` scalar. Derived read-only from the joined share; a placement owns no routes of its own. Empty if the share is gone.; `multi_mounted`: `bool`, optional, default false. Whether the convergence tick observed more than one mount stacked at this target (an anomaly: the write path blocks it, a reconcile tolerates and surfaces it here). More than one `active` route implies the same.; `enabled`: `bool`, optional, default false
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** A single placement by `id`, or by its per-host `(host, name)` pair.\n\nLiveness is host-LOCAL to the owner; when the placement targets another host this read fetches that owner's authoritative view live over the mesh (default). An unreached owner degrades to `Unknown` rather than reporting a stale column.
-- **Callers:** generated CLI `orca storage mount detail`, MCP, `docs/dev/06-dev-mode.md`, `projects/dev/src/root_scan.rs`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/system-storage/src/storage_tools.rs (tests)`
+- **Callers:** generated CLI `orca storage mount detail`, MCP, `docs/dev/06-dev-mode.md`, dev/src/root_scan.rs (removed), inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/system-storage/src/storage_tools.rs (tests)`
 - **Status:** replaced-by shares.patch (mounts placements)
 
 ## storage.mount.create
@@ -659,7 +659,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `id`: `String`, required; `name`: `String`, required; `share`: `MountRef`, required; `host`: `MountRef`, required; `target`: `String`, required; `remount_policy`: `Option<storage::RemountPolicy>`, optional; `health`: `storage::MountHealth`, required. Last-known liveness, written by the convergence tick — the STORED value, never a live probe (the read path takes no fan-out).; `routes`: `Vec<MountRoute>`, optional. The share's canonical routes (failover candidates), each annotated with this placement's live state. **The route self-annotates `active`** — there is no separate `activeRoute` scalar. Derived read-only from the joined share; a placement owns no routes of its own. Empty if the share is gone.; `multi_mounted`: `bool`, optional, default false. Whether the convergence tick observed more than one mount stacked at this target (an anomaly: the write path blocks it, a reconcile tolerates and surfaces it here). More than one `active` route implies the same.; `enabled`: `bool`, optional, default false
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Author a new mount placement. A placement owns no routes — it references a share, whose canonical route set is the failover truth. Errors if the host already has a placement with the same `name` (`UNIQUE(host, name)`), or — the multi-mount guard — a placement already targeting the same `(host, target)`, unless `--force`.
-- **Callers:** generated CLI `orca storage mount create`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/server/src/mcp/mod.rs`, `projects/system-storage/src/storage_tools.rs (tests)`
+- **Callers:** generated CLI `orca storage mount create`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/inventory.rs (removed), `projects/server/src/mcp/mod.rs`, `projects/system-storage/src/storage_tools.rs (tests)`
 - **Status:** replaced-by shares.patch (mounts placements)
 
 ## storage.mount.delete
@@ -670,7 +670,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `id`: `String`, required; `changed`: `bool`, optional, default false
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Remove a mount placement by `id`. Idempotent — a missing id reports `changed: false`.
-- **Callers:** generated CLI `orca storage mount delete`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/system-storage/src/storage_tools.rs (tests)`
+- **Callers:** generated CLI `orca storage mount delete`, MCP, inventory-tests/tests/fixtures/server_tool_names.txt (removed), `projects/system-storage/src/storage_tools.rs (tests)`
 - **Status:** replaced-by shares.patch (mounts placements)
 
 ## storage.detail
@@ -681,5 +681,5 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Output:** `Usage` (defined outside this slice)
 - **Flags:** none (role default, not sensitive, no second factor, no dry-run, not local-only)
 - **Behaviour:** Capacity/usage for a volume on a named backend. Errors if the provider is unknown or does not advertise the `usage` capability. Object stores that cannot report usage return a documented stub from the backend — this view surfaces whatever the backend implements without special-casing any kind.
-- **Callers:** generated CLI `orca storage detail`, MCP, `docs/planned/README.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/id_args.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/system-storage/src/storage_tools.rs (tests)`
+- **Callers:** generated CLI `orca storage detail`, MCP, `docs/planned/README.md`, inventory-tests/tests/fixtures/server_tool_names.txt (removed), inventory-tests/tests/integration/id_args.rs (removed), inventory-tests/tests/integration/inventory.rs (removed), `projects/system-storage/src/storage_tools.rs (tests)`
 - **Status:** gap -> shares (list/detail/lock/unlock)

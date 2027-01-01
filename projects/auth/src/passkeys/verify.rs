@@ -399,12 +399,12 @@ pub fn register(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Counters {
+pub struct SignCounters {
     pub stored: u32,
     pub verified_here: u32,
 }
 
-impl Counters {
+impl SignCounters {
     #[must_use]
     pub const fn local(count: u32) -> Self {
         Self {
@@ -414,8 +414,8 @@ impl Counters {
     }
 }
 
-pub const fn sign_count(counters: Counters, new: u32) -> Result<(), PasskeyRefusal> {
-    let Counters {
+pub const fn sign_count(counters: SignCounters, new: u32) -> Result<(), PasskeyRefusal> {
+    let SignCounters {
         stored,
         verified_here,
     } = counters;
@@ -436,7 +436,7 @@ pub struct Assertion<'a> {
 pub fn assert(
     expected: Expected<'_>,
     key: &CredentialKey,
-    counters: Counters,
+    counters: SignCounters,
     assertion: Assertion<'_>,
 ) -> Result<Authenticated, PasskeyRefusal> {
     client_data(assertion.client_data_json, ClientDataType::Get, expected)?;

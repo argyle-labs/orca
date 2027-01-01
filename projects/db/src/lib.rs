@@ -728,9 +728,9 @@ fn declares(sql: &str, marker: &str) -> bool {
         .any(|l| l.contains(marker))
 }
 
-type Applied = HashSet<(i64, String)>;
+type AppliedMigrations = HashSet<(i64, String)>;
 
-fn applied_migrations(conn: &Connection) -> Result<Applied> {
+fn applied_migrations(conn: &Connection) -> Result<AppliedMigrations> {
     let mut stmt = conn.prepare("SELECT version, slug FROM schema_migrations")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
     Ok(rows.filter_map(std::result::Result::ok).collect())
@@ -752,7 +752,12 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
     schema_version(conn)
 }
 
-fn migrate_up(conn: &Connection, all: &[Migration], applied: &Applied, steps: usize) -> Result<()> {
+fn migrate_up(
+    conn: &Connection,
+    all: &[Migration],
+    applied: &AppliedMigrations,
+    steps: usize,
+) -> Result<()> {
     for (version, slug) in applied {
         if *version > 0 && !is_known(all, *version, slug) {
             tracing::warn!(
@@ -800,7 +805,7 @@ fn migrate_up(conn: &Connection, all: &[Migration], applied: &Applied, steps: us
 fn migrate_down(
     conn: &Connection,
     all: &[Migration],
-    applied: &Applied,
+    applied: &AppliedMigrations,
     steps: usize,
 ) -> Result<()> {
     let mut applied_sorted: Vec<&(i64, String)> = applied.iter().filter(|(v, _)| *v > 0).collect();

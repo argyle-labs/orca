@@ -720,7 +720,7 @@ fn asserted(
             challenge: &challenge,
         },
         &key,
-        verify::Counters {
+        verify::SignCounters {
             stored: u32::try_from(row.sign_count)?,
             verified_here: store::verified_here(&row.id)?.unwrap_or_default(),
         },
