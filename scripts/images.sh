@@ -16,7 +16,7 @@ usage() {
 manifest() {
   local name="$1" file="$IMAGES_DIR/$1/image.toml" line json='{}'
   local assignment='^([a-z]+) = (.+)$'
-  [[ "$name" =~ ^[a-z0-9-]+$ ]] && [ -f "$file" ] || die "no image '$name'"
+  [[ "$name" =~ ^[a-z0-9-]+$ && -f "$file" ]] || die "no image '$name'"
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     [[ "$line" =~ $assignment ]] || die "$file: cannot read '$line'"
@@ -30,7 +30,7 @@ manifest() {
       and (.binary | type == "string" and test("^orca-[a-z0-9_-]+$"))
       and (.platforms | subset(["linux/amd64"]))
       and (.outputs | subset(["oci", "rootfs"]) and index("oci") != null)
-    then {name: $name, image: (if $name == "orca" then $name else "orca-\($name)" end)} + .
+    then {name: $name, image: "orca-\($name)"} + .
     else error("keys are description, binary, platforms, outputs with known values") end' <<<"$json" ||
     die "$file is invalid"
 }
@@ -71,7 +71,7 @@ build() {
       *) usage ;;
     esac
   done
-  [ -n "$binary" ] && [ -n "$version" ] || usage
+  [[ -n "$binary" && -n "$version" ]] || usage
   [ -f "$binary" ] || die "no binary at $binary"
   require_plain_tag "$version"
   version="${version#v}"

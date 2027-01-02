@@ -1,4 +1,0 @@
-description = "orca daemon on a distroless base, running as an unprivileged user"
-binary = "orca-x86_64-unknown-linux-musl"
-platforms = ["linux/amd64"]
-outputs = ["oci"]
