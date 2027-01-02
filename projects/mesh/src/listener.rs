@@ -600,9 +600,9 @@ async fn handle_dev_disable() -> Result<MeshDevDisableResult> {
     }
 }
 
-fn remote_ok_gate(tool: &str, remote_ok: bool, required_role: &str) -> Result<bool> {
+fn remote_ok_gate(tool: &str, remote_ok: bool) -> Result<()> {
     deny_unless!(remote_ok, tool, "local_only on this peer");
-    Ok(required_role != "any")
+    Ok(())
 }
 
 const MESH_ANY_ROLE_DENY: &[&str] = SIGN_IN_TOOLS;
@@ -675,6 +675,17 @@ fn reject_remote_local_only_action(tool: &str, args: &Value) -> Result<()> {
         );
     }
     Ok(())
+}
+
+pub fn peer_gate(tool: &str, args: &Value) -> Result<&'static str> {
+    reject_remote_local_only_action(tool, args)?;
+    let required_role = remote_role_gate(
+        tool,
+        dispatch::tool_roles::known_role(tool),
+        is_mutating_tool(tool),
+    )?;
+    remote_ok_gate(tool, dispatch::remote_ok::is_allowed(tool))?;
+    Ok(required_role)
 }
 
 fn reject_insecure_secret_source(tool: &str, secure: impl FnOnce() -> Result<bool>) -> Result<()> {
@@ -872,16 +883,11 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
         .as_ref()
         .map_or((params.tool.as_str(), &params.args), |l| (l.tool, &l.args));
 
-    reject_remote_local_only_action(tool, args)?;
     reject_insecure_secret_source(tool, || db::pool::with_pooled_or_open(db::mesh::get_secure))?;
-
-    let required_role = remote_role_gate(
-        tool,
-        dispatch::tool_roles::known_role(tool),
-        is_mutating_tool(tool),
-    )?;
-    let needs_auth = remote_ok_gate(tool, dispatch::remote_ok::is_allowed(tool), required_role)?;
-    let caller = if needs_auth {
+    let required_role = peer_gate(tool, args)?;
+    let caller = if required_role == "any" {
+        None
+    } else {
         Some(db::pool::with_pooled_or_open(|conn| {
             authorize_role_gated(
                 conn,
@@ -898,8 +904,6 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
                 utils::time::now().unix_seconds(),
             )
         })?)
-    } else {
-        None
     };
 
     let ca_proven = caller.is_some() && dispatch::tool_roles::is_custody(tool);
@@ -1294,19 +1298,9 @@ mod tests {
 
     #[test]
     fn remote_ok_gate_refuses_local_only() {
-        let err = remote_ok_gate("system.dev_enable", false, "any").unwrap_err();
+        let err = remote_ok_gate("system.dev_enable", false).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains(DENIED), "got: {msg}");
-    }
-
-    #[test]
-    fn remote_ok_gate_any_role_needs_no_auth() {
-        assert!(!remote_ok_gate("fs.search", true, "any").unwrap());
-    }
-
-    #[test]
-    fn remote_ok_gate_admin_role_needs_auth() {
-        assert!(remote_ok_gate("test.gate.probe", true, "admin").unwrap());
     }
 
     #[test]
@@ -1607,12 +1601,6 @@ mod tests {
         assert!(!role_satisfies("ghost", "member"));
         assert!(!role_satisfies("ghost", "phantom"));
         assert!(!role_satisfies("admin", "phantom"));
-    }
-
-    #[test]
-    fn remote_ok_gate_local_only_takes_priority_over_role() {
-        let err = remote_ok_gate("mesh.internal", false, "admin").unwrap_err();
-        assert!(err.to_string().contains(DENIED), "got: {err}");
     }
 
     #[tokio::test]
@@ -1980,7 +1968,7 @@ mod tests {
                 utils::time::now().unix_seconds(),
             )
             .unwrap_err();
-            let local_only = remote_ok_gate(tool, false, "admin").unwrap_err();
+            let local_only = remote_ok_gate(tool, false).unwrap_err();
             let no_ca_proof =
                 authorize_as_peer(conn, tool, "admin", &mint(tool), None).unwrap_err();
             let env = mint(tool);
@@ -2205,6 +2193,97 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(err.to_string().contains(DENIED), "got: {err}");
+        });
+    }
+
+    struct SignedCall {
+        tool: &'static str,
+        args: Value,
+        role: &'static str,
+        ca_proof: bool,
+    }
+
+    async fn exec_from_peer(signer: &std::path::Path, call: SignedCall) -> Result<Value> {
+        let caller = contract::CallerIdentity {
+            user_id: "u-admin".into(),
+            username: "root".into(),
+            role: call.role.into(),
+            can_mutate: false,
+            tool_domain: None,
+        };
+        let token = crate::caller_token::mint(
+            signer,
+            &caller,
+            crate::caller_token::ExecCall {
+                tool: call.tool,
+                args: &call.args,
+            },
+            crate::caller_token::TokenHop {
+                sender: ROLE_PEER,
+                receiver: system::host_identity::machine_id(),
+            },
+            crate::caller_token::Lifetime {
+                now: utils::time::now().unix_seconds(),
+                ttl_secs: 60,
+            },
+        )?;
+        let nonce = token.binding.as_ref().unwrap().nonce.clone();
+        let proof = call
+            .ca_proof
+            .then(|| {
+                pki::sign_with_mesh_ca(
+                    &pki_dir(),
+                    &crate::exec::ca_holder_message(ROLE_PEER, &nonce),
+                )
+            })
+            .transpose()?;
+        let params = serde_json::json!({
+            "tool": call.tool,
+            "args": call.args,
+            "caller_token": token,
+            "ca_proof": proof,
+        });
+        let request = req_with_params(MESH_EXEC_METHOD, params);
+        Ok(handle_exec(request, ROLE_PEER).await?.result)
+    }
+
+    #[serial_test::serial(env)]
+    #[test]
+    fn a_peer_runs_a_system_operation_only_as_far_as_its_caller_may() {
+        let _home = system::test_env::fresh_home();
+        with_db(async {
+            let _g = crate::dispatcher::test_guard().await;
+            crate::dispatcher::reset_for_tests();
+            crate::dispatcher::install(crate::dispatcher::tests::make_ctx());
+            dispatch::init().unwrap();
+            dispatch::remote_ok::install(dispatch::local_only_names());
+            let conn = db::open_default().unwrap();
+            let signer = seed_role_peer_and_root(&conn, "super-admin");
+            drop(conn);
+            let own = system::host_identity::machine_id();
+            let restart = |role, ca_proof| SignedCall {
+                tool: "systems.restart.create",
+                args: serde_json::json!({ "id": own, "service": "demo", "dryRun": true }),
+                role,
+                ca_proof,
+            };
+            let plan = exec_from_peer(signer.path(), restart("admin", true))
+                .await
+                .unwrap();
+            assert_eq!(plan["kind"], "plan", "{plan}");
+            assert_eq!(plan[contract::plan::DRY_RUN_FIELD], true, "{plan}");
+            let rotate = SignedCall {
+                tool: "systems.rotate_ca.create",
+                args: serde_json::json!({ "id": own, "reason": "r" }),
+                role: "super-admin",
+                ca_proof: true,
+            };
+            for refused in [restart("member", true), restart("admin", false), rotate] {
+                let tool = refused.tool;
+                let err = exec_from_peer(signer.path(), refused).await.unwrap_err();
+                assert!(format!("{err:#}").contains(DENIED), "{tool}: {err:#}");
+            }
+            crate::dispatcher::reset_for_tests();
         });
     }
 

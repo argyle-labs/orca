@@ -339,6 +339,19 @@ holds `can_mutate` locally loses it over the mesh: admin-gated data-mutation
 tools that the grant would allow locally are refused when forwarded to a peer.
 Only an admin can run them across the mesh.
 
+Which operations a peer may send is part of their declaration
+([`orca-macros.md`](orca-macros.md#operations-another-system-may-run)): the
+operations of one system, under `/v1/systems/{id}`, and the few others that run
+on a named system. The sender checks the declaration before dialing, and the
+receiver checks it again together with the caller's role. These never cross the
+mesh, so run them on the system itself:
+
+- `init`, `recover` and `rejoin`, which set up the system's own mesh identity
+- secret values, sign-in and sessions
+- operations that need step-up or a second factor, such as `rotate_ca`. The
+  signed caller token does not say when the caller last re-authenticated, so
+  the receiver cannot check it
+
 ## Cert rotation
 
 Both leaf certs (peer client/server) and the mesh CA rotate. The mechanisms

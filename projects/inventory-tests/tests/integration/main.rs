@@ -34,6 +34,7 @@ mod db_latency_budget;
 mod declared_tables;
 mod id_refusal;
 mod invite_gate;
+mod mesh_relay;
 mod mesh_tier_gate;
 mod mutation_docs;
 mod registry_sets;

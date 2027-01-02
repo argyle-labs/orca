@@ -44,6 +44,16 @@ Source: `MeshView` in [`projects/mesh/src/federation/resource.rs`](../projects/m
 - `step_up(a, b)` and `second_factor(a)` at the top level put the same guards on the named `sub` actions (`OrcaUser` guards `credentials` this way).
 - The generated [`api/`](api/index.md) pages list each operation's guard.
 
+## Operations another system may run
+
+A mesh peer may call an operation only when its declaration says the operation is about one system. The sender refuses to send anything else, and the receiver refuses to run it.
+
+- `system_scoped` on a resource: the resource is a system. Its `get`, `patch` and `delete`, and every `sub`, `sublist` and `subget` under it, are callable from a peer. `list`, `create`, `upsert` and bulk patch are not.
+- `on_system` for a resource that lives on one system without being one: `verbs(list(on_system))` for a verb, `on_system(updates, files)` for named subs, and a bare `on_system` beside `sub_of` or `sublist_of`.
+- `local_only(init, recover)` keeps the named subs of a `system_scoped` resource on the system itself.
+
+Sources: `MeshInstance` in [`projects/mesh/src/lib.rs`](../projects/mesh/src/lib.rs) and `Plugin` in [`projects/system-plugins/src/plugins.rs`](../projects/system-plugins/src/plugins.rs). `#[orca::tool]` functions set `remote_ok` instead. What a peer's caller still has to prove is in [`mesh.md`](mesh.md#caller-identity-on-meshexec).
+
 ## A `table=` DB model separate from the API type
 
 ```rust

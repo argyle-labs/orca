@@ -192,9 +192,19 @@ inventory::collect!(CliOp);
 
 pub async fn exec_remote<T: OrcaToolDef>(
     peer: &str,
+    args: T::Args,
+    ctx: &ToolCtx,
+) -> Result<T::Output> {
+    const { assert!(T::REMOTE_OK, "this tool does not address a system") };
+    exec_named_peer::<T>(peer, args, ctx).await
+}
+
+async fn exec_named_peer<T: OrcaToolDef>(
+    peer: &str,
     mut args: T::Args,
     ctx: &ToolCtx,
 ) -> Result<T::Output> {
+    crate::require_relayable::<T>()?;
     let dry_run = ctx.dry_run() && (T::CORE_PLANNED || T::DRY_RUN_AWARE);
     if dry_run {
         T::neutralize_for_dry_run(&mut args);
@@ -243,6 +253,7 @@ pub async fn exec_gated<T: OrcaToolDef>(
         obj.insert(contract::plan::DRY_RUN_FIELD.to_owned(), true.into());
     }
     if let Some(peer) = peer {
+        crate::require_relayable::<T>()?;
         let svc = ctx.service::<Arc<dyn RemoteExec>>()?;
         return svc
             .exec(
@@ -446,7 +457,7 @@ pub fn run_op_with<T: OrcaTool>(
             return Ok(());
         }
         let out = if let Some(peer) = peer {
-            exec_remote::<T>(&peer, args, &ctx).await?
+            exec_named_peer::<T>(&peer, args, &ctx).await?
         } else if T::LOCAL_ONLY || !DaemonEndpoint::for_ctx(&ctx).reachable() {
             T::run(args, &ctx).await?
         } else {

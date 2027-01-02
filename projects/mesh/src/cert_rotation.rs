@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use notifications::dismissable::{RaiseInput, Severity};
+use orca::tool_registry::resource::SubPostTool;
 use rustls::pki_types::ServerName;
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -201,14 +202,7 @@ pub(crate) async fn revoke_system(peer_id: &str, ctx: &contract::ToolCtx) -> Res
             }
         };
         let args = serde_json::json!({ "subject": peer_id });
-        match crate::systems::forward::<contract::api::Mutation<crate::MeshInstance>>(
-            &id,
-            crate::systems::REVOKE_TOOL,
-            args,
-            ctx,
-        )
-        .await
-        {
+        match crate::systems::forward::<SubPostTool<crate::systems::Revoke>>(&id, args, ctx).await {
             Ok(_) => return Ok(()),
             Err(e) => last = e.context(format!("revocation via CA holder {}", holder.peer_id)),
         }
