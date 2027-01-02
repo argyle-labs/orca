@@ -1,0 +1,34 @@
+#!/sbin/openrc-run
+name="orca"
+description="orca daemon"
+command="/var/lib/orca/.local/bin/orca"
+command_args="daemon --port 12000"
+command_user="orca"
+supervisor=supervise-daemon
+pidfile="/run/orca.pid"
+output_log="/var/lib/orca/.orca/logs/daemon.stderr.log"
+error_log="/var/lib/orca/.orca/logs/daemon.stderr.log"
+export HOME="/var/lib/orca"
+depend() {
+    need net docker
+}
+
+docker_answers() {
+    timeout 5 docker version --format '{{.Server.Version}}' >/dev/null 2>&1
+}
+
+start_pre() {
+    checkpath -d -m 0750 -o orca:orca /var/lib/orca/.orca
+    checkpath -d -m 0755 -o orca:orca /var/lib/orca/.orca/logs
+    ebegin "Waiting for the docker socket to answer"
+    attempts=60
+    while ! docker_answers; do
+        attempts=$((attempts - 1))
+        if [ "$attempts" -le 0 ]; then
+            eend 1 "docker did not answer"
+            return 1
+        fi
+        sleep 1
+    done
+    eend 0
+}

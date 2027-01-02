@@ -1,0 +1,49 @@
+---
+name: Build and check an image
+description: >
+  Builds one image from images/ around a prebuilt orca binary, verified against
+  its .sha256, and runs its checks. Needs a host docker daemon and a checkout.
+
+inputs:
+  name:
+    description: Directory name under images/.
+    required: true
+  binary:
+    description: Path to the release binary; its .sha256 sits beside it.
+    required: true
+  version:
+    description: Release version, X.Y.Z or vX.Y.Z.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Verify the release binary
+      shell: bash
+      env:
+        BINARY: ${{ inputs.binary }}
+      run: |
+        set -euo pipefail
+        cd "$(dirname "$BINARY")"
+        sha256sum -c "$(basename "$BINARY").sha256"
+    - name: Install zstd
+      shell: bash
+      run: |
+        set -euo pipefail
+        command -v zstd >/dev/null && exit 0
+        sudo=()
+        [ "$(id -u)" = 0 ] || sudo=(sudo)
+        "${sudo[@]+"${sudo[@]}"}" apt-get update -qq
+        "${sudo[@]+"${sudo[@]}"}" apt-get install -y -qq --no-install-recommends zstd >/dev/null
+    - name: Build
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+        BINARY: ${{ inputs.binary }}
+        VERSION: ${{ inputs.version }}
+      run: scripts/images.sh build "$NAME" --binary "$BINARY" --version "$VERSION"
+    - name: Check
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: scripts/images.sh check "$NAME"
