@@ -1,4 +1,5 @@
 use anyhow::Result;
+use contract::OrcaError;
 use db::Conn;
 use db::consistent::{Consistent, WriteOutcome};
 use db::table::{Tx, Where};
@@ -74,6 +75,10 @@ impl std::fmt::Debug for NewUser<'_> {
 }
 
 pub fn insert(conn: &Conn, user: &NewUser<'_>) -> Result<User> {
+    insert_with_email(conn, user, None)
+}
+
+pub fn insert_with_email(conn: &Conn, user: &NewUser<'_>, email: Option<&str>) -> Result<User> {
     let NewUser {
         id,
         username,
@@ -85,10 +90,12 @@ pub fn insert(conn: &Conn, user: &NewUser<'_>) -> Result<User> {
         is_valid_username(username),
         "username may use only letters, digits, '.', '_' and '-'"
     );
-    anyhow::ensure!(
-        find_auth_by_username(conn, username)?.is_none(),
-        "a user named `{username}` already exists"
-    );
+    if find_auth_by_username(conn, username)?.is_some() {
+        return Err(
+            OrcaError::conflict(format!("a user named `{username}` already exists")).into(),
+        );
+    }
+    plausible(email)?;
     let handle = db::random::bytes::<32>()?.to_vec();
     let row = ReplicaUser {
         id: id.to_owned(),
@@ -99,11 +106,18 @@ pub fn insert(conn: &Conn, user: &NewUser<'_>) -> Result<User> {
         created_at: now.to_owned(),
         password_updated_at: now.to_owned(),
         updated_at: now.to_owned(),
-        email: None,
+        email: email.map(str::to_owned),
         disabled: false,
         user_handle: Some(handle),
     };
-    Users::insert(&row)?.require(format_args!("user `{username}`"))?;
+    let outcome = Users::insert(&row)?;
+    if outcome == WriteOutcome::Conflict {
+        return Err(OrcaError::conflict(format!(
+            "user `{username}` was not written: its name or id is already in use"
+        ))
+        .into());
+    }
+    outcome.require(format_args!("user `{username}`"))?;
     Ok(public(row))
 }
 
@@ -197,47 +211,75 @@ pub fn is_plausible_email(s: &str) -> bool {
     !local.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
 }
 
+fn plausible(email: Option<&str>) -> Result<()> {
+    anyhow::ensure!(
+        email.is_none_or(is_plausible_email),
+        "not a plausible email address"
+    );
+    Ok(())
+}
+
 pub fn set_email(conn: &Conn, id: &str, email: Option<&str>, now: &str) -> Result<bool> {
-    if let Some(addr) = email
-        && !is_plausible_email(addr)
-    {
-        anyhow::bail!("not a plausible email address");
-    }
-    rewrite(conn, id, "the email was not changed", |user| {
-        user.email = email.map(str::to_owned);
-        now.clone_into(&mut user.updated_at);
-    })
+    let edit = UserEdit {
+        email: Some(email),
+        ..UserEdit::default()
+    };
+    self::edit(conn, id, &edit, now)
 }
 
 pub const ASSIGNABLE_ROLES: &[&str] = &["read-only", "user", "admin", "super-admin"];
 
-pub fn set_role(conn: &Conn, id: &str, role: &str, now: &str) -> Result<bool> {
-    anyhow::ensure!(
-        ASSIGNABLE_ROLES.contains(&role),
-        "unknown role '{role}': must be one of {}",
-        ASSIGNABLE_ROLES.join(", ")
-    );
-    rewrite(
-        conn,
-        id,
-        "refusing to demote the last super-admin on this system",
-        |user| {
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UserEdit<'a> {
+    pub role: Option<&'a str>,
+    pub disabled: Option<bool>,
+    pub email: Option<Option<&'a str>>,
+}
+
+pub fn edit(conn: &Conn, id: &str, edit: &UserEdit<'_>, now: &str) -> Result<bool> {
+    if let Some(role) = edit.role {
+        anyhow::ensure!(
+            ASSIGNABLE_ROLES.contains(&role),
+            "unknown role '{role}': must be one of {}",
+            ASSIGNABLE_ROLES.join(", ")
+        );
+    }
+    plausible(edit.email.flatten())?;
+    let refused = if edit.disabled == Some(true) {
+        "refusing to disable the last super-admin on this system"
+    } else if edit.role.is_some() {
+        "refusing to demote the last super-admin on this system"
+    } else {
+        "the user was not changed"
+    };
+    rewrite(conn, id, refused, |user| {
+        if let Some(role) = edit.role {
             role.clone_into(&mut user.role);
-            now.clone_into(&mut user.updated_at);
-        },
-    )
+        }
+        if let Some(disabled) = edit.disabled {
+            user.disabled = disabled;
+        }
+        if let Some(email) = edit.email {
+            user.email = email.map(str::to_owned);
+        }
+        now.clone_into(&mut user.updated_at);
+    })
+}
+
+pub fn set_role(conn: &Conn, id: &str, role: &str, now: &str) -> Result<bool> {
+    let edit = UserEdit {
+        role: Some(role),
+        ..UserEdit::default()
+    };
+    self::edit(conn, id, &edit, now)
 }
 
 pub fn set_disabled(conn: &Conn, id: &str, disabled: bool, now: &str) -> Result<bool> {
-    rewrite(
-        conn,
-        id,
-        "refusing to disable the last super-admin on this system",
-        |user| {
-            user.disabled = disabled;
-            now.clone_into(&mut user.updated_at);
-        },
-    )
+    let edit = UserEdit {
+        disabled: Some(disabled),
+        ..UserEdit::default()
+    };
+    self::edit(conn, id, &edit, now)
 }
 
 pub fn count(conn: &Conn) -> Result<i64> {

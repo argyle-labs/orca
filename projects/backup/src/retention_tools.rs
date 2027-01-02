@@ -121,37 +121,34 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
         anyhow::bail!("max-mb must be a finite number, zero or positive");
     }
 
-    db::pool::Db::process().tx(|_| {
-        if args.unset {
-            hosts::host_status::set_retention_days(&local_host, None)?;
-            hosts::host_status::set_retention_max_mb(&local_host, None)?;
-            hosts::host_status::set_retention_max_rows(&local_host, None)?;
-            if args.peer.is_none() {
-                settings::delete(db::scheduler_runs::RETAIN_SETTING)?;
-                settings::delete(db::maintenance::SESSION_EVENTS_RETENTION_SETTING)?;
-            }
-        } else {
-            if let Some(d) = args.days {
-                hosts::host_status::set_retention_days(&local_host, Some(d))?;
-            }
-            if let Some(m) = args.max_mb {
-                hosts::host_status::set_retention_max_mb(&local_host, Some(m))?;
-            }
-            if let Some(r) = args.max_rows {
-                hosts::host_status::set_retention_max_rows(&local_host, Some(r))?;
-            }
-            if let Some(n) = args.scheduler_runs_per_job {
-                settings::set(db::scheduler_runs::RETAIN_SETTING, &n.to_string())?;
-            }
-            if let Some(d) = args.session_events_days {
-                settings::set(
-                    db::maintenance::SESSION_EVENTS_RETENTION_SETTING,
-                    &d.to_string(),
-                )?;
-            }
+    if args.unset {
+        hosts::host_status::set_retention_days(&local_host, None)?;
+        hosts::host_status::set_retention_max_mb(&local_host, None)?;
+        hosts::host_status::set_retention_max_rows(&local_host, None)?;
+        if args.peer.is_none() {
+            settings::delete(db::scheduler_runs::RETAIN_SETTING)?;
+            settings::delete(db::maintenance::SESSION_EVENTS_RETENTION_SETTING)?;
         }
-        Ok(())
-    })?;
+    } else {
+        if let Some(d) = args.days {
+            hosts::host_status::set_retention_days(&local_host, Some(d))?;
+        }
+        if let Some(m) = args.max_mb {
+            hosts::host_status::set_retention_max_mb(&local_host, Some(m))?;
+        }
+        if let Some(r) = args.max_rows {
+            hosts::host_status::set_retention_max_rows(&local_host, Some(r))?;
+        }
+        if let Some(n) = args.scheduler_runs_per_job {
+            settings::set(db::scheduler_runs::RETAIN_SETTING, &n.to_string())?;
+        }
+        if let Some(d) = args.session_events_days {
+            settings::set(
+                db::maintenance::SESSION_EVENTS_RETENTION_SETTING,
+                &d.to_string(),
+            )?;
+        }
+    }
 
     let effective = build_view(args.peer.clone())?;
 

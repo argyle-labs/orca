@@ -89,6 +89,9 @@ pub(crate) async fn join_offer(
     };
     install_joined_leaves(&pki_d, &r, &keys)?;
     record_joined_inviter(&pki_d, offer, &r, &dialed_addr)?;
+    if let Err(e) = crate::discovery::membership_changed(&pki_d) {
+        tracing::warn!("[mesh] accept: refreshing the discovery view after joining failed: {e:#}");
+    }
     Ok((r, dialed_addr))
 }
 

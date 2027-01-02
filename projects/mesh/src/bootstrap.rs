@@ -330,7 +330,7 @@ fn handle_request_offer(
     let conn = db::open_default()?;
     let pki_d = pki_dir();
     let mesh_ca_cert_pem = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))
-        .context("this host has no mesh CA; run `orca mesh init` first")?;
+        .with_context(|| format!("this host has no mesh CA; {}", pki::FOUND_A_MESH))?;
     let joiner_label =
         select_peer_label(&body.joiner_hostname, body.joiner_display_name.as_deref());
     admit_offer_request(&conn, &body, joiner_label)?;

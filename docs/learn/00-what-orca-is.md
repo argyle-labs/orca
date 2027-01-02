@@ -73,8 +73,11 @@ See [`../mesh.md`](../mesh.md).
 | 12000 | HTTP | REST + MCP-over-HTTP + browser UI |
 | 12443 | HTTPS | the same, with TLS |
 | 12002 | mTLS | mesh: peer dispatch and replication |
+| 12003 | TLS | join listener: pairing and re-enrolment |
+| 12004 | TLS | federation invite listener, open only during an invite |
+| 12005 | mTLS | raft: the consistent store |
 
-All three are per-host configurable. Resolution order is env var, then the DB
+The first three are per-host configurable; the last three follow the mesh port. Resolution order is env var, then the DB
 config store, then the compile-time default — so always call `http_port()`,
 never the constant. That precedence (`projects/db/src/ports.rs`) is a pattern
 you will meet again: **env overrides DB overrides default**, repo-wide.

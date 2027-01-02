@@ -460,7 +460,7 @@ impl SubResource for MeshInit {
     }
 }
 
-fn found() -> Result<MeshFounding> {
+pub fn found() -> Result<MeshFounding> {
     let pki = crate::pki_dir();
     let founder = system::host_identity::machine_id().to_owned();
     pki::init_mesh_ca(&pki, &founder)?;
@@ -470,6 +470,7 @@ fn found() -> Result<MeshFounding> {
         db::mesh::set_secure(conn, true)?;
         db::mesh::set_mesh_id(conn, &mesh_id)
     })?;
+    crate::discovery::membership_changed(&pki)?;
     Ok(MeshFounding {
         mesh_id,
         founder,

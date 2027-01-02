@@ -1141,13 +1141,24 @@ fn spawn_discovery_refresher(
     endpoints
 }
 
+fn register_first_user_store(pki_dir: &std::path::Path, env: &contract::config::OrcaEnv) {
+    let runtime = tokio::runtime::Handle::current();
+    let (pki_dir, env) = (pki_dir.to_path_buf(), env.clone());
+    auth::bootstrap::make_store_ready_with(move || {
+        runtime.block_on(consistent::start_for_first_user(&pki_dir, &env))
+    });
+}
+
 async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::OrcaEnv) {
     if let Err(e) = mesh::reset_if_stale_mesh_identity(pki_dir) {
         tracing::warn!("[mesh] mesh leaf reconcile failed: {e:#}");
     }
 
     let endpoints = spawn_discovery_refresher(pki_dir, env);
-    consistent::start(pki_dir, env).await;
+    register_first_user_store(pki_dir, env);
+    if let Err(e) = consistent::start(pki_dir, env).await {
+        tracing::warn!("[raft] consistent store not started: {e:#}");
+    }
     match mesh::mdns::build_advertisement(pki_dir, db::ports::mesh_port(), endpoints) {
         Ok(ad) => {
             let reconciled = db::pool::Db::process().write(|conn| {

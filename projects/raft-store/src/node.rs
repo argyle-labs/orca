@@ -222,6 +222,10 @@ impl RaftNode {
     async fn verified(&self, nodes: &BTreeMap<NodeId, MeshNode>) -> BTreeMap<NodeId, MeshNode> {
         let mut admitted = BTreeMap::new();
         for (id, node) in nodes {
+            if *id == self.handler.raft_id() {
+                admitted.insert(*id, node.clone());
+                continue;
+            }
             match self.handler.verify_member(*id, node).await {
                 Ok(()) => {
                     admitted.insert(*id, node.clone());

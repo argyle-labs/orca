@@ -232,7 +232,7 @@ enum AdminAction {
     )]
     UnitMigrate,
     #[command(
-        about = "Apply the mesh-port firewall as root: reads a JSON `MeshFirewallIntent` (mesh port, listen addresses, admitted peers) from stdin, capped in size, and replaces the `inet orca_mesh` nftables table so only admitted peers reach the mesh port. Invoked by the daemon via `sudo -n`; never exposed over REST/MCP/peer."
+        about = "Apply the mesh firewall as root: reads a JSON `MeshFirewallIntent` (mesh and raft ports, listen addresses, admitted peers) from stdin, capped in size, and replaces the `inet orca_mesh` nftables table so only admitted peers reach those ports. Invoked by the daemon via `sudo -n`; never exposed over REST/MCP/peer."
     )]
     MeshFirewallApply,
     #[command(

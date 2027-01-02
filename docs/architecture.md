@@ -191,8 +191,10 @@ the call fails and is ignored, and there is nothing to clear.
 | 12002 | mTLS | Mesh (peer-to-peer dispatch + replication) |
 | 12003 | TLS | Join listener (mesh port + 1): pairing and re-enrolment |
 | 12004 | TLS | Federation invite listener (mesh port + 2), open only during an invite |
+| 12005 | mTLS | Raft, the consistent store (mesh port + 3) |
 
-All three are per-host configurable. Resolution precedence
+HTTP, HTTPS and the mesh port are per-host configurable; the last three follow
+the mesh port by the offsets in `db::ports::MeshSidePort`. Resolution precedence
 (`projects/db/src/ports.rs`): env (`ORCA_HTTP_PORT` / `ORCA_HTTPS_PORT` /
 `ORCA_MESH_PORT`), then the DB config store (`config_rows[noun="ports",
 name="rest"]`), then the compile-time

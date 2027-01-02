@@ -5,6 +5,7 @@ mod daemon_signal_tests {
         contract::bin_exe!(nextest_bin_exe_orca, "orca").expect("test environment")
     }
 
+    use db::ports::MeshSidePort;
     use std::path::Path;
     use std::time::{Duration, Instant};
     use tempfile::tempdir;
@@ -97,24 +98,299 @@ mod daemon_signal_tests {
         }
     }
 
-    #[test]
-    fn daemon_sigusr1_parks_sigusr2_reclaims_sigterm_exits() {
-        let tmpdir = tempdir().expect("tempdir");
-        let home = tmpdir.path().to_str().unwrap();
-        let state_path = tmpdir.path().join(".orca/state.json");
+    #[derive(Clone, Copy)]
+    struct Ports {
+        http: u16,
+        https: u16,
+        mesh: u16,
+    }
 
+    fn free_ports() -> Ports {
+        let start = 20_000 + u16::try_from(std::process::id() % 1_200).unwrap_or(0) * 10;
+        let free = |port: u16| std::net::TcpListener::bind(("0.0.0.0", port)).is_ok();
+        let first = (start..32_000)
+            .step_by(10)
+            .find(|first| (*first..first + 6).all(free))
+            .expect("six free ports in a row");
+        Ports {
+            http: first,
+            https: first + 1,
+            mesh: first + 2,
+        }
+    }
+
+    fn start_daemon(home: &Path, ports: Ports) -> DaemonGuard {
+        let log = std::fs::File::create(home.join("daemon.log")).expect("create daemon log");
         let child = utils::command::new(orca_bin())
             .env("HOME", home)
             .env("CARGO_TARGET_TMPDIR", env!("CARGO_TARGET_TMPDIR"))
-            .env("ORCA_HOME", tmpdir.path().join(".orca"))
+            .env("ORCA_HOME", home.join(".orca"))
             .env_remove(utils::home::ENV_ORCA_DB_PATH)
-            .env("ORCA_HTTPS_PORT", TEST_HTTPS_PORT.to_string())
-            .args(["daemon", "--port", &TEST_HTTP_PORT.to_string()])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .env("ORCA_HTTPS_PORT", ports.https.to_string())
+            .env("ORCA_MESH_PORT", ports.mesh.to_string())
+            .args(["daemon", "--port", &ports.http.to_string()])
+            .stdout(log.try_clone().expect("share daemon log"))
+            .stderr(log)
             .spawn()
             .expect("failed to spawn orca daemon");
-        let mut guard = DaemonGuard(child);
+        DaemonGuard(child)
+    }
+
+    struct FreshSystem {
+        daemon: DaemonGuard,
+        home: tempfile::TempDir,
+        url: String,
+        mesh_port: u16,
+    }
+
+    impl FreshSystem {
+        async fn start() -> Self {
+            let home = tempdir().expect("tempdir");
+            let ports = free_ports();
+            let mut system = Self {
+                daemon: start_daemon(home.path(), ports),
+                url: format!("http://127.0.0.1:{}", ports.http),
+                mesh_port: ports.mesh,
+                home,
+            };
+            system.wait_until_serving().await;
+            system
+        }
+
+        async fn wait_until_serving(&mut self) {
+            let watch = StateDirWatch::on(&self.state().join("state.json"));
+            let deadline = Instant::now() + TIMEOUT;
+            while self.call("GET", "/api/health", None, None).await.is_none() {
+                if let Ok(Some(status)) = self.daemon.0.try_wait() {
+                    panic!("daemon exited ({status}): {}", self.log());
+                }
+                assert!(Instant::now() < deadline, "not serving: {}", self.log());
+                watch.next_change();
+            }
+        }
+
+        fn state(&self) -> std::path::PathBuf {
+            self.home.path().join(".orca")
+        }
+
+        fn log(&self) -> String {
+            [
+                self.home.path().join("daemon.log"),
+                self.state().join("logs/daemon.jsonl"),
+            ]
+            .iter()
+            .filter_map(|path| std::fs::read_to_string(path).ok())
+            .collect()
+        }
+
+        fn token(&self) -> String {
+            std::fs::read_to_string(self.state().join("bootstrap-token")).expect("bootstrap token")
+        }
+
+        async fn call(
+            &self,
+            method: &str,
+            path: &str,
+            bearer: Option<&str>,
+            body: Option<utils::json::JsonRpcValue>,
+        ) -> Option<(u16, utils::json::JsonRpcValue)> {
+            let mut request = net::http::shared()
+                .request_str(method, format!("{}{path}", self.url))
+                .expect("http method")
+                .max_attempts(1);
+            if let Some(bearer) = bearer {
+                request = request.bearer(bearer);
+            }
+            if let Some(body) = body {
+                request = request.json(body);
+            }
+            let reply = request.send_raw().await.ok()?;
+            let body = serde_json::from_slice(&reply.body).unwrap_or_default();
+            Some((reply.status, body))
+        }
+
+        async fn bootstrap(&self, token: &str, username: &str) -> (u16, utils::json::JsonRpcValue) {
+            let path = format!("/v1/users/{}/bootstrap", utils::id::new());
+            let body = serde_json::json!({
+                "token": token,
+                "username": username,
+                "password": PASSWORD,
+            });
+            self.call("POST", &path, None, Some(body))
+                .await
+                .expect("the daemon answers")
+        }
+
+        async fn sign_in(&self, username: &str) -> String {
+            let body = serde_json::json!({
+                "kind": "client",
+                "client": "test",
+                "username": username,
+                "password": PASSWORD,
+            });
+            let (status, session) = self
+                .call("POST", "/v1/sessions", None, Some(body))
+                .await
+                .expect("the daemon answers");
+            assert_eq!(status, 200, "{session}");
+            session["value"]["token"]
+                .as_str()
+                .expect("a client session carries its token")
+                .to_owned()
+        }
+
+        async fn listed(&self, path: &str, bearer: &str) -> Vec<utils::json::JsonRpcValue> {
+            let (status, page) = self
+                .call("GET", path, Some(bearer), None)
+                .await
+                .expect("the daemon answers");
+            assert_eq!(status, 200, "{page}");
+            page["items"].as_array().expect("a page").clone()
+        }
+
+        async fn readable_paths(&self, bearer: &str) -> Vec<String> {
+            let (status, spec) = self
+                .call("GET", "/v1/openapi.json", Some(bearer), None)
+                .await
+                .expect("the daemon answers");
+            assert_eq!(status, 200, "{spec}");
+            let systems = self.listed("/v1/systems", bearer).await;
+            let own = systems[0]["id"].as_str().expect("a system has an id");
+            spec["paths"]
+                .as_object()
+                .expect("the spec lists its paths")
+                .iter()
+                .filter(|(path, methods)| path.starts_with("/v1/") && methods.get("get").is_some())
+                .map(|(path, _)| path.replace("/v1/systems/{id}", &format!("/v1/systems/{own}")))
+                .filter(|path| !path.contains('{'))
+                .collect()
+        }
+
+        fn is_bound(&self, side: MeshSidePort) -> bool {
+            std::net::TcpListener::bind(("127.0.0.1", side.beside(self.mesh_port))).is_err()
+        }
+
+        fn has_founded_a_mesh(&self) -> bool {
+            let ca = pki::mesh_ca_cert_path(&self.state().join("pki"));
+            assert_eq!(ca.exists(), self.state().join("raft/log.db").exists());
+            ca.exists()
+        }
+    }
+
+    const PASSWORD: &str = "correct horse battery";
+    const NEEDS_A_QUERY: [(&str, u16); 1] = [("/v1/releases", 400)];
+
+    #[tokio::test]
+    async fn a_fresh_system_answers_every_list_and_every_page_about_itself() {
+        let system = FreshSystem::start().await;
+        let (status, body) = system.bootstrap(&system.token(), "root").await;
+        assert_eq!(status, 200, "{body}");
+        let bearer = system.sign_in("root").await;
+        let paths = system.readable_paths(&bearer).await;
+        for (path, _) in NEEDS_A_QUERY {
+            assert!(paths.iter().any(|p| p == path), "{path} is not in the spec");
+        }
+        let mut failures = Vec::new();
+        for path in paths {
+            let expected = NEEDS_A_QUERY
+                .iter()
+                .find(|(needy, _)| *needy == path)
+                .map_or(200, |(_, status)| *status);
+            match system.call("GET", &path, Some(&bearer), None).await {
+                Some((status, _)) if status == expected => {}
+                Some((status, body)) => failures.push(format!("{path}: {status} {body}")),
+                None => failures.push(format!("{path}: no answer")),
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        let meshes = system.listed("/v1/meshes", &bearer).await;
+        assert_eq!(meshes.len(), 1, "{meshes:?}");
+    }
+
+    #[tokio::test]
+    async fn raft_leaves_the_join_port_free() {
+        let system = FreshSystem::start().await;
+        let (status, body) = system.bootstrap(&system.token(), "root").await;
+        assert_eq!(status, 200, "{body}");
+        assert!(system.is_bound(MeshSidePort::Raft));
+        assert!(!system.is_bound(MeshSidePort::Join));
+    }
+
+    #[tokio::test]
+    async fn a_fresh_system_signs_up_its_first_user_over_http() {
+        let system = FreshSystem::start().await;
+        assert!(!system.has_founded_a_mesh());
+        let (status, body) = system.bootstrap(&system.token(), "root").await;
+        assert_eq!(status, 200, "{body}\n{}", system.log());
+        assert_eq!(body["value"]["role"], "super-admin", "{body}");
+        assert!(system.has_founded_a_mesh());
+        let bearer = system.sign_in("root").await;
+        assert_eq!(system.listed("/v1/systems", &bearer).await.len(), 1);
+        assert!(
+            !system.log().contains("already installed"),
+            "{}",
+            system.log()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wrong_bootstrap_token_founds_nothing() {
+        let system = FreshSystem::start().await;
+        let (status, body) = system.bootstrap("orca_boot_wrong", "root").await;
+        assert_eq!(status, 403, "{body}");
+        assert!(!system.has_founded_a_mesh());
+        assert!(!system.state().join("raft").exists());
+        let (_, signup) = system
+            .call("GET", "/v1/signup", None, None)
+            .await
+            .expect("the daemon answers");
+        assert_eq!(signup["reason"], "bootstrap", "{signup}");
+    }
+
+    #[tokio::test]
+    async fn concurrent_first_signups_found_one_mesh_and_one_super_admin() {
+        let system = FreshSystem::start().await;
+        let token = system.token();
+        let names = ["root0", "root1", "root2", "root3"];
+        let replies = tokio::join!(
+            system.bootstrap(&token, names[0]),
+            system.bootstrap(&token, names[1]),
+            system.bootstrap(&token, names[2]),
+            system.bootstrap(&token, names[3]),
+        );
+        let replies = <[_; 4]>::from(replies);
+        let winners: Vec<&str> = names
+            .into_iter()
+            .zip(&replies)
+            .filter(|(_, (status, _))| *status == 200)
+            .map(|(name, _)| name)
+            .collect();
+        let [winner] = winners.as_slice() else {
+            panic!("{replies:?}\n{}", system.log());
+        };
+        assert!(
+            replies
+                .iter()
+                .all(|(status, _)| [200, 403].contains(status)),
+            "{replies:?}"
+        );
+        let bearer = system.sign_in(winner).await;
+        assert_eq!(system.listed("/v1/users", &bearer).await.len(), 1);
+        assert_eq!(system.listed("/v1/systems", &bearer).await.len(), 1);
+        assert_eq!(system.log().matches("founded a mesh").count(), 1);
+    }
+
+    #[test]
+    fn daemon_sigusr1_parks_sigusr2_reclaims_sigterm_exits() {
+        let tmpdir = tempdir().expect("tempdir");
+        let state_path = tmpdir.path().join(".orca/state.json");
+
+        let ports = Ports {
+            http: TEST_HTTP_PORT,
+            https: TEST_HTTPS_PORT,
+            mesh: free_ports().mesh,
+        };
+        let mut guard = start_daemon(tmpdir.path(), ports);
 
         let pid = wait_for_mode(&mut guard.0, &state_path, DaemonMode::Daemon);
 

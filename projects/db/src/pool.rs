@@ -360,7 +360,7 @@ impl Db {
             Ok(nested) => return nested,
             Err(unstarted) => unstarted,
         };
-        if OPEN_TRANSACTION.with(|open| open.borrow().is_some()) {
+        if transaction_is_open() {
             return in_transaction(&*checkout(&target)?, f);
         }
         let _open = OpenTransaction::install(target.clone(), checkout(&target)?);
@@ -388,6 +388,10 @@ impl Drop for OpenTransaction {
         let released = OPEN_TRANSACTION.with(|open| open.borrow_mut().take());
         drop(released);
     }
+}
+
+pub(crate) fn transaction_is_open() -> bool {
+    OPEN_TRANSACTION.with(|open| open.borrow().is_some())
 }
 
 fn on_open_transaction<F, R>(

@@ -760,25 +760,34 @@ fn issue_mesh_client_cert(
     Ok(())
 }
 
+pub const FOUND_A_MESH: &str =
+    "sign up the first user, or as a super admin run `orca systems init create --id <id>`";
+
 pub fn load_mesh_server(pki_dir: &Path) -> Result<NodeBundle> {
     Ok(NodeBundle {
-        cert_pem: read_pki_file(mesh_server_cert_path(pki_dir))
-            .context("mesh server cert not found — run `orca mesh init`")?,
-        key_pem: read_key_file(mesh_server_key_path(pki_dir))
-            .context("mesh server key not found — run `orca mesh init`")?,
-        ca_cert_pem: read_pki_file(mesh_ca_cert_path(pki_dir))
-            .context("mesh CA cert not found — run `orca mesh init`")?,
+        cert_pem: read_pki_file(mesh_server_cert_path(pki_dir)).with_context(|| {
+            format!("mesh server cert not found — this system is in no mesh; {FOUND_A_MESH}")
+        })?,
+        key_pem: read_key_file(mesh_server_key_path(pki_dir)).with_context(|| {
+            format!("mesh server key not found — this system is in no mesh; {FOUND_A_MESH}")
+        })?,
+        ca_cert_pem: read_pki_file(mesh_ca_cert_path(pki_dir)).with_context(|| {
+            format!("mesh CA cert not found — this system is in no mesh; {FOUND_A_MESH}")
+        })?,
     })
 }
 
 pub fn load_mesh_client(pki_dir: &Path) -> Result<NodeBundle> {
     Ok(NodeBundle {
-        cert_pem: read_pki_file(mesh_client_cert_path(pki_dir))
-            .context("mesh client cert not found — run `orca mesh init`")?,
-        key_pem: read_key_file(mesh_client_key_path(pki_dir))
-            .context("mesh client key not found — run `orca mesh init`")?,
-        ca_cert_pem: read_pki_file(mesh_ca_cert_path(pki_dir))
-            .context("mesh CA cert not found — run `orca mesh init`")?,
+        cert_pem: read_pki_file(mesh_client_cert_path(pki_dir)).with_context(|| {
+            format!("mesh client cert not found — this system is in no mesh; {FOUND_A_MESH}")
+        })?,
+        key_pem: read_key_file(mesh_client_key_path(pki_dir)).with_context(|| {
+            format!("mesh client key not found — this system is in no mesh; {FOUND_A_MESH}")
+        })?,
+        ca_cert_pem: read_pki_file(mesh_ca_cert_path(pki_dir)).with_context(|| {
+            format!("mesh CA cert not found — this system is in no mesh; {FOUND_A_MESH}")
+        })?,
     })
 }
 

@@ -13,7 +13,7 @@ leave, and the security model.
 
 | You want to | Run |
 |---|---|
-| Start a brand-new mesh (one-time, on the "first" host) | `orca mesh init` |
+| Start a brand-new mesh (one-time, on the "first" host) | Sign up the [first user](auth.md#first-user), or as a signed-in super admin `orca systems init create --id <this-id>` |
 | See what's on the network | `orca mesh discover` |
 | See incoming pairing offers on this host | `orca mesh pending` |
 | Accept an offer | `orca systems accept create --id <this-id> --code <6-char-code>` |
@@ -226,7 +226,7 @@ nonce with the mesh CA key; a bare "has key" reply is not enough. A grant must
 be relayed by the secure member that issued it. Rotating the mesh CA
 invalidates every grant still in flight, since grants are verified against the
 current CA cert; re-run `promote` after a rotation.
-`orca mesh init` makes the first host secure.
+Founding a mesh, by the first user's sign-up or `orca systems init create --id <id>`, makes that host secure.
 
 ## Leaving the mesh
 
@@ -427,6 +427,9 @@ the holders. It is skipped while a previous CA is still in its overlap.
   `meshes/{id}/invite` window is outstanding, pinned to the invite's expected
   remote CA fingerprint; it takes only the first handshake and closes on redeem
   or expiry. Linked meshes then use the mesh port.
+- **Raft port** (mesh port + 3). The consistent store's mTLS transport
+  ([`raft-store.md`](raft-store.md)); the mesh firewall admits the same peers
+  to it as to the mesh port.
 - `mesh/exec` dispatches in-process through the shared `ToolCtx` the daemon
   installs at startup. There is no loopback HTTP hop and no token
   impersonation; authorization is the caller's role, not the relaying peer's.
@@ -464,10 +467,11 @@ limit. It lives in `wire::mesh_frame::json` and is deleted in N+2.
 - Sources from a linked mesh get a federation acceptor that trusts only the
   CA fingerprints `federation::admitted_peers()` admits; they may send only
   `mesh/federation` frames.
-- The reconcile loop keeps a firewall in step with the roster: an allow and a
-  deny rule through every registered `rules` provider (the router), and the
-  `inet orca_mesh` nftables table through the root helper
-  `orca admin mesh-firewall-apply`, which takes a `MeshFirewallIntent`. The
+- The reconcile loop keeps a firewall on the mesh and raft ports in step with
+  the roster: an allow and a deny rule through every registered `rules`
+  provider (the router), and the `inet orca_mesh` nftables table through the
+  root helper `orca admin mesh-firewall-apply`, which takes a
+  `MeshFirewallIntent`. The
   router rules rely on providers applying the allow before the deny; the
   OPNsense order is verified during its plugin cutover.
 - `GET /v1/systems/{id}` on the answering system carries `transport`: listener state,
@@ -505,7 +509,7 @@ resolve candidates for an operator; discovery never admits a peer.
 A mesh is identified by `mesh_id` and `mesh_fp` together, never by name. Two
 adverts with the same `mesh_id` but different `mesh_fp` are different meshes.
 
-* `orca mesh init` mints a UUIDv7 `mesh_id`; a joiner stores the id its
+* Founding a mesh mints a UUIDv7 `mesh_id`; a joiner stores the id its
   inviter sends.
 * A CA-key holder with no valid id derives one from the mesh CA (UUIDv7 from
   the CA's issue time, random bits from the CA fingerprint) and stores it.

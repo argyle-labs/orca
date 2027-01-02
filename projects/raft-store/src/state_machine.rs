@@ -7,7 +7,9 @@ use db::table::TableRow;
 use futures_util::{Stream, TryStreamExt};
 use openraft::storage::{EntryResponder, RaftSnapshotBuilder, RaftStateMachine};
 use openraft::{EntryPayload, OptionalSend};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -235,7 +237,8 @@ impl StateMachine {
         max_sessions: u32,
         tables: ConsistentTables,
     ) -> anyhow::Result<Self> {
-        let conn = open()?;
+        let mut conn = open()?;
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         let reader = open()?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(db::consistent::IMPORTED)?;
@@ -515,6 +518,7 @@ impl Writer {
                 .join(", ")
         );
         Self::attached(&self.conn, file, |conn| {
+            let batched = conn.unchecked_transaction()?;
             for row in &batch.rows {
                 anyhow::ensure!(
                     row.len() == columns.len(),
@@ -528,7 +532,7 @@ impl Writer {
                         row.iter().cloned().map(rusqlite::types::Value::from),
                     ))?;
             }
-            Ok(())
+            Ok(batched.commit()?)
         })
     }
 }
@@ -741,6 +745,24 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn an_apply_takes_the_write_lock_before_it_reads() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("state.db");
+        let other = Connection::open(&db)?;
+        other.execute_batch(crate::probe::SCHEMA)?;
+        other.busy_timeout(std::time::Duration::ZERO)?;
+        let open: crate::node::Opener = Arc::new(move || Ok(Connection::open(&db)?));
+        let mut state = StateMachine::open(&open, dir.path(), 16, ConsistentTables::default())?;
+        let writer = Arc::get_mut(&mut state.writer)
+            .context("state machine shared")?
+            .get_mut();
+        let apply = writer.conn.transaction()?;
+        assert!(other.execute_batch("BEGIN IMMEDIATE").is_err());
+        drop(apply);
+        Ok(other.execute_batch("BEGIN IMMEDIATE")?)
+    }
+
     #[tokio::test]
     async fn a_snapshot_at_rest_is_sealed_with_the_host_key() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -777,6 +799,10 @@ mod tests {
         assert_eq!(probe.rows.len(), 1);
         let staged = dir.path().join("staged.db");
         state.stage_begin(&staged).await?;
+        let mut torn = probe.clone();
+        torn.rows.push(Vec::new());
+        assert!(state.stage_rows(&staged, &torn).await.is_err());
+        assert!(state.batch(&staged, 0, 0).await?.is_none());
         for batch in &sent {
             state.stage_rows(&staged, batch).await?;
         }

@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use anyhow::Result;
 use db::table::{Table, in_transaction};
@@ -8,6 +9,22 @@ use utils::hash;
 const TOKEN_PREFIX: &str = "orca_boot_";
 const TOKEN_FILE: &str = "bootstrap-token";
 const ONLY: i64 = 1;
+
+type MakeReady = Box<dyn Fn() -> Result<()> + Send + Sync>;
+
+static STORE_FOR_FIRST_USER: OnceLock<MakeReady> = OnceLock::new();
+
+pub fn make_store_ready_with(make_ready: impl Fn() -> Result<()> + Send + Sync + 'static) {
+    if STORE_FOR_FIRST_USER.set(Box::new(make_ready)).is_err() {
+        tracing::warn!("the store for the first user is already registered");
+    }
+}
+
+pub(crate) fn make_store_ready() -> Result<()> {
+    STORE_FOR_FIRST_USER
+        .get()
+        .map_or(Ok(()), |make_ready| make_ready())
+}
 
 #[orca::object(table = "bootstrap_token")]
 #[derive(Debug, Clone)]
@@ -23,8 +40,12 @@ fn token_hash(token: &str) -> String {
     hash::sha256_hex(token.as_bytes())
 }
 
+fn no_user_exists() -> Result<bool> {
+    Ok(db::pool::Db::process().read(identities::users::count)? == 0)
+}
+
 pub fn issue(now_ms: i64) -> Result<Option<String>> {
-    if db::pool::Db::process().read(identities::users::count)? > 0 {
+    if !no_user_exists()? {
         return Ok(None);
     }
     let mut raw = [0u8; 32];
@@ -60,9 +81,10 @@ pub(crate) fn forget_token_file() {
 
 pub(crate) fn claim(token: &str, now_ms: i64) -> Result<bool> {
     in_transaction(|tx| {
-        let open = tx
-            .get::<BootstrapToken, _>(&ONLY)?
-            .is_some_and(|row| row.used_at.is_none() && row.token_hash == token_hash(token));
+        let open = no_user_exists()?
+            && tx
+                .get::<BootstrapToken, _>(&ONLY)?
+                .is_some_and(|row| row.used_at.is_none() && row.token_hash == token_hash(token));
         if open {
             tx.update::<BootstrapToken, _>(
                 &ONLY,
@@ -73,5 +95,21 @@ pub(crate) fn claim(token: &str, now_ms: i64) -> Result<bool> {
             )?;
         }
         Ok(open)
+    })
+}
+
+pub(crate) fn release(token: &str) -> Result<()> {
+    in_transaction(|tx| {
+        if no_user_exists()?
+            && let Some(row) = tx
+                .get::<BootstrapToken, _>(&ONLY)?
+                .filter(|row| row.token_hash == token_hash(token))
+        {
+            tx.upsert(&BootstrapToken {
+                used_at: None,
+                ..row
+            })?;
+        }
+        Ok(())
     })
 }

@@ -36,7 +36,7 @@ static INVITE_ATTEMPTS: LazyLock<auth::throttle::InviteThrottle> =
 
 pub(crate) static INVITE: WindowedSurface = WindowedSurface {
     name: "federation-invite",
-    port_offset: 2,
+    port: db::ports::MeshSidePort::FederationInvite,
     wake: &INVITE_WAKE,
     attempts: &INVITE_ATTEMPTS,
     always_open: false,

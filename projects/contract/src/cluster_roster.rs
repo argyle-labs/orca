@@ -75,11 +75,8 @@ impl ClusterRoster for AggregateClusterRoster {
         #[cfg(feature = "in-process")]
         {
             let cached = CLUSTERS.read("all", list_clusters_live).await;
-            let clusters = cached
-                .value
-                .as_deref()
-                .ok_or_else(|| cached.missing("cluster roster"))?;
-            Ok(clusters.clone())
+            let clusters = cached.listed(backends().is_empty(), "cluster roster")?;
+            Ok(clusters.to_vec())
         }
         #[cfg(not(feature = "in-process"))]
         {

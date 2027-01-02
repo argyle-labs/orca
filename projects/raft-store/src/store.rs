@@ -179,6 +179,14 @@ impl ConsistentStore {
             .await
     }
 
+    pub async fn wait_until_led(&self, members: Members, within: Duration) -> anyhow::Result<()> {
+        self.reconcile(members).await?;
+        let node = Arc::clone(&self.node);
+        self.bridge
+            .run(async move { node.wait_for_leader(within, |_| true).await.map(drop) })
+            .await
+    }
+
     pub async fn shutdown(self) -> anyhow::Result<()> {
         let node = Arc::clone(&self.node);
         drop(self.client);

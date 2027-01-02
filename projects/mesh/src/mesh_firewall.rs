@@ -3,6 +3,7 @@ use std::net::IpAddr;
 use contract::network::{
     PeerKind, ResolvedTrafficRule, TrafficRule, TrafficRuleKind, TrafficRulePeer,
 };
+use db::ports::MeshSidePort;
 
 use crate::admission::{AdmittedPeers, admitted_peers};
 
@@ -10,23 +11,27 @@ pub const MAX_ALLOWED_PEERS: usize = 4096;
 
 #[orca::object(
     eq,
-    description = "The firewall this system wants on its mesh port: only `allow` reaches `port` on `listen`."
+    description = "The firewall this system wants on its mesh and raft ports: only `allow` reaches `ports` on `listen`."
 )]
 pub struct MeshFirewallIntent {
-    pub port: u16,
+    pub ports: Vec<u16>,
     pub listen: Vec<IpAddr>,
     pub allow: Vec<IpAddr>,
 }
 
 #[must_use]
-pub fn intent_for(peers: &AdmittedPeers, mut listen: Vec<IpAddr>, port: u16) -> MeshFirewallIntent {
+pub fn intent_for(
+    peers: &AdmittedPeers,
+    mut listen: Vec<IpAddr>,
+    mesh_port: u16,
+) -> MeshFirewallIntent {
     listen.sort_unstable();
     listen.dedup();
     let mut allow: Vec<IpAddr> = peers.addrs().filter(|ip| !listen.contains(ip)).collect();
     allow.sort_unstable();
     allow.dedup();
     MeshFirewallIntent {
-        port,
+        ports: vec![mesh_port, MeshSidePort::Raft.beside(mesh_port)],
         listen,
         allow,
     }
@@ -57,7 +62,7 @@ pub fn router_rules(intent: &MeshFirewallIntent, system: &str) -> [ResolvedTraff
         kind,
         from,
         to: to.clone(),
-        ports: vec![intent.port],
+        ports: intent.ports.clone(),
     };
     [
         ResolvedTrafficRule {
@@ -101,7 +106,7 @@ mod tests {
             "10.0.0.2".parse().unwrap(),
         ]);
         let intent = intent_for(&peers, vec!["10.0.0.2".parse().unwrap()], 12000);
-        assert_eq!(intent.port, 12000);
+        assert_eq!(intent.ports, [12000, 12003]);
         assert_eq!(intent.listen, vec!["10.0.0.2".parse::<IpAddr>().unwrap()]);
         assert_eq!(
             intent.allow,
@@ -112,6 +117,8 @@ mod tests {
         );
         let [allow, deny] = router_rules(&intent, "nas");
         assert_eq!(allow.rule.kind, TrafficRuleKind::Allow);
+        assert_eq!(allow.rule.ports, intent.ports);
+        assert_eq!(deny.rule.ports, intent.ports);
         assert_eq!(allow.from_addresses, vec!["10.0.0.5", "10.0.0.7"]);
         assert_eq!(deny.rule.kind, TrafficRuleKind::Deny);
         assert!(deny.from_addresses.is_empty());

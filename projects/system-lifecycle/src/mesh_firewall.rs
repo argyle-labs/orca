@@ -39,7 +39,8 @@ fn elements(addrs: impl Iterator<Item = IpAddr>) -> String {
 pub fn render_nft(intent: &MeshFirewallIntent) -> String {
     let v4 = elements(intent.allow.iter().copied().filter(IpAddr::is_ipv4));
     let v6 = elements(intent.allow.iter().copied().filter(IpAddr::is_ipv6));
-    let port = intent.port;
+    let ports: Vec<String> = intent.ports.iter().map(u16::to_string).collect();
+    let ports = ports.join(", ");
     let mut out = format!("table inet {TABLE}\ndelete table inet {TABLE}\ntable inet {TABLE} {{\n");
     _ = writeln!(out, "\tset peers4 {{ type ipv4_addr;{v4} }}");
     _ = writeln!(out, "\tset peers6 {{ type ipv6_addr;{v6} }}");
@@ -48,17 +49,17 @@ pub fn render_nft(intent: &MeshFirewallIntent) -> String {
         "\tchain input {{\n\
          \t\ttype filter hook input priority filter - 10; policy accept;\n\
          \t\tiifname \"lo\" accept\n\
-         \t\tip saddr @peers4 tcp dport {port} accept\n\
-         \t\tip6 saddr @peers6 tcp dport {port} accept\n\
-         \t\ttcp dport {port} drop\n\
+         \t\tip saddr @peers4 tcp dport {{ {ports} }} accept\n\
+         \t\tip6 saddr @peers6 tcp dport {{ {ports} }} accept\n\
+         \t\ttcp dport {{ {ports} }} drop\n\
          \t}}\n}}\n"
     );
     out
 }
 
 fn validate(intent: &MeshFirewallIntent) -> Result<(), String> {
-    if intent.port == 0 {
-        return Err("the mesh port must be set".to_owned());
+    if intent.ports.is_empty() || intent.ports.contains(&0) {
+        return Err("the mesh ports must be set".to_owned());
     }
     if intent.allow.len() > MAX_ALLOWED_PEERS {
         return Err(format!("at most {MAX_ALLOWED_PEERS} admitted peers"));
@@ -171,7 +172,7 @@ mod tests {
 
     fn intent(allow: &[&str]) -> MeshFirewallIntent {
         MeshFirewallIntent {
-            port: 12000,
+            ports: vec![12000, 12003],
             listen: vec!["10.0.20.2".parse().unwrap()],
             allow: allow.iter().map(|a| a.parse().unwrap()).collect(),
         }
@@ -182,8 +183,8 @@ mod tests {
         let script = render_nft(&intent(&["10.0.20.5", "fd00::7"]));
         assert!(script.contains("set peers4 { type ipv4_addr; elements = { 10.0.20.5 }; }"));
         assert!(script.contains("set peers6 { type ipv6_addr; elements = { fd00::7 }; }"));
-        assert!(script.contains("ip saddr @peers4 tcp dport 12000 accept"));
-        assert!(script.contains("tcp dport 12000 drop"));
+        assert!(script.contains("ip saddr @peers4 tcp dport { 12000, 12003 } accept"));
+        assert!(script.contains("tcp dport { 12000, 12003 } drop"));
         assert!(script.starts_with("table inet orca_mesh\ndelete table inet orca_mesh\n"));
     }
 
@@ -191,13 +192,13 @@ mod tests {
     fn an_empty_roster_still_closes_the_port() {
         let script = render_nft(&intent(&[]));
         assert!(script.contains("set peers4 { type ipv4_addr; }"));
-        assert!(script.contains("tcp dport 12000 drop"));
+        assert!(script.contains("tcp dport { 12000, 12003 } drop"));
     }
 
     #[test]
     fn a_malformed_intent_is_refused() {
         let mut bad = intent(&[]);
-        bad.port = 0;
+        bad.ports = vec![12000, 0];
         assert!(validate(&bad).is_err());
         assert!(validate(&intent(&["10.0.0.1"])).is_ok());
     }

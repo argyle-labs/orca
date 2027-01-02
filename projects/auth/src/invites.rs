@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use contract::grants::GrantDef;
-use db::table::{Json, Table, Where, in_transaction};
+use db::table::{Json, Table, Tx, Where, in_transaction};
 use rand::Rng;
 use utils::hash;
 
@@ -392,6 +392,62 @@ pub struct Redeemed {
     pub device_access: Option<DeviceAccess>,
 }
 
+pub(crate) fn username_taken(username: &str) -> Result<bool> {
+    Ok(db::pool::Db::process()
+        .read(|c| identities::users::find_auth_by_username(c, username))?
+        .is_some())
+}
+
+fn claim_use(
+    token: &str,
+    username: &str,
+    user_id: &str,
+    now_ms: i64,
+) -> Result<(Invite, &'static str)> {
+    in_transaction(|tx| {
+        let invite = open_invite(token, now_ms)?.ok_or(RedeemError::Invalid)?;
+        let role = role_of(&invite.grants.0).ok_or(RedeemError::Invalid)?;
+        if !creator_still_outranks(creator_role(&invite.created_by)?.as_deref(), role) {
+            return Err(RedeemError::Invalid.into());
+        }
+        if username_taken(username)? {
+            return Err(RedeemError::UsernameTaken.into());
+        }
+        count_use(tx, &invite.id, invite.uses + 1)?;
+        tx.insert(&InviteRedemption {
+            invite_id: invite.id.clone(),
+            user_id: user_id.to_owned(),
+            username: username.to_owned(),
+            redeemed_at: now_ms,
+        })?;
+        Ok((invite, role))
+    })
+}
+
+fn count_use(tx: Tx<'_>, invite_id: &str, uses: u32) -> Result<bool> {
+    tx.update::<Invite, _>(
+        invite_id,
+        &InviteChanges {
+            uses: Some(uses),
+            ..InviteChanges::default()
+        },
+    )
+}
+
+fn release_use(invite_id: &str, user_id: &str) -> Result<()> {
+    in_transaction(|tx| {
+        if db::pool::Db::process()
+            .read(|c| identities::users::find_by_id(c, user_id))?
+            .is_none()
+            && tx.delete::<InviteRedemption, _>(&(invite_id, user_id))?
+            && let Some(invite) = tx.get::<Invite, _>(invite_id)?
+        {
+            count_use(tx, invite_id, invite.uses.saturating_sub(1))?;
+        }
+        Ok(())
+    })
+}
+
 pub fn redeem(
     token: &str,
     username: &str,
@@ -400,42 +456,33 @@ pub fn redeem(
     if !identities::users::is_valid_username(username) {
         return Err(RedeemError::InvalidUsername);
     }
-    let (invite, user) = in_transaction(|tx| {
-        let invite = open_invite(token, now_ms)?.ok_or(RedeemError::Invalid)?;
-        let role = role_of(&invite.grants.0).ok_or(RedeemError::Invalid)?;
-        if !creator_still_outranks(creator_role(&invite.created_by)?.as_deref(), role) {
-            return Err(RedeemError::Invalid.into());
-        }
-        tx.update::<Invite, _>(
-            &invite.id,
-            &InviteChanges {
-                uses: Some(invite.uses + 1),
-                ..InviteChanges::default()
+    let user_id = utils::id::new();
+    let (invite, role) = claim_use(token, username, &user_id, now_ms)?;
+    let created = db::pool::Db::process().write(|c| {
+        identities::users::insert(
+            c,
+            &identities::users::NewUser {
+                id: &user_id,
+                username,
+                password_hash: identities::users::NO_LOCAL_PASSWORD,
+                role,
+                now: &rfc3339_from_millis(now_ms),
             },
-        )?;
-        let user = db::pool::Db::process().write(|c| {
-            if identities::users::find_auth_by_username(c, username)?.is_some() {
-                return Err(RedeemError::UsernameTaken.into());
+        )
+    });
+    let user = match created {
+        Ok(user) => user,
+        Err(e) => {
+            if let Err(e) = release_use(&invite.id, &user_id) {
+                tracing::error!(invite_id = %invite.id, "an invite use was spent but no user was created: {e:#}");
             }
-            identities::users::insert(
-                c,
-                &identities::users::NewUser {
-                    id: &utils::id::new(),
-                    username,
-                    password_hash: identities::users::NO_LOCAL_PASSWORD,
-                    role,
-                    now: &rfc3339_from_millis(now_ms),
-                },
-            )
-        })?;
-        tx.insert(&InviteRedemption {
-            invite_id: invite.id.clone(),
-            user_id: user.id.clone(),
-            username: user.username.clone(),
-            redeemed_at: now_ms,
-        })?;
-        Ok((invite, user))
-    })?;
+            return Err(if username_taken(username)? {
+                RedeemError::UsernameTaken
+            } else {
+                e.into()
+            });
+        }
+    };
     tracing::info!(target: "audit", invite_id = %invite.id, user_id = %user.id, username = %user.username, "invite redeemed");
     let email = match SendTo::from_columns(invite.send_to_kind.as_deref(), invite.send_to) {
         Some(SendTo::Email { address }) => Some(address),
@@ -720,6 +767,28 @@ mod tests {
             ));
             assert_eq!(open_invite(&token, now()).unwrap().unwrap().uses, 0);
             redeem(&token, "erin2", now()).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_failed_user_creation_gives_the_use_back() {
+        with_db(|| {
+            let token = seed(&["role:user"], 1, now() + HOUR_MS);
+            let sql = |batch: &str| {
+                db::pool::Db::process()
+                    .write(|c| Ok(c.execute_batch(batch)?))
+                    .unwrap();
+            };
+            sql("CREATE TRIGGER refuse_users BEFORE INSERT ON users
+                 BEGIN SELECT RAISE(ABORT, 'refused by the test'); END");
+            assert!(matches!(
+                redeem(&token, "ivy", now()),
+                Err(RedeemError::Db(_))
+            ));
+            let invite = &list().unwrap()[0];
+            assert_eq!((invite.uses, invite.redemptions.len()), (0, 0));
+            sql("DROP TRIGGER refuse_users");
+            redeem(&token, "ivy", now()).unwrap();
         });
     }
 
