@@ -20,6 +20,17 @@ RUN cargo chef prepare --recipe-path /recipe.json
 FROM scratch AS recipe-json
 COPY --from=planner /recipe.json /recipe.json
 
+FROM chef AS deps-key-build
+COPY . .
+RUN --mount=type=cache,from=chef,source=/usr/local/cargo/registry,target=/usr/local/cargo/registry \
+    --mount=type=bind,from=deps-image-action,target=/deps-image-action \
+    bash /deps-image-action/deps-key.sh \
+      "--target x86_64-unknown-linux-gnu" \
+      "--target x86_64-unknown-linux-musl" > /deps-key.txt
+
+FROM scratch AS deps-key
+COPY --from=deps-key-build /deps-key.txt /deps-key.txt
+
 FROM chef AS recipe
 ARG BASE
 COPY --from=planner /recipe.json /recipe.json

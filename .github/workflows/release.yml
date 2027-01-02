@@ -70,6 +70,7 @@ jobs:
           tag: ${{ steps.pick.outputs.tag }}
           extra-tags: ${{ steps.pick.outputs.seed-tag }}
           file: .github/ci-deps/Dockerfile
+          build-cache: 'false'
           build-args: |
             BASE=${{ steps.pick.outputs.base }}
             COOK=release-cook
@@ -319,7 +320,7 @@ jobs:
         working-directory: projects/eslint-config
         shell: bash
         env:
-          NPM_TOKEN: ${{ secrets.CI_REGISTRY_TOKEN }}
+          NPM_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.CI_REGISTRY_TOKEN }}
         run: |
           set -euo pipefail
           npm ci
