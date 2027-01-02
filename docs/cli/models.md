@@ -82,6 +82,23 @@ Set fields of models; `dryRun` returns the plan.
 | `--enabled` | `true \| false` | no |  |  |
 | `--api-key` | `API_KEY` | no |  | A new API key; an empty value removes the stored key. Write-only: it is never returned. |
 
+## `orca models watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--name` | `NAME` | no |  |  |
+| `--provider` | `backend \| lmstudio \| ollama \| agent-host \| unknown` | no |  |  |
+| `--is-default` | `true \| false` | no |  |  |
+| `--enabled` | `true \| false` | no |  |  |
+| `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
+| `--sort` | `name \| provider \| created-at` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh

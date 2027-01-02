@@ -4493,6 +4493,7 @@ dependencies = [
  "orca-system-storage",
  "orca-tls",
  "orca-tool-registry",
+ "orca-topology",
  "orca-utils",
  "orca-views",
  "orca-wire",
@@ -4843,6 +4844,21 @@ dependencies = [
  "serde_path_to_error",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "orca-topology"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "orca",
+ "orca-contract",
+ "orca-db",
+ "orca-inventory",
+ "orca-system-services",
+ "orca-system-storage",
+ "orca-utils",
+ "orca-workspace-hack",
 ]
 
 [[package]]

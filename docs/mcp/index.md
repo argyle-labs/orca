@@ -65,6 +65,11 @@ operation in its row; the MCP input is that operation's request body.
 | [`automations_get`](automations.md) | Read automations. | `GET /v1/automations/{id}` |
 | [`automations_list`](automations.md) | List automations: paged, searchable, filterable and sortable. | `GET /v1/automations` |
 | [`automations_patch`](automations.md) | Set fields of automations; `dryRun` returns the plan. | `PATCH /v1/automations/{id}` |
+| [`backups_get`](backups.md) | Read backups. | `GET /v1/backups/{id}` |
+| [`backups_list`](backups.md) | List backups: paged, searchable, filterable and sortable. | `GET /v1/backups` |
+| [`backups_restore_create`](backups.md) | Record one of the restore of backups by `id`. | `POST /v1/backups/{id}/restore` |
+| [`backups_run_create`](backups.md) | Record one of the run of backups by `id`. | `POST /v1/backups/{id}/run` |
+| [`backups_runs_list`](backups.md) | List the runs of one of backups by `id`, paged. | `GET /v1/backups/{id}/runs` |
 | [`certs_create`](certs.md) | Create certs; `dryRun` returns the plan. | `POST /v1/certs` |
 | [`certs_get`](certs.md) | Read certs. | `GET /v1/certs/{id}` |
 | [`certs_list`](certs.md) | List certs: paged, searchable, filterable and sortable. | `GET /v1/certs` |
@@ -105,6 +110,13 @@ operation in its row; the MCP input is that operation's request body.
 | [`models_get`](models.md) | Read models. | `GET /v1/models/{id}` |
 | [`models_list`](models.md) | List models: paged, searchable, filterable and sortable. | `GET /v1/models` |
 | [`models_patch`](models.md) | Set fields of models; `dryRun` returns the plan. | `PATCH /v1/models/{id}` |
+| [`mounts_bulk_patch`](mounts.md) | Plan a PATCH of every mounts a filter matches, then apply the plan by `planId`. | `PATCH /v1/mounts` |
+| [`mounts_create`](mounts.md) | Create mounts; `dryRun` returns the plan. | `POST /v1/mounts` |
+| [`mounts_delete`](mounts.md) | Delete mounts; `dryRun` returns the plan. | `DELETE /v1/mounts/{id}` |
+| [`mounts_get`](mounts.md) | Read mounts. | `GET /v1/mounts/{id}` |
+| [`mounts_list`](mounts.md) | List mounts: paged, searchable, filterable and sortable. | `GET /v1/mounts` |
+| [`mounts_patch`](mounts.md) | Set fields of mounts; `dryRun` returns the plan. | `PATCH /v1/mounts/{id}` |
+| [`mounts_remount_create`](mounts.md) | Record one of the remount of mounts by `id`. | `POST /v1/mounts/{id}/remount` |
 | [`networks_bulk_patch`](networks.md) | Plan a PATCH of every networks a filter matches, then apply the plan by `planId`. | `PATCH /v1/networks` |
 | [`networks_create`](networks.md) | Create networks; `dryRun` returns the plan. | `POST /v1/networks` |
 | [`networks_delete`](networks.md) | Delete networks; `dryRun` returns the plan. | `DELETE /v1/networks/{id}` |
@@ -176,6 +188,8 @@ operation in its row; the MCP input is that operation's request body.
 | [`storage.replication.delete`](storage.md) | Remove a registered storage.replication endpoint. Idempotent. | — |
 | [`storage.replication.list`](storage.md) | List registered storage.replication endpoints. | — |
 | [`storage.replication.update`](storage.md) | Modify an existing storage.replication endpoint. PATCH semantics — must already exist. | — |
+| [`storage_get`](storage.md) | Read storage. | `GET /v1/storage/{id}` |
+| [`storage_list`](storage.md) | List storage: paged, searchable, filterable and sortable. | `GET /v1/storage` |
 | [`systems_accept_create`](systems.md) | Record one of the accept of systems by `id`. | `POST /v1/systems/{id}/accept` |
 | [`systems_arm_create`](systems.md) | Record one of the arm of systems by `id`. | `POST /v1/systems/{id}/arm` |
 | [`systems_bulk_patch`](systems.md) | Plan a PATCH of every systems a filter matches, then apply the plan by `planId`. | `PATCH /v1/systems` |
@@ -222,6 +236,8 @@ operation in its row; the MCP input is that operation's request body.
 | [`titles_get`](titles.md) | Read titles. | `GET /v1/titles/{id}` |
 | [`titles_list`](titles.md) | List titles: paged, searchable, filterable and sortable. | `GET /v1/titles` |
 | [`titles_patch`](titles.md) | Set fields of titles; `dryRun` returns the plan. | `PATCH /v1/titles/{id}` |
+| [`topology_get`](topology.md) | Read topology. | `GET /v1/topology/{id}` |
+| [`topology_list`](topology.md) | List topology: paged, searchable, filterable and sortable. | `GET /v1/topology` |
 | [`unit.identity.detail`](unit.md) | Detail for a single unit.identity endpoint. | — |
 | [`unit.identity.list`](unit.md) | List registered unit.identity endpoints. | — |
 | [`users_bootstrap_create`](users.md) | Record one of the bootstrap of users by `id`. | `POST /v1/users/{id}/bootstrap` |

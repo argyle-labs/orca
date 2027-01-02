@@ -55,6 +55,21 @@ Set fields of releases; `dryRun` returns the plan.
 | `--state` | `prerelease \| stable` | no |  |  |
 | `--approval-id` | `APPROVAL_ID` | no |  | The granted approval for this host, repository and tag; `stable` is refused without one. |
 
+## `orca releases watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--host` | `HOST` | no |  |  |
+| `--repo-url` | `REPO_URL` | no |  |  |
+| `--stage` | `draft \| prerelease \| stable` | no |  |  |
+| `--sort` | `host \| tag` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh

@@ -1,0 +1,8 @@
+{
+  "RecoverOutcome.errors": "0.2.28",
+  "RecoverOutcome.no_stale_found": "0.2.28",
+  "RecoverOutcome.recovered": "0.2.28",
+  "RecoverOutcome.remounted": "0.2.28",
+  "RecoverOutcome.still_missing": "0.2.28",
+  "RecoverOutcome.still_stale": "0.2.28"
+}

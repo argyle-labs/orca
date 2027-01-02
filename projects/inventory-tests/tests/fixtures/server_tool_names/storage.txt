@@ -1,3 +1,5 @@
+storage.get
+storage.list
 storage.replication.create
 storage.replication.delete
 storage.replication.list

@@ -38,7 +38,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `GET /v1/activities/{id}` | built |  |
 | `PATCH /v1/activities/{id}` | built |  |
 | `POST /v1/activities` | planned | backup.run, backup.check, backup.restore, backup.sync, backup.verify, db.update, reclaim.plan, reclaim.apply |
-| `GET /v1/activities?watch=true` | planned | config.source.event.list |
+| `GET /v1/activities?watch=true` | built | config.source.event.list |
 
 ### agents
 
@@ -58,7 +58,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `PATCH /v1/alerts` | built |  |
 | `GET /v1/alerts/{id}` | built |  |
 | `PATCH /v1/alerts/{id}` | built |  |
-| `GET /v1/alerts?watch=true` | planned | disk.guard.config.upsert, security.scan, system.refusal_detail |
+| `GET /v1/alerts?watch=true` | built | disk.guard.config.upsert, security.scan, system.refusal_detail |
 
 ### approvals
 
@@ -91,6 +91,16 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `PATCH /v1/automations/{id}` | built |  |
 | `DELETE /v1/automations/{id}` | built |  |
 | `POST /v1/automations/{id}/run` | planned | schedule.create |
+
+### backups
+
+| Endpoint | CutoverStatus | Absorbs |
+|---|---|---|
+| `GET /v1/backups` | built |  |
+| `GET /v1/backups/{id}` | built |  |
+| `POST /v1/backups/{id}/restore` | built |  |
+| `POST /v1/backups/{id}/run` | built |  |
+| `GET /v1/backups/{id}/runs` | built |  |
 
 ### certs
 
@@ -178,6 +188,18 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `GET /v1/models/{id}` | built |  |
 | `PATCH /v1/models/{id}` | built |  |
 | `DELETE /v1/models/{id}` | built |  |
+
+### mounts
+
+| Endpoint | CutoverStatus | Absorbs |
+|---|---|---|
+| `GET /v1/mounts` | built |  |
+| `POST /v1/mounts` | built |  |
+| `PATCH /v1/mounts` | built |  |
+| `GET /v1/mounts/{id}` | built |  |
+| `PATCH /v1/mounts/{id}` | built |  |
+| `DELETE /v1/mounts/{id}` | built |  |
+| `POST /v1/mounts/{id}/remount` | built |  |
 
 ### networks
 
@@ -359,6 +381,13 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `DELETE /v1/specs/{id}` | planned | spec.delete |
 | `GET /v1/specs/{id}/graphql` | planned | spec.detail |
 
+### storage
+
+| Endpoint | CutoverStatus | Absorbs |
+|---|---|---|
+| `GET /v1/storage` | built |  |
+| `GET /v1/storage/{id}` | built |  |
+
 ### systems
 
 | Endpoint | CutoverStatus | Absorbs |
@@ -418,6 +447,13 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `POST /v1/titles/{id}/dedupe` | planned | media.library.dedupe |
 | `POST /v1/titles/{id}/renumber` | planned | media.series.renumber |
 
+### topology
+
+| Endpoint | CutoverStatus | Absorbs |
+|---|---|---|
+| `GET /v1/topology` | built |  |
+| `GET /v1/topology/{id}` | built |  |
+
 ### tunnels
 
 | Endpoint | CutoverStatus | Absorbs |
@@ -454,6 +490,12 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `GET /v1/users/{id}/credentials` | planned | account.credential.overview |
 | `POST /v1/users/{id}/credentials/{credential}/reveal` | planned | account.credential.reveal |
 | `POST /v1/users/{id}/credentials/{credential}/rotate` | planned | account.credential.rotate |
+
+### views
+
+| Endpoint | CutoverStatus | Absorbs |
+|---|---|---|
+| `GET /v1/views` | built |  |
 
 ### vpn-sessions
 

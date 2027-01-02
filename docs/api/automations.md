@@ -21,6 +21,7 @@ List automations: paged, searchable, filterable and sortable.
 | `q` | query | `string or null` | no | Server-side search text. |
 | `filter` | query | `object` | no | Which automations a list returns. |
 | `sort` | query | `Sort_for_AutomationSortKey or null` | no |  |
+| `watch` | query | `boolean` | no |  |
 
 #### Response 200 (`Page_for_AutomationItem`)
 

@@ -9,7 +9,7 @@ use contract::resource::{
 use contract::{OrcaError, Remediation, Severity, ToolCtx};
 use plugin_toolkit::storage::{MountHealth, RecoverOutcome, RemountPolicy};
 use utils::BoxFuture;
-use utils::id::Id;
+use utils::id::StoredId;
 
 use crate::mounts::{EndpointRow, OptionsDrift, endpoint_db};
 
@@ -24,7 +24,7 @@ const PROBE_BUDGET: Duration = Duration::from_secs(5);
     sub(remount = MountRemount),
 )]
 pub struct MountItem {
-    pub id: Id,
+    pub id: StoredId,
     #[orca(filter, sort(default), search)]
     pub name: String,
     #[orca(filter)]
@@ -47,8 +47,6 @@ pub struct MountItem {
     pub active_route: Option<String>,
     #[orca(optional)]
     pub active_options: Option<String>,
-    pub drifted: bool,
-    pub multi_mounted: bool,
     #[orca(filter(on = state, name = health, ty = HealthState))]
     pub health: Health,
 }
@@ -56,7 +54,7 @@ pub struct MountItem {
 #[orca::object(args, no_default, description = "Address a mount by id.")]
 pub struct MountKey {
     #[arg(long)]
-    pub id: Id,
+    pub id: StoredId,
 }
 
 #[orca::object(args, no_default, description = "A new mount.")]
@@ -214,7 +212,7 @@ fn item(row: EndpointRow, shares: &std::collections::HashMap<String, String>) ->
     let health = Health::of(findings(&row, observed));
     MountItem {
         share_name: shares.get(&row.share_id).cloned(),
-        id: Id::stored(row.id),
+        id: StoredId::stored(row.id),
         name: row.name,
         share_id: row.share_id,
         host: row.host,
@@ -225,13 +223,11 @@ fn item(row: EndpointRow, shares: &std::collections::HashMap<String, String>) ->
         observed,
         active_route: row.active_route,
         active_options: row.active_options,
-        drifted: row.drift.is_drifted(),
-        multi_mounted: row.multi_mounted,
         health,
     }
 }
 
-fn row_of(id: &Id) -> anyhow::Result<EndpointRow> {
+fn row_of(id: &StoredId) -> anyhow::Result<EndpointRow> {
     endpoint_db::get_by_id(id.as_str())?.ok_or_else(|| {
         OrcaError::not_found(format!("no mount has the id `{id}`"))
             .with_code("mounts.not_found")
@@ -454,8 +450,16 @@ impl SubResource for MountRemount {
                     "remount",
                 ));
             }
-            let value = crate::autofs::recover(&[row.target], PROBE_BUDGET).await;
-            Ok(Mutation::Applied { value })
+            let swept = crate::autofs::recover(&[row.target], PROBE_BUDGET).await;
+            Ok(Mutation::Applied {
+                value: RecoverOutcome {
+                    recovered: swept.recovered,
+                    still_stale: swept.still_stale,
+                    errors: swept.errors,
+                    no_stale_found: swept.no_stale_found,
+                    ..RecoverOutcome::default()
+                },
+            })
         })
     }
 }
@@ -475,6 +479,7 @@ mod tests {
 
     fn with_db(f: impl AsyncFnOnce()) {
         let dir = tempfile::tempdir().unwrap();
+        drop(system::host_identity::init(dir.path()));
         db::consistent::testing::solo();
         db::with_fragment_db(&dir.path().join("placements.db"), || {
             tokio::runtime::Builder::new_current_thread()
@@ -520,7 +525,9 @@ mod tests {
     fn applied<T: std::fmt::Debug>(m: Mutation<T>) -> T {
         match m {
             Mutation::Applied { value } => value,
-            other => panic!("expected applied, got {other:?}"),
+            other @ (Mutation::Plan { .. } | Mutation::Unknown) => {
+                panic!("expected applied, got {other:?}")
+            }
         }
     }
 
@@ -631,7 +638,7 @@ mod tests {
             assert_eq!(mount.observed, MountHealth::Unknown);
             assert_eq!(kinds(&mount), vec!["unobserved"]);
             let refused =
-                MountRemount::post(MountKey { id: mount.id }, Singleton, &ctx(false)).await;
+                MountRemount::post(MountKey { id: mount.id }, Singleton {}, &ctx(false)).await;
             assert!(refused.is_err());
         });
     }

@@ -2,6 +2,7 @@ workloads.devices.create
 workloads.exec.create
 workloads.files.create
 workloads.get
+workloads.harden.create
 workloads.list
 workloads.logs.list
 workloads.packages.create

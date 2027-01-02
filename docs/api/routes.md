@@ -237,6 +237,20 @@ Delete routes; `dryRun` returns the plan.
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
+### `views_handler`
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/views` | `views_handler` | — |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `default` | views_handler | `` |
+
 ## Types
 
 ### `BulkFilter_for_RouteFilter`

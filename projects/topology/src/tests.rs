@@ -84,7 +84,7 @@ fn has_edge(node: &TopologyNode, kind: TopologyEdgeKind, to: &str) -> bool {
 
 #[test]
 fn every_source_becomes_a_node() {
-    let nodes = graph(fleet());
+    let nodes = graph(&fleet());
     assert_eq!(nodes.len(), 9);
     assert_eq!(node(&nodes, "workload:thor").kind, TopologyNodeKind::System);
     assert_eq!(
@@ -96,7 +96,7 @@ fn every_source_becomes_a_node() {
 
 #[test]
 fn workloads_run_on_their_parent_and_belong_to_the_nearest_system() {
-    let nodes = graph(fleet());
+    let nodes = graph(&fleet());
     let plex = node(&nodes, "workload:plex");
     assert!(has_edge(plex, TopologyEdgeKind::RunsOn, "workload:freyr"));
     assert_eq!(plex.system.as_deref(), Some("thor"));
@@ -108,7 +108,7 @@ fn workloads_run_on_their_parent_and_belong_to_the_nearest_system() {
 
 #[test]
 fn addresses_place_nodes_on_networks() {
-    let nodes = graph(fleet());
+    let nodes = graph(&fleet());
     assert_eq!(node(&nodes, "workload:thor").networks, vec!["servers"]);
     assert_eq!(node(&nodes, "workload:plex").networks, vec!["media"]);
     assert!(has_edge(
@@ -120,7 +120,7 @@ fn addresses_place_nodes_on_networks() {
 
 #[test]
 fn routes_shares_and_endpoints_link_to_their_owners() {
-    let nodes = graph(fleet());
+    let nodes = graph(&fleet());
     let route = node(&nodes, "route:plex");
     assert!(has_edge(
         route,
@@ -146,7 +146,7 @@ fn routes_shares_and_endpoints_link_to_their_owners() {
 
 #[test]
 fn status_and_findings_come_from_the_source() {
-    let nodes = graph(fleet());
+    let nodes = graph(&fleet());
     let freyr = node(&nodes, "workload:freyr");
     assert_eq!(freyr.status, HealthState::Degraded);
     assert_eq!(freyr.findings, 2);
@@ -154,7 +154,7 @@ fn status_and_findings_come_from_the_source() {
 
 #[test]
 fn filters_select_by_system_and_network() {
-    let nodes = graph(fleet());
+    let nodes = graph(&fleet());
     let on_thor: Vec<&str> = nodes
         .iter()
         .filter(|n| on_system(n, "thor"))
@@ -191,7 +191,7 @@ fn a_parent_cycle_does_not_hang() {
         ],
         ..Sources::default()
     };
-    assert!(graph(sources).iter().all(|n| n.system.is_none()));
+    assert!(graph(&sources).iter().all(|n| n.system.is_none()));
 }
 
 #[test]

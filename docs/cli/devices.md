@@ -56,6 +56,24 @@ Set fields of devices; `dryRun` returns the plan.
 | `--id` | `ID` | yes |  |  |
 | `--claimed-by` | `CLAIMED_BY` | no |  | The id of the user who owns the device; an empty value releases it. |
 
+## `orca devices watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--name` | `NAME` | no |  |  |
+| `--kind` | `network \| client \| compute \| storage \| sensor \| light \| switch \| media \| peripheral \| unknown` | no |  |  |
+| `--mac` | `MAC` | no |  |  |
+| `--ip` | `IP` | no |  |  |
+| `--area` | `AREA` | no |  |  |
+| `--claimed-by` | `CLAIMED_BY` | no |  |  |
+| `--sort` | `name \| kind` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh

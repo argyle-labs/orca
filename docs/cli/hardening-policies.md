@@ -43,6 +43,19 @@ Create or replace hardening-policies by its natural key; `dryRun` returns the pl
 | `--name` | `NAME` | no |  | The class or member name; absent for `fleet`. |
 | `--policy` | `POLICY` | yes |  |  |
 
+## `orca hardening-policies watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--level` | `fleet \| class \| member` | no |  |  |
+| `--sort` | `id \| updated-at` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh

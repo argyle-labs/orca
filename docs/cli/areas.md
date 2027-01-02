@@ -74,6 +74,22 @@ Set fields of areas; `dryRun` returns the plan.
 | `--kind` | `home \| floor \| room \| unknown` | no |  |  |
 | `--parent` | `PARENT` | no |  | The parent's name; an empty value removes it. |
 
+## `orca areas watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--name` | `NAME` | no |  |  |
+| `--kind` | `home \| floor \| room \| unknown` | no |  |  |
+| `--parent-id` | `PARENT_ID` | no |  | Only the areas directly inside this one. |
+| `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
+| `--sort` | `name \| kind` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh

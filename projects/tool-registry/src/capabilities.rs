@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::resource::rest_routes;
-use crate::{CallerGrant, ToolRequirement, authorize};
+use crate::{CallerGrant, authorize};
 
 #[orca_macros::object(
     eq,
@@ -27,12 +27,7 @@ pub struct ResourceCapability {
 #[must_use]
 pub fn capabilities(caller: CallerGrant<'_>) -> Vec<ResourceCapability> {
     let mut by_resource: BTreeMap<&str, BTreeMap<&str, OperationCapability>> = BTreeMap::new();
-    for route in rest_routes().filter(|route| {
-        authorize(
-            caller,
-            ToolRequirement::new(route.role, route.data_mutation),
-        )
-    }) {
+    for route in rest_routes().filter(|route| authorize(caller, route.requirement)) {
         by_resource
             .entry(route.resource)
             .or_default()
@@ -85,10 +80,7 @@ mod tests {
         for role in ["any", "read-only", "user", "admin", "super-admin"] {
             let granted = tools(role);
             for route in rest_routes() {
-                let allowed = authorize(
-                    CallerGrant::new(role, false),
-                    ToolRequirement::new(route.role, route.data_mutation),
-                );
+                let allowed = authorize(CallerGrant::new(role, false), route.requirement);
                 assert_eq!(
                     granted.iter().any(|t| t == route.tool),
                     allowed,

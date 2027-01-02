@@ -1,0 +1,12 @@
+{
+  "StorageItem.availableBytes": "0.2.28",
+  "StorageItem.capabilities": "0.2.28",
+  "StorageItem.endpoint": "0.2.28",
+  "StorageItem.health": "0.2.28",
+  "StorageItem.id": "0.2.28",
+  "StorageItem.kind": "0.2.28",
+  "StorageItem.name": "0.2.28",
+  "StorageItem.totalBytes": "0.2.28",
+  "StorageItem.usedBytes": "0.2.28",
+  "StorageItem.volumes": "0.2.28"
+}

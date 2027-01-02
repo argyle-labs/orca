@@ -84,15 +84,15 @@ fn node_id(kind: TopologyNodeKind, id: &str) -> String {
     format!("{prefix}:{id}")
 }
 
-fn edge(kind: TopologyEdgeKind, to: String) -> TopologyEdge {
+const fn edge(kind: TopologyEdgeKind, to: String) -> TopologyEdge {
     TopologyEdge { kind, to }
 }
 
-fn link(resource: TopologyResource, id: &str) -> Option<TopologyLink> {
-    Some(TopologyLink {
+fn link(resource: TopologyResource, id: &str) -> TopologyLink {
+    TopologyLink {
         resource,
         id: id.to_owned(),
-    })
+    }
 }
 
 fn within(subnet: &str, address: &str) -> bool {
@@ -163,8 +163,202 @@ fn system_of(workloads: &HashMap<&str, &WorkloadFact>, id: &str) -> Option<Strin
     None
 }
 
+fn workload_nodes(
+    sources: &Sources,
+    by_id: &HashMap<&str, &WorkloadFact>,
+    lan_of: &HashMap<&str, &str>,
+) -> Vec<TopologyNode> {
+    sources
+        .workloads
+        .iter()
+        .map(|workload| {
+            let kind = if workload.member {
+                TopologyNodeKind::System
+            } else {
+                TopologyNodeKind::Workload
+            };
+            let networks = networks_of(
+                &sources.networks,
+                workload
+                    .addresses
+                    .iter()
+                    .map(String::as_str)
+                    .chain(lan_of.get(workload.id.as_str()).copied()),
+            );
+            let mut edges: Vec<TopologyEdge> = workload
+                .parent
+                .iter()
+                .filter(|p| by_id.contains_key(p.as_str()))
+                .map(|p| {
+                    edge(
+                        TopologyEdgeKind::RunsOn,
+                        node_id(TopologyNodeKind::Workload, p),
+                    )
+                })
+                .collect();
+            edges.extend(network_edges(&networks));
+            if workload.member {
+                edges.extend(
+                    sources
+                        .shares
+                        .iter()
+                        .filter(|s| s.hosts.contains(&workload.name))
+                        .map(|s| {
+                            edge(
+                                TopologyEdgeKind::Mounts,
+                                node_id(TopologyNodeKind::Share, &s.id),
+                            )
+                        }),
+                );
+            }
+            TopologyNode {
+                id: node_id(kind, &workload.id),
+                kind,
+                name: workload.name.clone(),
+                status: workload.status,
+                findings: workload.findings,
+                system: system_of(by_id, &workload.id),
+                networks,
+                vlan: None,
+                link: Some(link(TopologyResource::Workloads, &workload.id)),
+                edges,
+            }
+        })
+        .collect()
+}
+
+fn route_nodes(sources: &Sources, by_id: &HashMap<&str, &WorkloadFact>) -> Vec<TopologyNode> {
+    sources
+        .routes
+        .iter()
+        .map(|route| {
+            let networks = networks_of(&sources.networks, route.lan.as_deref().into_iter());
+            let mut edges = vec![edge(
+                TopologyEdgeKind::Publishes,
+                node_id(TopologyNodeKind::Workload, &route.workload),
+            )];
+            edges.extend(network_edges(&networks));
+            TopologyNode {
+                id: node_id(TopologyNodeKind::Route, &route.workload),
+                kind: TopologyNodeKind::Route,
+                name: route.name.clone(),
+                status: route.status,
+                findings: route.findings,
+                system: system_of(by_id, &route.workload),
+                networks,
+                vlan: None,
+                link: Some(link(TopologyResource::Routes, &route.workload)),
+                edges,
+            }
+        })
+        .collect()
+}
+
+fn network_nodes(sources: &Sources) -> Vec<TopologyNode> {
+    sources
+        .networks
+        .iter()
+        .map(|network| TopologyNode {
+            id: node_id(TopologyNodeKind::Network, &network.id),
+            kind: TopologyNodeKind::Network,
+            name: network.name.clone(),
+            status: network.status,
+            findings: network.findings,
+            system: None,
+            networks: vec![network.id.clone()],
+            vlan: network.vlan,
+            link: Some(link(TopologyResource::Networks, &network.id)),
+            edges: Vec::new(),
+        })
+        .collect()
+}
+
+fn device_nodes(sources: &Sources) -> Vec<TopologyNode> {
+    sources
+        .devices
+        .iter()
+        .map(|device| {
+            let networks = networks_of(&sources.networks, device.ip.as_deref().into_iter());
+            TopologyNode {
+                id: node_id(TopologyNodeKind::Device, &device.id),
+                kind: TopologyNodeKind::Device,
+                name: device.name.clone(),
+                status: HealthState::Unknown,
+                findings: 0,
+                system: None,
+                edges: network_edges(&networks).collect(),
+                networks,
+                vlan: None,
+                link: Some(link(TopologyResource::Devices, &device.id)),
+            }
+        })
+        .collect()
+}
+
+fn share_nodes(sources: &Sources) -> Vec<TopologyNode> {
+    sources
+        .shares
+        .iter()
+        .map(|share| {
+            let networks = networks_of(
+                &sources.networks,
+                share.addresses.iter().map(String::as_str),
+            );
+            TopologyNode {
+                id: node_id(TopologyNodeKind::Share, &share.id),
+                kind: TopologyNodeKind::Share,
+                name: share.name.clone(),
+                status: share.status,
+                findings: share.findings,
+                system: None,
+                edges: network_edges(&networks).collect(),
+                networks,
+                vlan: None,
+                link: Some(link(TopologyResource::Shares, &share.id)),
+            }
+        })
+        .collect()
+}
+
+fn endpoint_nodes(
+    sources: &Sources,
+    by_id: &HashMap<&str, &WorkloadFact>,
+    by_name: &HashMap<&str, &WorkloadFact>,
+) -> Vec<TopologyNode> {
+    sources
+        .endpoints
+        .iter()
+        .map(|endpoint| {
+            let host = endpoint
+                .host
+                .as_deref()
+                .and_then(|h| by_name.get(h).or_else(|| by_id.get(h).filter(|w| w.member)));
+            TopologyNode {
+                id: node_id(TopologyNodeKind::Endpoint, &endpoint.id),
+                kind: TopologyNodeKind::Endpoint,
+                name: endpoint.name.clone(),
+                status: HealthState::Unknown,
+                findings: 0,
+                system: host.map(|w| w.id.clone()),
+                networks: Vec::new(),
+                vlan: None,
+                link: None,
+                edges: host
+                    .map(|w| {
+                        edge(
+                            TopologyEdgeKind::Serves,
+                            node_id(TopologyNodeKind::Workload, &w.id),
+                        )
+                    })
+                    .into_iter()
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
 #[must_use]
-pub fn graph(sources: Sources) -> Vec<TopologyNode> {
+pub fn graph(sources: &Sources) -> Vec<TopologyNode> {
     let by_id: HashMap<&str, &WorkloadFact> = sources
         .workloads
         .iter()
@@ -181,161 +375,14 @@ pub fn graph(sources: Sources) -> Vec<TopologyNode> {
         .iter()
         .filter_map(|r| r.lan.as_deref().map(|lan| (r.workload.as_str(), lan)))
         .collect();
-    let mut nodes = Vec::new();
-
-    for workload in &sources.workloads {
-        let kind = if workload.member {
-            TopologyNodeKind::System
-        } else {
-            TopologyNodeKind::Workload
-        };
-        let networks = networks_of(
-            &sources.networks,
-            workload
-                .addresses
-                .iter()
-                .map(String::as_str)
-                .chain(lan_of.get(workload.id.as_str()).copied()),
-        );
-        let mut edges: Vec<TopologyEdge> = workload
-            .parent
-            .iter()
-            .filter(|p| by_id.contains_key(p.as_str()))
-            .map(|p| {
-                edge(
-                    TopologyEdgeKind::RunsOn,
-                    node_id(TopologyNodeKind::Workload, p),
-                )
-            })
-            .collect();
-        edges.extend(network_edges(&networks));
-        if workload.member {
-            edges.extend(
-                sources
-                    .shares
-                    .iter()
-                    .filter(|s| s.hosts.iter().any(|h| *h == workload.name))
-                    .map(|s| {
-                        edge(
-                            TopologyEdgeKind::Mounts,
-                            node_id(TopologyNodeKind::Share, &s.id),
-                        )
-                    }),
-            );
-        }
-        nodes.push(TopologyNode {
-            id: node_id(kind, &workload.id),
-            kind,
-            name: workload.name.clone(),
-            status: workload.status,
-            findings: workload.findings,
-            system: system_of(&by_id, &workload.id),
-            networks,
-            vlan: None,
-            link: link(TopologyResource::Workloads, &workload.id),
-            edges,
-        });
-    }
-
-    for route in &sources.routes {
-        let networks = networks_of(&sources.networks, route.lan.as_deref().into_iter());
-        let mut edges = vec![edge(
-            TopologyEdgeKind::Publishes,
-            node_id(TopologyNodeKind::Workload, &route.workload),
-        )];
-        edges.extend(network_edges(&networks));
-        nodes.push(TopologyNode {
-            id: node_id(TopologyNodeKind::Route, &route.workload),
-            kind: TopologyNodeKind::Route,
-            name: route.name.clone(),
-            status: route.status,
-            findings: route.findings,
-            system: system_of(&by_id, &route.workload),
-            networks,
-            vlan: None,
-            link: link(TopologyResource::Routes, &route.workload),
-            edges,
-        });
-    }
-
-    for network in &sources.networks {
-        nodes.push(TopologyNode {
-            id: node_id(TopologyNodeKind::Network, &network.id),
-            kind: TopologyNodeKind::Network,
-            name: network.name.clone(),
-            status: network.status,
-            findings: network.findings,
-            system: None,
-            networks: vec![network.id.clone()],
-            vlan: network.vlan,
-            link: link(TopologyResource::Networks, &network.id),
-            edges: Vec::new(),
-        });
-    }
-
-    for device in &sources.devices {
-        let networks = networks_of(&sources.networks, device.ip.as_deref().into_iter());
-        nodes.push(TopologyNode {
-            id: node_id(TopologyNodeKind::Device, &device.id),
-            kind: TopologyNodeKind::Device,
-            name: device.name.clone(),
-            status: HealthState::Unknown,
-            findings: 0,
-            system: None,
-            edges: network_edges(&networks).collect(),
-            networks,
-            vlan: None,
-            link: link(TopologyResource::Devices, &device.id),
-        });
-    }
-
-    for share in &sources.shares {
-        let networks = networks_of(
-            &sources.networks,
-            share.addresses.iter().map(String::as_str),
-        );
-        nodes.push(TopologyNode {
-            id: node_id(TopologyNodeKind::Share, &share.id),
-            kind: TopologyNodeKind::Share,
-            name: share.name.clone(),
-            status: share.status,
-            findings: share.findings,
-            system: None,
-            edges: network_edges(&networks).collect(),
-            networks,
-            vlan: None,
-            link: link(TopologyResource::Shares, &share.id),
-        });
-    }
-
-    for endpoint in &sources.endpoints {
-        let host = endpoint
-            .host
-            .as_deref()
-            .and_then(|h| by_name.get(h).or_else(|| by_id.get(h).filter(|w| w.member)));
-        nodes.push(TopologyNode {
-            id: node_id(TopologyNodeKind::Endpoint, &endpoint.id),
-            kind: TopologyNodeKind::Endpoint,
-            name: endpoint.name.clone(),
-            status: HealthState::Unknown,
-            findings: 0,
-            system: host.map(|w| w.id.clone()),
-            networks: Vec::new(),
-            vlan: None,
-            link: None,
-            edges: host
-                .map(|w| {
-                    edge(
-                        TopologyEdgeKind::Serves,
-                        node_id(TopologyNodeKind::Workload, &w.id),
-                    )
-                })
-                .into_iter()
-                .collect(),
-        });
-    }
-
-    nodes
+    workload_nodes(sources, &by_id, &lan_of)
+        .into_iter()
+        .chain(route_nodes(sources, &by_id))
+        .chain(network_nodes(sources))
+        .chain(device_nodes(sources))
+        .chain(share_nodes(sources))
+        .chain(endpoint_nodes(sources, &by_id, &by_name))
+        .collect()
 }
 
 #[cfg(test)]

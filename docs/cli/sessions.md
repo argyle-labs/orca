@@ -80,6 +80,7 @@ Set fields of sessions; `dryRun` returns the plan.
 | `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | no | `current` | Always `current`. |
 | `--profile` | `PROFILE` | no |  | The profile to make active, by id. |
+| `--theme` | `system \| light \| dark` | no |  |  |
 
 ## `orca sessions second_factor`
 

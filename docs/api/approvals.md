@@ -21,6 +21,7 @@ List approvals: paged, searchable, filterable and sortable.
 | `q` | query | `string or null` | no | Server-side search text. |
 | `filter` | query | `object` | no | Which approvals a list returns. |
 | `sort` | query | `Sort_for_ApprovalSortKey or null` | no |  |
+| `watch` | query | `boolean` | no |  |
 
 #### Response 200 (`Page_for_Approval`)
 

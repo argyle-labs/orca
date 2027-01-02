@@ -84,14 +84,8 @@ pub fn group_members(pgid: u32) -> io::Result<Vec<u32>> {
 pub fn group(pgid: u32) -> io::Result<Vec<Process>> {
     Ok(platform::heads()?
         .into_iter()
-        .filter(|p| pgid_of(p.pid) == Some(pgid))
+        .filter(|p| platform::pgid_of(p.pid) == Some(pgid))
         .collect())
-}
-
-fn pgid_of(pid: u32) -> Option<u32> {
-    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)?;
-    let group = rustix::process::getpgid(Some(pid)).ok()?;
-    u32::try_from(group.as_raw_nonzero().get()).ok()
 }
 
 fn descends_from(parents: &HashMap<u32, u32>, mut ppid: u32, ancestor: u32) -> bool {
@@ -146,6 +140,12 @@ mod platform {
         let mut p = head_of(found)?;
         describe(&mut p, found);
         Some(p)
+    }
+
+    pub(super) fn pgid_of(pid: u32) -> Option<u32> {
+        let pid = rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)?;
+        let group = rustix::process::getpgid(Some(pid)).ok()?;
+        u32::try_from(group.as_raw_nonzero().get()).ok()
     }
 
     fn head_of(p: &sysinfo::Process) -> Option<Process> {
@@ -267,6 +267,14 @@ mod platform {
         }
     }
 
+    pub(super) fn pgid_of(pid: u32) -> Option<u32> {
+        group_of_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+    }
+
+    pub(super) fn group_of_stat(stat: &str) -> Option<u32> {
+        parse_stat(stat).map(|s| s.pgid).filter(|&pgid| pgid != 0)
+    }
+
     pub(super) fn wait_exit(pid: u32, within: Duration) -> io::Result<bool> {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         let Some(target) = i32::try_from(pid)
@@ -354,6 +362,7 @@ mod platform {
         pub(super) name: String,
         pub(super) state: char,
         pub(super) ppid: u32,
+        pub(super) pgid: u32,
         pub(super) cpu_ticks: u64,
         pub(super) start_ticks: u64,
     }
@@ -369,6 +378,7 @@ mod platform {
             name,
             state: fields.first()?.chars().next()?,
             ppid: fields.get(1)?.parse().ok()?,
+            pgid: fields.get(2)?.parse().ok()?,
             cpu_ticks: utime + stime,
             start_ticks: fields.get(19)?.parse().ok()?,
         })
@@ -474,7 +484,7 @@ mod tests {
     #[test]
     fn group_members_finds_this_process_in_its_own_group() {
         let me = std::process::id();
-        let pgid = pgid_of(me).expect("own pgid");
+        let pgid = platform::pgid_of(me).expect("own pgid");
         assert!(group_members(pgid).unwrap().contains(&me));
     }
 
@@ -517,10 +527,20 @@ mod tests {
                 name: "a) b".into(),
                 state: 'S',
                 ppid: 7,
+                pgid: 0,
                 cpu_ticks: 42,
                 start_ticks: 8812,
             }
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stat_in_group_zero_has_no_process_group() {
+        let kernel = "2 (k) (d) S 0 0 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5";
+        let user = "9 (a) (b) S 1 9 9 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5";
+        assert_eq!(platform::group_of_stat(kernel), None);
+        assert_eq!(platform::group_of_stat(user), Some(9));
     }
 
     #[cfg(target_os = "linux")]

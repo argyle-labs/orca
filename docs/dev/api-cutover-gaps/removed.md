@@ -55,7 +55,7 @@ Generated from [legacy-openapi.json](legacy-openapi.json) and [README.md](README
 | `config.list` | `POST /api/v1/config.list` | — |
 | `config.source.apply` | `POST /api/v1/config.source.apply` | `POST /v1/settings/config-repo/apply` (planned) |
 | `config.source.diff` | `POST /api/v1/config.source.diff` | `POST /v1/settings/config-repo/diff` (planned) |
-| `config.source.event.list` | `POST /api/v1/config.source.event.list` | `GET /v1/activities?watch=true` (planned) |
+| `config.source.event.list` | `POST /api/v1/config.source.event.list` | `GET /v1/activities?watch=true` (built) |
 | `config.source.object.list` | `POST /api/v1/config.source.object.list` | `GET /v1/settings/config-objects` (planned) |
 | `config.source.propose` | `POST /api/v1/config.source.propose` | `POST /v1/settings/config-repo/propose` (planned) |
 | `config.source.pull` | `POST /api/v1/config.source.pull` | `POST /v1/settings/config-repo/pull` (planned) |
@@ -73,7 +73,7 @@ Generated from [legacy-openapi.json](legacy-openapi.json) and [README.md](README
 | `db.update` | `POST /api/v1/db.update` | `POST /v1/activities` (planned) |
 | `deploy.list` | `POST /api/v1/deploy.list` | — |
 | `disk.cleanup` | `POST /api/v1/disk.cleanup` | `POST /v1/systems/{id}/repair` (built) |
-| `disk.guard.config.upsert` | `POST /api/v1/disk.guard.config.upsert` | `GET /v1/alerts?watch=true` (planned) |
+| `disk.guard.config.upsert` | `POST /api/v1/disk.guard.config.upsert` | `GET /v1/alerts?watch=true` (built) |
 | `disk.logs.repair` | `POST /api/v1/disk.logs.repair` | `POST /v1/systems/{id}/repair` (built) |
 | `files.delete` | `POST /api/v1/files.delete` | — |
 | `files.list` | `POST /api/v1/files.list` | `GET /v1/shares/{id}/files` (planned) |
@@ -151,7 +151,7 @@ Generated from [legacy-openapi.json](legacy-openapi.json) and [README.md](README
 | `schema.detail` | `POST /api/v1/schema.detail` | `GET /v1/schemas/{id}` (planned) |
 | `schema.list` | `POST /api/v1/schema.list` | `GET /v1/schemas` (planned) |
 | `secret.overview` | `POST /api/v1/secret.overview` | — |
-| `security.scan` | `POST /api/v1/security.scan` | `GET /v1/alerts?watch=true` (planned) |
+| `security.scan` | `POST /api/v1/security.scan` | `GET /v1/alerts?watch=true` (built) |
 | `service.create` | `POST /api/v1/service.create` | `POST /v1/workloads` (planned) |
 | `service.detail` | `POST /api/v1/service.detail` | — |
 | `service.health` | `POST /api/v1/service.health` | — |
@@ -228,7 +228,7 @@ Generated from [legacy-openapi.json](legacy-openapi.json) and [README.md](README
 | `system.power.status` | `POST /api/v1/system.power.status` | — |
 | `system.power.wake` | `POST /api/v1/system.power.wake` | `POST /v1/workloads/{id}/wake` (planned) |
 | `system.profile` | `POST /api/v1/system.profile` | — |
-| `system.refusal_detail` | `POST /api/v1/system.refusal_detail` | `GET /v1/alerts?watch=true` (planned) |
+| `system.refusal_detail` | `POST /api/v1/system.refusal_detail` | `GET /v1/alerts?watch=true` (built) |
 | `system.remediation.get` | `POST /api/v1/system.remediation.get` | — |
 | `system.remediation.set` | `POST /api/v1/system.remediation.set` | — |
 | `system.serve_release` | `POST /api/v1/system.serve_release` | blocker: `plugins/{id}/files` |

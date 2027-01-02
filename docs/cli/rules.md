@@ -77,6 +77,22 @@ Set fields of rules; `dryRun` returns the plan.
 | `--to` | `TO` | no |  | The destination as JSON, e.g. `{"kind":"internet"}`. |
 | `--ports` | `PORTS...` | no |  | The destination ports, comma-separated; an empty list means every port. |
 
+## `orca rules watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--name` | `NAME` | no |  |  |
+| `--kind` | `allow \| deny \| nat-in \| nat-out \| unknown` | no |  |  |
+| `--involves` | `INVOLVES` | no |  | Rules with a peer of this name on either side. |
+| `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
+| `--sort` | `name \| kind` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh

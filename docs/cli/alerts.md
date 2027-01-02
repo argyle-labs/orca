@@ -82,6 +82,27 @@ Set fields of alerts; `dryRun` returns the plan.
 | `--remediate` | `flag` | no | `false` | Plan the alert's automatic remediation; apply the returned plan with `activities.patch`. |
 | `--state` | `active \| dismissed \| suppressed \| resolved` | no |  | `dismissed` acknowledges it and dismisses it at its source when the source can; `suppressed` ignores it for good. |
 
+## `orca alerts watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--key` | `KEY` | no |  |  |
+| `--source` | `SOURCE` | no |  |  |
+| `--kind` | `KIND` | no |  |  |
+| `--subject` | `SUBJECT` | no |  |  |
+| `--severity` | `info \| warn \| error \| critical` | no |  |  |
+| `--actionable` | `true \| false` | no |  |  |
+| `--audience` | `user \| system` | no |  |  |
+| `--state` | `active \| dismissed \| suppressed \| resolved` | no |  |  |
+| `--user-id` | `USER_ID` | no |  |  |
+| `--sort` | `severity \| created-at \| updated-at` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh

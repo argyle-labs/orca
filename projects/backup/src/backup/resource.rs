@@ -539,7 +539,7 @@ mod tests {
                 .block_on(async {
                     target::register_target(Arc::new(Here(dir.path().join("store"))));
                     let kind = Arc::new(Kind::default());
-                    provider::register_provider(Arc::clone(&kind) as Arc<dyn BackupProvider>);
+                    provider::register_provider(Arc::<Kind>::clone(&kind));
 
                     let fresh = ours().await;
                     assert_eq!(fresh.backups, 0);

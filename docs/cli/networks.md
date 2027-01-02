@@ -76,6 +76,22 @@ Set fields of networks; `dryRun` returns the plan.
 | `--subnet` | `SUBNET` | no |  | The subnet in CIDR form; an empty value removes it. |
 | `--wifi` | `WIFI` | no |  | The Wi-Fi as JSON, e.g. `{"ssid":"things"}`; an empty SSID removes it. |
 
+## `orca networks watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--name` | `NAME` | no |  |  |
+| `--vlan` | `VLAN` | no |  | Networks tagged with this VLAN. |
+| `--ssid` | `SSID` | no |  | Networks broadcasting this SSID. |
+| `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
+| `--sort` | `name \| vlan` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh

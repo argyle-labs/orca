@@ -32,6 +32,7 @@ Errors go to stderr with a non-zero exit code.
 | [`orca approvals`](approvals.md) | Manage approvals |
 | [`orca areas`](areas.md) | Manage areas |
 | [`orca automations`](automations.md) | Manage automations |
+| [`orca backups`](backups.md) | Manage backups |
 | [`orca certs`](certs.md) | Manage certs |
 | [`orca ci-runners`](ci-runners.md) | Manage ci-runners |
 | [`orca daemon`](daemon.md) | Run the orca daemon (REST, MCP and mesh) in the foreground. |
@@ -49,6 +50,7 @@ Errors go to stderr with a non-zero exit code.
 | [`orca mcp-serve`](mcp-serve.md) | Start the MCP stdio server exposing orca tools to MCP clients |
 | [`orca meshes`](meshes.md) | Manage meshes |
 | [`orca models`](models.md) | Manage models |
+| [`orca mounts`](mounts.md) | Manage mounts |
 | [`orca networks`](networks.md) | Manage networks |
 | [`orca openapi`](openapi.md) | Print orca's OpenAPI 3 spec to stdout as raw JSON, with no envelope |
 | [`orca plugins`](plugins.md) | Manage plugins |
@@ -64,9 +66,12 @@ Errors go to stderr with a non-zero exit code.
 | [`orca shares`](shares.md) | Manage shares |
 | [`orca signup`](signup.md) | Manage signup |
 | [`orca spec`](spec.md) | Maintain the spec/since field baseline |
+| [`orca storage`](storage.md) | Manage storage |
 | [`orca system`](system.md) | Manage system |
 | [`orca systems`](systems.md) | Manage systems |
 | [`orca titles`](titles.md) | Manage titles |
+| [`orca topology`](topology.md) | Manage topology |
 | [`orca uninstall`](uninstall.md) | Uninstall orca from this host, or reap stale orca processes |
 | [`orca users`](users.md) | Manage users |
+| [`orca views`](views.md) | Print the resource views document or its JSON Schema as raw JSON |
 | [`orca workloads`](workloads.md) | Manage workloads |

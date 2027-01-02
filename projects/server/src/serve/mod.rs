@@ -1824,6 +1824,7 @@ const EXPECTED_ROUTES: &[(&str, HttpMethod)] = &[
     ("/storybook", HttpMethod::Any),
     ("/storybook/{*path}", HttpMethod::Any),
     ("/v1/openapi.json", HttpMethod::Get),
+    ("/v1/views", HttpMethod::Get),
     ("/version.json", HttpMethod::Get),
     ("/binary", HttpMethod::Get),
 ];

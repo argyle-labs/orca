@@ -14,6 +14,7 @@ systems.grant.create
 systems.init.create
 systems.join_token.create
 systems.list
+systems.migrate-runtime.create
 systems.offers.list
 systems.patch
 systems.pin.create

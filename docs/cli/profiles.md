@@ -66,6 +66,19 @@ Set fields of profiles; `dryRun` returns the plan.
 | `--name` | `NAME` | no |  |  |
 | `--description` | `DESCRIPTION` | no |  |  |
 
+## `orca profiles watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--owner-user-id` | `OWNER_USER_ID` | no |  |  |
+| `--sort` | `name` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh

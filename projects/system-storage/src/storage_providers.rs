@@ -18,7 +18,7 @@ use utils::id::Id;
 use utils::sync::RwLockExt;
 
 const KIND: &str = "storage";
-const FRESH: Duration = Duration::from_secs(60);
+const FRESH: Duration = Duration::from_mins(1);
 const NEARLY_FULL: u64 = 90;
 
 #[orca::object(
@@ -232,7 +232,7 @@ mod tests {
     use contract::config::Config;
     use contract::paging::Page;
     use contract::resource::Query;
-    use plugin_toolkit::storage::{Share, ShareKind, StorageError};
+    use plugin_toolkit::storage::{Share, ShareAccess, ShareHealth, ShareKind, StorageError};
     use std::path::Path;
 
     struct Fake {
@@ -268,8 +268,8 @@ mod tests {
                 kind: ShareKind::Export,
                 path: None,
                 members: Vec::new(),
-                access: Default::default(),
-                health: Default::default(),
+                access: ShareAccess::default(),
+                health: ShareHealth::default(),
             }])
         }
         async fn usage(&self, id: &str) -> Result<Usage, StorageError> {

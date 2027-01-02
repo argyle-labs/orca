@@ -1,0 +1,7 @@
+{
+  "MountChanges.enabled": "0.2.28",
+  "MountChanges.guest": "0.2.28",
+  "MountChanges.remountPolicy": "0.2.28",
+  "MountChanges.shareId": "0.2.28",
+  "MountChanges.target": "0.2.28"
+}

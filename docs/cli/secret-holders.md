@@ -44,6 +44,20 @@ List secret-holders: paged, searchable, filterable and sortable.
 | `--sort` | `id \| vault \| system-id` | no |  | The resource's sort key. |
 | `--dir` | `asc \| desc` | no | `asc` |  |
 
+## `orca secret-holders watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--vault` | `VAULT` | no |  |  |
+| `--system-id` | `SYSTEM_ID` | no |  |  |
+| `--sort` | `id \| vault \| system-id` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh

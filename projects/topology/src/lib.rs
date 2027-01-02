@@ -156,7 +156,7 @@ impl Resource for TopologyNode {
 
     fn get(key: TopologyKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
         Box::pin(async move {
-            graph(sources::load(ctx).await?)
+            graph(&sources::load(ctx).await?)
                 .into_iter()
                 .find(|node| node.id == key.id)
                 .ok_or_else(|| {
@@ -172,6 +172,6 @@ impl Resource for TopologyNode {
 
 impl ResourceStore<Self> for TopologyNode {
     fn all(ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
-        Box::pin(async move { Ok((graph(sources::load(ctx).await?), Vec::new())) })
+        Box::pin(async move { Ok((graph(&sources::load(ctx).await?), Vec::new())) })
     }
 }

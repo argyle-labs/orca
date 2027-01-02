@@ -157,7 +157,7 @@ pub struct BackupListOutput {
     pub total: Option<u64>,
 }
 
-#[orca::object(no_clone)]
+#[orca::object]
 pub struct BackupError {
     pub kind: String,
     pub instance: String,
@@ -194,7 +194,7 @@ pub struct UnchangedBackup {
     pub target: Option<String>,
 }
 
-#[orca::object(default, no_clone)]
+#[orca::object(default)]
 pub struct BackupRunOutput {
     #[orca(description = "Records produced this run (across every target fanned out to).")]
     pub produced: Vec<BackupRecord>,
@@ -230,7 +230,6 @@ pub struct CollisionInfo {
 }
 
 #[orca::object(
-    no_clone,
     description = "The outcome of a restore call: either it ran, or it refused pending a selection and returned the choices."
 )]
 #[orca(tag = "status")]

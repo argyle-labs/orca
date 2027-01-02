@@ -62,6 +62,7 @@ pub enum ViewVerb {
     Patch,
     BulkPatch,
     Delete,
+    Upsert,
     Watch,
 }
 
@@ -75,6 +76,7 @@ impl ViewVerb {
             Method::Patch => Self::Patch,
             Method::BulkPatch => Self::BulkPatch,
             Method::Delete => Self::Delete,
+            Method::Upsert => Self::Upsert,
         }
     }
 }
@@ -253,6 +255,17 @@ impl ViewsDocument {
 }
 
 #[must_use]
+pub fn json_schema() -> schemars::Schema {
+    let mut schema = schemars::schema_for!(ViewsDocument);
+    if let Some(version) = schema.pointer_mut("/properties/version")
+        && let Some(version) = version.as_object_mut()
+    {
+        version.insert("const".into(), VIEWS_SCHEMA_VERSION.into());
+    }
+    schema
+}
+
+#[must_use]
 pub fn nav<'v>(views: impl IntoIterator<Item = &'v ResourceView>) -> Vec<NavGroup> {
     let mut ordered: Vec<&ResourceView> = views.into_iter().collect();
     ordered.sort_by(|a, b| (&a.group, a.order, &a.label).cmp(&(&b.group, b.order, &b.label)));
@@ -308,8 +321,8 @@ pub fn pluralize(label: &str) -> String {
         && !lower.ends_with("ey")
         && !lower.ends_with("oy")
         && !lower.ends_with("uy");
-    if consonant_y {
-        format!("{}ies", &label[..label.len() - 1])
+    if consonant_y && let Some(stem) = label.strip_suffix(['y', 'Y']) {
+        format!("{stem}ies")
     } else if ["s", "x", "z", "ch", "sh"]
         .iter()
         .any(|end| lower.ends_with(end))
@@ -332,5 +345,13 @@ mod tests {
         assert_eq!(pluralize("Policy"), "Policies");
         assert_eq!(pluralize("Lamp"), "Lamps");
         assert_eq!(pluralize("Box"), "Boxes");
+    }
+
+    #[test]
+    fn the_schema_accepts_only_its_own_version() {
+        assert_eq!(
+            json_schema().pointer("/properties/version/const"),
+            Some(&VIEWS_SCHEMA_VERSION.into())
+        );
     }
 }

@@ -63,6 +63,19 @@ Create or replace ci-runners by its natural key; `dryRun` returns the plan.
 | `--privileged` | `flag` | no | `false` |  |
 | `--root-justification` | `ROOT_JUSTIFICATION` | no |  | Required when `runAs` is root; names why root is unavoidable. |
 
+## `orca ci-runners watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--host` | `HOST` | no |  |  |
+| `--sort` | `id` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh

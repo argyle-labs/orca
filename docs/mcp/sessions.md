@@ -98,16 +98,21 @@ REST: `GET /v1/sessions/{id}` (`sessions_get`)
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `approval` | `LoginApprovalPrompt or null` | no | A `host` sign-in's start: where to approve it and the code to match; the user fields are empty. |
+| `capabilities` | `ResourceCapability[]` | no | The operations this caller's role may call, per resource, as the endpoints enforce them. |
 | `challenge` | `PasskeyChallenge or null` | no | A `passkey` sign-in's `begin`: the ceremony to finish; the user fields are empty. |
 | `client` | `string or null` | no | The client a `client` or `code` session is bound to. |
 | `clientVerified` | `boolean` | no | The client was named by a native sign-in, not by the caller. |
 | `expiresAt` | `string or null` | no |  |
+| `fresh` | `SessionFreshness` | no | Which fresh factors this session holds now; an operation marked `stepUp` or `secondFactor` needs the matching one. |
+| `groups` | `string[]` | no | The profiles the caller belongs to, by name. |
 | `insecure` | `boolean` | no | Signed in over plain http: a short session. |
 | `kind` | `SessionKind` | yes | How a session is signed in: `web` sets the browser cookie, `client` returns a Bearer token for a named client, `native` returns the one-time-code redirect of a native sign-in, `code` redeems that code with the PKCE verifier, `host` writes this host's CLI session, and `passkey` signs in with a passkey and sets the browser cookie. One of: `web`, `client`, `native`, `code`, `host`, `passkey`. |
 | `profile` | `string or null` | no | The active profile. |
 | `redirect` | `string or null` | no | A `native` sign-in: `redirect_uri` with the one-time `code` and the `state`. |
 | `role` | `RoleName` | yes | One of: `any`, `read`, `read-only`, `member`, `user`, `admin`, `super-admin`. |
+| `roles` | `RoleName[]` | no | Every role the caller's role satisfies. One of: `any`, `read`, `read-only`, `member`, `user`, `admin`, `super-admin`. |
 | `secondFactorEnrollment` | `SecondFactorEnrollment` | no | Whether this user still has to enrol a second factor. One of: `settled`, `required`. |
+| `theme` | `Theme` | no | The caller's colour scheme: `system` follows the device. One of: `system`, `light`, `dark`. |
 | `token` | `string or null` | no | The Bearer token of a `client` or `code` session; returned only by the create that makes it. |
 | `userId` | `string` | yes |  |
 | `username` | `string` | yes |  |
@@ -148,6 +153,7 @@ REST: `PATCH /v1/sessions/{id}` (`sessions_patch`)
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `id` | `string` | yes | Always `current`. |
 | `profile` | `string or null` | no | The profile to make active, by id. |
+| `theme` | `Theme or null` | no | One of: `system`, `light`, `dark`. |
 
 ### Output (`Mutation_for_OrcaSession`)
 

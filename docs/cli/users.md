@@ -207,6 +207,21 @@ Record one of the tokens of users by `id`.
 | `--can-mutate` | `flag` | no | `false` | Let a `read` token run data writes. |
 | `--reason` | `REASON` | yes |  | Why the token is minted; recorded in the audit log. |
 
+## `orca users watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--username` | `USERNAME` | no |  |  |
+| `--role` | `any \| read \| read-only \| member \| user \| admin \| super-admin` | no |  |  |
+| `--state` | `invited \| active \| disabled \| unknown` | no |  |  |
+| `--sort` | `username \| role \| state \| created-at` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh

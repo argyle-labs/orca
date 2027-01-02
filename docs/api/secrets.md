@@ -21,6 +21,7 @@ List secrets: paged, searchable, filterable and sortable.
 | `q` | query | `string or null` | no | Server-side search text. |
 | `filter` | query | `object` | no | Filter secrets. |
 | `sort` | query | `Sort_for_SecretSortKey or null` | no |  |
+| `watch` | query | `boolean` | no |  |
 
 #### Response 200 (`Page_for_OrcaSecret`)
 

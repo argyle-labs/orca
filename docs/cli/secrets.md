@@ -124,6 +124,20 @@ Create or replace secrets by its natural key; `dryRun` returns the plan.
 | `--grant` | `GRANTS...` | no |  | Who may read the value. |
 | `--value-stdin` | `flag` | no | `false` | Read this value from stdin, keeping it out of argv; preferred. |
 
+## `orca secrets watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--name` | `NAME` | no |  |  |
+| `--source` | `SOURCE` | no |  | Only secrets held by this source. |
+| `--sort` | `name \| updated-at` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh
