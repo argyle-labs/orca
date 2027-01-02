@@ -82,7 +82,7 @@ fn with_id(id: &str, body: &impl serde::Serialize) -> utils::json::UpstreamJson 
     args
 }
 
-#[orca::object(plain, sub_of = "workloads/harden", step_up)]
+#[orca::object(plain, sub_of = "workloads/harden", step_up, on_system)]
 #[derive(Debug, Clone, Copy)]
 pub struct WorkloadHarden;
 

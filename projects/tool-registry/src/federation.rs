@@ -361,6 +361,7 @@ where
     const ID: &'static str = T::ID;
     const NAME: &'static str = T::NAME;
     const DESCRIPTION: &'static str = T::DESCRIPTION;
+    const REMOTE_OK: bool = T::REMOTE_OK;
     const REQUIRED_ROLE: &'static str = T::REQUIRED_ROLE;
     const REQUIRES_STEP_UP: bool = T::REQUIRES_STEP_UP;
     const REQUIRES_SECOND_FACTOR: bool = T::REQUIRES_SECOND_FACTOR;

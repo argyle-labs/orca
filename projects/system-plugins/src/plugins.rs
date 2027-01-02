@@ -26,9 +26,10 @@ use crate::plugin_manager::{
     sort(name = PluginSortKey, description = "What a plugin list is ordered by."),
     resource = "plugins",
     view(group = Operations, order = 1),
-    verbs(list, get, create, patch, delete, watch),
+    verbs(list(on_system), get, create, patch, delete, watch),
     sub(updates = PluginUpdates),
     subget(files = PluginFiles),
+    on_system(updates, files),
 )]
 pub struct Plugin {
     pub id: Id,

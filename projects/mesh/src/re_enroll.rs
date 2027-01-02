@@ -1,5 +1,6 @@
 use anyhow::Result;
 use notifications::dismissable::{RaiseInput, Severity};
+use orca::tool_registry::resource::SubPostTool;
 use pki::{PeerRole, SignedEnvelope};
 use rusqlite::Connection;
 use tracing::{info, warn};
@@ -205,14 +206,7 @@ pub(crate) async fn rotate_identity(ctx: &contract::ToolCtx) -> Result<u32> {
             }
         };
         let args = serde_json::json!({ "subject": own, "identity_fp": key_fp });
-        match crate::systems::forward::<contract::api::Mutation<crate::MeshInstance>>(
-            &id,
-            crate::systems::REPIN_TOOL,
-            args,
-            ctx,
-        )
-        .await
-        {
+        match crate::systems::forward::<SubPostTool<crate::systems::Repin>>(&id, args, ctx).await {
             Ok(_) => {
                 repinned += 1;
                 holder_repinned |= holder;

@@ -30,6 +30,16 @@ enum SubShape {
 struct Guards {
     step_up: Vec<Ident>,
     second_factor: Vec<Ident>,
+    on_system: Vec<Ident>,
+    local_only: Vec<Ident>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum RunsFor {
+    #[default]
+    Here,
+    OnSystem,
+    SystemScoped,
 }
 
 #[derive(Default)]
@@ -53,6 +63,8 @@ struct ObjectAttr {
     verbs: Vec<Ident>,
     step_up: Vec<Ident>,
     second_factor: Vec<Ident>,
+    on_system: Vec<Ident>,
+    reach: RunsFor,
     federated: bool,
     subs: Vec<Sub>,
     guards: Guards,
@@ -88,6 +100,8 @@ impl ObjectAttr {
                 Meta::Path(p) if p.is_ident("second_factor") => {
                     out.parent_guards.second_factor = true;
                 }
+                Meta::Path(p) if p.is_ident("on_system") => out.reach = RunsFor::OnSystem,
+                Meta::Path(p) if p.is_ident("system_scoped") => out.reach = RunsFor::SystemScoped,
                 Meta::NameValue(nv) if nv.path.is_ident("aliases") => {
                     out.aliases = Some(parse_case(&nv.value)?);
                 }
@@ -135,11 +149,10 @@ impl ObjectAttr {
                 {
                     out.subs.extend(parse_subs(l)?);
                 }
-                Meta::List(l) if l.path.is_ident("step_up") => {
-                    out.guards.step_up.extend(parse_names(l)?);
-                }
-                Meta::List(l) if l.path.is_ident("second_factor") => {
-                    out.guards.second_factor.extend(parse_names(l)?);
+                Meta::List(l) if out.guards.of(&l.path).is_some() => {
+                    if let Some(guarded) = out.guards.of(&l.path) {
+                        guarded.extend(parse_names(l)?);
+                    }
                 }
                 Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
                     out.shape.push(default_companion_name(meta, ty)?);
@@ -179,6 +192,18 @@ impl ObjectAttr {
     }
 }
 
+impl Guards {
+    fn of(&mut self, path: &syn::Path) -> Option<&mut Vec<Ident>> {
+        match path.get_ident()?.to_string().as_str() {
+            "step_up" => Some(&mut self.step_up),
+            "second_factor" => Some(&mut self.second_factor),
+            "on_system" => Some(&mut self.on_system),
+            "local_only" => Some(&mut self.local_only),
+            _ => None,
+        }
+    }
+}
+
 fn parse_names(list: &MetaList) -> syn::Result<Vec<Ident>> {
     Ok(list
         .parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)?
@@ -210,10 +235,11 @@ impl ObjectAttr {
         match option.to_string().as_str() {
             "step_up" => self.step_up.push(verb.clone()),
             "second_factor" => self.second_factor.push(verb.clone()),
+            "on_system" => self.on_system.push(verb.clone()),
             _ => {
                 return Err(syn::Error::new_spanned(
                     option,
-                    "expected `step_up` or `second_factor`",
+                    "expected `step_up`, `second_factor` or `on_system`",
                 ));
             }
         }
@@ -350,7 +376,7 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
     let parent = attr
         .parent
         .as_ref()
-        .map(|parent| parent_registration(parent, attr.parent_guards, &input.ident))
+        .map(|parent| parent_registration(parent, attr.parent_guards, attr.reach, &input.ident))
         .transpose()?;
     Ok(quote! {
         #body
@@ -371,12 +397,14 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
     let (watch, verbs): (Vec<&Ident>, Vec<&Ident>) = registered.iter().partition(|v| *v == "watch");
     let step_up = &attr.step_up;
     let second_factor = &attr.second_factor;
+    let on_system = &attr.on_system;
+    let system_scoped = attr.reach == RunsFor::SystemScoped;
     let delete_options = attr.delete_options.as_ref().map_or_else(
         || quote!(#registry::contract::api::Singleton),
         ToTokens::to_token_stream,
     );
     let declared = (!verbs.is_empty()).then(|| {
-        quote!(#registry::__orca_resource!(#kind #ty = #name, [#(#verbs),*], step_up [#(#step_up),*], second_factor [#(#second_factor),*], delete_options [#delete_options]);)
+        quote!(#registry::__orca_resource!(#kind #ty = #name, [#(#verbs),*], step_up [#(#step_up),*], second_factor [#(#second_factor),*], delete_options [#delete_options], system_scoped = #system_scoped, on_system [#(#on_system),*]);)
     });
     let listed = verbs.iter().any(|v| *v == "list" || *v == "federated_list");
     let inferred_watch = (listed && watch.is_empty())
@@ -391,12 +419,14 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
          }| {
             let step_up = attr.guards.step_up.contains(sub);
             let second_factor = attr.guards.second_factor.contains(sub);
+            let on_system = attr.guards.on_system.contains(sub);
+            let local_only = attr.guards.local_only.contains(sub);
             let sub = LitStr::new(&sub.to_string(), Span::call_site());
             match shape {
-                SubShape::List => quote!(#registry::__orca_sublist!(#path = #name / #sub);),
-                SubShape::Get => quote!(#registry::__orca_subget!(#path = #name / #sub);),
+                SubShape::List => quote!(#registry::__orca_sublist!(#path = #name / #sub, on_system = #on_system, local_only = #local_only);),
+                SubShape::Get => quote!(#registry::__orca_subget!(#path = #name / #sub, on_system = #on_system, local_only = #local_only);),
                 SubShape::Post => {
-                    quote!(#registry::__orca_subresource!(#path = #name / #sub, step_up = #step_up, second_factor = #second_factor);)
+                    quote!(#registry::__orca_subresource!(#path = #name / #sub, step_up = #step_up, second_factor = #second_factor, on_system = #on_system, local_only = #local_only);)
                 }
             }
         },
@@ -425,6 +455,7 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
 fn parent_registration(
     parent: &Parent,
     guards: ParentGuards,
+    reach: RunsFor,
     ty: &Ident,
 ) -> syn::Result<TokenStream2> {
     let value = parent.path.value();
@@ -439,10 +470,11 @@ fn parent_registration(
         step_up,
         second_factor,
     } = guards;
+    let on_system = reach == RunsFor::OnSystem;
     Ok(if parent.listed {
-        quote!(#registry::__orca_sublist!(#ty = #of / #sub);)
+        quote!(#registry::__orca_sublist!(#ty = #of / #sub, on_system = #on_system, local_only = false);)
     } else {
-        quote!(#registry::__orca_subresource!(#ty = #of / #sub, step_up = #step_up, second_factor = #second_factor);)
+        quote!(#registry::__orca_subresource!(#ty = #of / #sub, step_up = #step_up, second_factor = #second_factor, on_system = #on_system, local_only = false);)
     })
 }
 

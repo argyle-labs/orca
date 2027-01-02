@@ -6,6 +6,7 @@ use contract::paging::{Page, PageParams};
 use contract::resource::{SubList, SubResource, SubResourceDecl};
 use contract::{ManualSteps, OrcaError, ToolCtx};
 use db::reachability::ReachState;
+use orca::tool_registry::resource::SubListTool;
 use utils::BoxFuture;
 
 use super::provider::{self, ArmReport, NicWol, PowerProvider};
@@ -121,7 +122,7 @@ impl SubResource for Arm {
         Box::pin(async move {
             let summary = format!("wake-on-LAN would be armed on {}", key.id);
             let iface = body.iface.clone();
-            on_system::<Self, _>(key, &body, summary, ctx, async move {
+            on_system::<Self>(key, &body, summary, ctx, async move {
                 let reports = required_provider()?.arm_wol(iface.as_deref()).await?;
                 record_armed_macs(&reports)?;
                 Ok(reports)
@@ -158,7 +159,7 @@ impl SubResource for Sleep {
     ) -> BoxFuture<'_, Result<Mutation<super::PowerSleepOutput>>> {
         Box::pin(async move {
             let summary = format!("{} would announce sleep and suspend", key.id);
-            on_system::<Self, _>(key, body, summary, ctx, async move {
+            on_system::<Self>(key, body, summary, ctx, async move {
                 go_to_sleep(required_provider()?.as_ref(), body.force).await
             })
             .await
@@ -190,7 +191,7 @@ impl SubList for PowerReport {
         Box::pin(async move {
             if !is_local(&key.id) {
                 let args = serde_json::json!({ "limit": page.limit, "cursor": page.cursor });
-                return forward(&key.id, Self::TOOL.name, args, ctx).await;
+                return forward::<SubListTool<Self>>(&key.id, args, ctx).await;
             }
             let provider = provider::provider();
             let wol = match &provider {
