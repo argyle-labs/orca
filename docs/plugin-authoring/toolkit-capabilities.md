@@ -15,7 +15,7 @@ the crate underneath.
 | `http.request` | `plugin_toolkit::client::Client` | buffered HTTP |
 | `http.stream` | `Client::stream` / `Client::events` | byte / SSE streams |
 | `db.op` | `plugin_toolkit::runtime` (via `orca::object(table)!`) and `core_tables` | namespaced + core tables |
-| `secret.op` | resolved host-side; a plugin *provides* a backend (see [backends](backends.md)) | secret resolution |
+| `secret.op` | `PluginInstance::secret` for an [instance's secrets](#reading-an-instance-secret), `plugin_toolkit::secrets` for the plugin's own names; a plugin *provides* a backend (see [backends](backends.md)) | secret resolution |
 | `agents.register` | `plugin_toolkit::agents::register` | contribute agents/hooks/skills |
 
 ### Namespace confinement
@@ -27,11 +27,44 @@ validated against the handshake) and scopes `db.op`/`secret.op` to it:
 - `db.op` may only touch the plugin's `plug__<id>__*` tables — the `namespace`
   field must equal the plugin's id. (Core tables use the empty-namespace
   convention below and are reached via `core_tables`.)
-- `secret.op` may only touch secrets named `<id>` or `<id>.…` — build names with
+- `secret.op` may only touch secrets named `<id>` or `<id>.…`, secrets granted to
+  the plugin, and the secrets of its own enabled instances. Build names with
   `plugin_toolkit::secrets::scoped_name` so `provider` == your plugin id.
 
 A foreign namespace is refused (`projects/db/src/plugin_db_policy.rs`), so a
 plugin cannot read or write another plugin's tables or secrets.
+
+### Reading an instance secret
+
+`PluginInstance::secret` is the only way to read a secret of an instance:
+
+```rust
+let password = instance.secret("password")?;
+let token = instance.optional_secret("token")?;
+```
+
+`secret` returns a `Secret<String>` and fails when the instance has no such key.
+`optional_secret` returns `None` for a missing key. Both take the key alone: the
+plugin never sends a source or path, and never passes `instance.secrets` paths to
+`plugin_toolkit::secrets`. orca looks the instance up by id, refuses it unless it
+belongs to the plugin and is enabled, then reads the stored reference from its
+source, or from that source's fallback when the source cannot be read. Vault
+policies and secret holders apply as they do to every secret.
+
+A reference to orca's own store (`source` is `local`, or is omitted where no
+source is declared) has the path `<plugin>/<instance>/<field>` and reads the
+named secret `<plugin>.<instance>.<field>`. Writing an instance whose local
+reference names another plugin is refused.
+
+Each failure is its own `plugin_toolkit::instances::InstanceSecretError`. All of
+them name the instance and the key, and none carries the value:
+
+| Error | Cause |
+|---|---|
+| `Missing` | the instance has no secret under that key |
+| `Denied` | the instance is not the plugin's, is unknown or disabled, or a policy refuses the read; the audit log has the reason under the quoted ref |
+| `SourceUnreadable` | no source of the reference returned a value |
+| `OrcaTooOld` | this orca predates instance secrets; update it |
 
 ### Calling core (`tool.call`)
 

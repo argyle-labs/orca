@@ -39,7 +39,9 @@ Any number of sources can share one plugin. For example, `vaultwarden` (self-hos
 - **onepassword**: through Connect or a service account ([`onepassword.toml`](https://github.com/argyle-labs/meerkat/blob/main/cluster-1/node-c/workloads/entry-1/plugins/onepassword.toml)).
 - **vaultwarden** and **bitwarden**: the bitwarden plugin.
 
-**Fallback.** `fallback = "<source>"` is tried when a source is unreachable.
+**Fallback.** `fallback = "<source>"` is tried when a source returns no value. A source that refuses the read ends it: the fallback is not tried.
+
+**Instances.** A plugin instance's `secrets` follow these sources. A `local` path `<plugin>/<instance>/<field>` is the named secret `<plugin>.<instance>.<field>`, and its first segment must be the instance's plugin. Where no `fleet.toml` is applied, `source` names a registered secrets backend and an omitted `source` is `local`.
 
 **Bootstrap.** A source's own credential comes from a different source. The local `bootstrap` vault holds exactly what other sources need to start: one token per host that unlocks the external store. The external store therefore never has to unlock itself.
 

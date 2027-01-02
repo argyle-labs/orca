@@ -121,7 +121,8 @@ advertised in the handshake `Welcome`: `db.op`, `secret.op`, `http.request`,
   `plugin_credentials`) are reached through the same `db.op` cap with the
   **empty-namespace convention** — see `plugin_toolkit::core_tables` in
   [`plugin-authoring/`](plugin-authoring/README.md).
-- `secret.op` → the secret backend op surface.
+- `secret.op` → the secret backend op surface: named secrets, and the secrets of
+  the plugin's own instances ([reading an instance secret](plugin-authoring/toolkit-capabilities.md#reading-an-instance-secret)).
 - `http.request` → a **buffered** request/response (`plugin_toolkit::client`'s
   `send` / `get` / `post_json`).
 - `http.stream` → a **streaming** response body — the `ByteStream` /

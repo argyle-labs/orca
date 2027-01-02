@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use schemars::Schema;
 
 pub mod enum_str;
@@ -251,16 +253,23 @@ pub enum SecretOp {
     Delete {
         name: String,
     },
+    InstanceGet {
+        instance: String,
+        key: String,
+    },
 }
 
 impl SecretOp {
     #[must_use]
-    pub fn name(&self) -> &str {
+    pub fn subject(&self) -> Cow<'_, str> {
         match self {
             Self::Get { name }
             | Self::Set { name, .. }
             | Self::Exists { name }
-            | Self::Delete { name } => name,
+            | Self::Delete { name } => Cow::Borrowed(name),
+            Self::InstanceGet { instance, key } => {
+                Cow::Owned(format!("secret `{key}` of instance `{instance}`"))
+            }
         }
     }
 
@@ -271,15 +280,25 @@ impl SecretOp {
             Self::Set { .. } => "set",
             Self::Exists { .. } => "exists",
             Self::Delete { .. } => "delete",
+            Self::InstanceGet { .. } => "instance_get",
         }
     }
 }
 
-#[orca_macros::object(no_schema, default, verbatim)]
+#[orca_macros::object(no_schema, default, verbatim, no_debug)]
 pub struct SecretReply {
     #[orca(deserialize_with = "present")]
     pub value: Option<String>,
     pub found: bool,
+}
+
+impl std::fmt::Debug for SecretReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretReply")
+            .field("value", &self.value.as_ref().map(|_| "<redacted>"))
+            .field("found", &self.found)
+            .finish()
+    }
 }
 
 #[orca_macros::object(no_schema, rename_all = "snake_case")]
@@ -525,6 +544,25 @@ mod tests {
             reaches: Vec::new(),
             tool_calls: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_instance_secret_is_addressed_by_id_and_key_and_its_reply_never_prints_the_value() {
+        let op = SecretOp::InstanceGet {
+            instance: "i-1".into(),
+            key: "password".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&op).unwrap(),
+            json!({ "op": "instance_get", "instance": "i-1", "key": "password" })
+        );
+        assert_eq!(op.kind(), "instance_get");
+        assert_eq!(op.subject(), "secret `password` of instance `i-1`");
+        let reply = SecretReply {
+            value: Some("hunter2".into()),
+            found: true,
+        };
+        assert!(!format!("{reply:?}").contains("hunter2"));
     }
 
     #[test]
