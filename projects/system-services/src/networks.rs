@@ -19,6 +19,7 @@ static CACHE: ProvidedCache<NetworkSegment> = ProvidedCache::empty();
     filter(name = NetworkFilter, description = "Which networks a list returns."),
     sort(name = NetworkSortKey, description = "What a network list is ordered by."),
     resource = "networks",
+    view(group = Network, order = 2),
     verbs(list, get, create, patch, delete),
 )]
 pub struct NetworkItem {

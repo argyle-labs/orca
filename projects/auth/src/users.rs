@@ -69,10 +69,13 @@ pub struct UserToken {
     pub id: StoredId,
     pub name: String,
     pub role: RoleName,
+    #[schemars(with = "utils::time::Timestamp")]
     pub created_at: String,
     #[orca(optional)]
+    #[schemars(with = "Option<utils::time::Timestamp>")]
     pub last_used_at: Option<String>,
     #[orca(optional)]
+    #[schemars(with = "Option<utils::time::Timestamp>")]
     pub expires_at: Option<String>,
     #[orca(description = "A `read` token may still run data writes.")]
     pub can_mutate: bool,
@@ -92,6 +95,7 @@ pub struct UserInvite {
     pub device_access: Option<DeviceAccess>,
     pub uses: u32,
     pub max_uses: u32,
+    #[schemars(with = "utils::time::Timestamp")]
     pub expires_at: String,
     #[orca(
         optional,
@@ -121,6 +125,7 @@ impl std::fmt::Debug for UserInvite {
     filter(name = UserFilter, description = "Which users a list returns."),
     sort(name = UserSortKey, description = "What a user list is ordered by."),
     resource = "users",
+    view(group = Access, order = 1),
     verbs(list, get, create, patch(step_up), delete(step_up)),
     sub(
         tokens = UserTokenSecret,
@@ -151,6 +156,7 @@ pub struct OrcaUser {
     #[orca(optional, search)]
     pub email: Option<String>,
     #[orca(sort)]
+    #[schemars(with = "utils::time::Timestamp")]
     pub created_at: String,
     #[orca(default)]
     pub tokens: Vec<UserToken>,
@@ -181,6 +187,7 @@ pub struct UserProvisioning {
 #[orca::object(
     description = "Whether a sign-up is open to this caller, and why.",
     resource = "signup",
+    view(nav = false),
     singleton,
     verbs(get)
 )]

@@ -66,6 +66,7 @@ pub struct DeviceProvenance {
     filter(name = DeviceFilter, description = "Which devices a list returns."),
     sort(name = DeviceSortKey, description = "What a device list is ordered by."),
     resource = "devices",
+    view(group = Home, order = 1),
     verbs(list, get, patch),
 )]
 pub struct OrcaDevice {

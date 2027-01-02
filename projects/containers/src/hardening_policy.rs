@@ -21,6 +21,7 @@ pub struct StoredHardeningPolicy {
     filter(name = HardeningPolicyFilter, description = "Which hardening policies a list returns."),
     sort(name = HardeningPolicySortKey, description = "What a hardening policy list is ordered by."),
     resource = "hardening-policies",
+    view(group = Operations, order = 4),
     verbs(list, get, upsert, delete),
 )]
 pub struct HardeningPolicyItem {
@@ -36,6 +37,7 @@ pub struct HardeningPolicyItem {
     pub name: Option<String>,
     pub policy: HardeningPolicy,
     #[orca(sort)]
+    #[schemars(with = "utils::time::Timestamp")]
     pub updated_at: String,
 }
 

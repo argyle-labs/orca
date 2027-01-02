@@ -61,7 +61,7 @@ REST: `GET /v1/secret-holders/{id}` (`secret-holders_get`)
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `backend` | `string` | yes | The secrets source serving the vault, e.g. `onepassword`. |
-| `declaredAt` | `string` | yes |  |
+| `declaredAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `id` | `string` | yes | `<vault>@<system>`. |
 | `isolated` | `boolean` | yes | Whether the system's latest hardening audit still attests it isolated; a holder that is not serves no reads. |
 | `systemId` | `string` | yes |  |

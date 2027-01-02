@@ -54,6 +54,7 @@ pub struct ShareMount {
     filter(name = ShareFilter, description = "Which shares a list returns."),
     sort(name = ShareSortKey, description = "What a share list is ordered by."),
     resource = "shares",
+    view(group = Storage, order = 1),
     federated,
     verbs(list, get, create, patch, delete, watch),
 )]

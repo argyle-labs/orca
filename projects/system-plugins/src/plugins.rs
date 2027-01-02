@@ -24,6 +24,7 @@ use crate::plugin_manager::{
     filter(name = PluginFilter, description = "Which plugins a list returns."),
     sort(name = PluginSortKey, description = "What a plugin list is ordered by."),
     resource = "plugins",
+    view(group = Operations, order = 1),
     verbs(list, get, create, patch, delete, watch),
     sub(updates = PluginUpdates),
     subget(files = PluginFiles),

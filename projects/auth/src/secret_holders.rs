@@ -10,6 +10,7 @@ use utils::BoxFuture;
     filter(name = SecretHolderFilter, description = "Which secret holders a list returns."),
     sort(name = SecretHolderSortKey, description = "What a list of secret holders is ordered by."),
     resource = "secret-holders",
+    view(group = Access, order = 5),
     verbs(list, get, create(step_up), delete(step_up)),
 )]
 pub struct SecretHolderView {
@@ -21,6 +22,7 @@ pub struct SecretHolderView {
     pub backend: String,
     #[orca(filter, sort, search)]
     pub system_id: String,
+    #[schemars(with = "utils::time::Timestamp")]
     pub declared_at: String,
     #[orca(
         description = "Whether the system's latest hardening audit still attests it isolated; a holder that is not serves no reads."

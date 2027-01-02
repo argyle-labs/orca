@@ -126,7 +126,6 @@ Read plugins.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 
 #### Response 200 (`Plugin`)
 
@@ -203,7 +202,6 @@ Delete plugins; `dryRun` returns the plan.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `dryRun` | query | `boolean` | no |  |
 
 #### Response 200 (`Mutation_for_Plugin`)
@@ -234,7 +232,6 @@ Get one of the files of one of plugins by `id`.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `target` | query | `string` | yes | Rust target triple of the REQUESTER (e.g. `x86_64-unknown-linux-musl`). The holder may be a different arch, so the caller MUST specify the asset it needs. |
 | `version` | query | `string or null` | no | Explicit version/tag (leading `v` optional). Omit for the newest release. |
 | `prerelease` | query | `boolean` | no | Include prerelease (`-rc`) tags when resolving the newest release. |
