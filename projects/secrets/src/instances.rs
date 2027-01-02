@@ -41,10 +41,11 @@ pub(crate) fn ensure_own(
 
 pub(crate) fn reference(
     conn: &Connection,
+    plugin: &str,
     instance: &str,
     key: &str,
 ) -> Result<Option<SecretRefDecl>> {
-    let reply = db::plugin_tables::exec_db_op(conn, &row_by_id(instance))?;
+    let reply = db::plugin_db_policy::exec_db_op_policed(conn, &row_by_id(instance), plugin)?;
     let Some(DbValue::Text(secrets)) = reply.rows.first().and_then(|row| row.get("secrets")) else {
         return Ok(None);
     };

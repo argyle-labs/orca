@@ -277,6 +277,22 @@ impl Cluster {
         }
     }
 
+    async fn eviction(&self, client: &RaftClient, op: TableOp) -> Result<SessionEvicted> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let Err(error) = client.write(op.clone()).await else {
+                anyhow::bail!("a write on an evicted session succeeded");
+            };
+            match error.downcast::<SessionEvicted>() {
+                Ok(evicted) => return Ok(evicted),
+                Err(unavailable) if Instant::now() >= deadline => return Err(unavailable),
+                Err(_) => {
+                    self.leader().await?;
+                }
+            }
+        }
+    }
+
     async fn catch_up(&self, id: u64, leader: u64) -> Result<()> {
         let target = self
             .node(leader)?
@@ -948,22 +964,15 @@ async fn unresolved_write_on_an_evicted_session_reports_outcome_unknown() -> Res
         cluster.start(*id).await?;
     }
     commit_after_failover(&[cluster.node(leader)?.client()], "evictor").await?;
-    let lost = evicted
-        .write(put("next"))
-        .await
-        .err()
-        .context("resubmitted write on an evicted session succeeded")?;
-    let evicted_error = lost
-        .downcast_ref::<SessionEvicted>()
-        .context("untyped eviction error")?;
+    let evicted_error = cluster.eviction(&evicted, put("next")).await?;
     assert!(matches!(
-        evicted_error,
+        &evicted_error,
         SessionEvicted::EarlierWriteLost { lost, unsent, .. }
             if *lost == [put_value("pending", "x")] && *unsent == [put("next")]
     ));
     assert_eq!(stored(evicted.read_linearizable(&key("next")).await?), None);
     assert!(matches!(
-        evicted.write(put("rotated")).await?,
+        cluster.commit(&evicted, put("rotated")).await?,
         Written::Applied { .. }
     ));
     Ok(())

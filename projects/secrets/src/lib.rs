@@ -570,7 +570,7 @@ fn exec_secret_op_via(
 ) -> Result<plugin_abi::SecretReply> {
     let prepared = with_conn(&|conn| {
         authorize(conn, principal, op)?;
-        prepare_secret_op(conn, op)
+        prepare_secret_op(conn, principal, op)
     })?;
     match prepared {
         Prepared::Reply(reply) => {
@@ -641,7 +641,11 @@ fn authorize_vault_for(
     Ok(caller)
 }
 
-fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Prepared> {
+fn prepare_secret_op(
+    conn: &Connection,
+    principal: &Principal,
+    op: &plugin_abi::SecretOp,
+) -> Result<Prepared> {
     use plugin_abi::{SecretOp, SecretReply};
     let reply = match op {
         SecretOp::Get { name } => {
@@ -674,7 +678,13 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
             found: delete(conn, name)?,
         },
         SecretOp::InstanceGet { instance, key } => {
-            let Some(reference) = instances::reference(conn, instance, key)? else {
+            let Principal::Plugin(plugin) = principal else {
+                return Err(contract::OrcaError::forbidden(
+                    "only the plugin that owns an instance may read its secrets",
+                )
+                .into());
+            };
+            let Some(reference) = instances::reference(conn, plugin, instance, key)? else {
                 return Ok(Prepared::Reply(SecretReply::default()));
             };
             return Ok(Prepared::Reference(reference));
