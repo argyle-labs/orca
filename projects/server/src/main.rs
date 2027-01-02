@@ -1105,6 +1105,7 @@ mod tests {
         "admin",
         "hook",
         "db",
+        "spec",
         "help",
     ];
     use contract::config::{Config, DevMode, Model, Ports};

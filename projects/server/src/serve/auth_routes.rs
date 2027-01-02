@@ -773,6 +773,7 @@ mod tests {
         let db_path = scratch_db_path("approve-allow");
         let cleanup = db_path.clone();
         db::with_db_path(db_path, async move {
+            auth::testing::member_pki().unwrap();
             let user = seed_user("carol", "password1", "member");
             let code = pending_code();
             let csrf = approval_csrf("s1", &code);
