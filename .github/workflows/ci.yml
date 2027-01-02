@@ -742,6 +742,7 @@ jobs:
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
+      options: --tmpfs /tmp:size=12g,exec,mode=1777
     steps:
       - name: Test
         uses: argyle-labs/.github/.github/actions/job-rust-test@main
@@ -774,7 +775,9 @@ jobs:
 
   feature-checks:
     needs: [deps-image, deps-image-build]
-    if: ${{ !cancelled() && !failure() && github.event_name == 'workflow_dispatch' }}
+    if: >-
+      ${{ !cancelled() && !failure()
+      && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-large
     timeout-minutes: 45
     container:

@@ -1,5 +1,7 @@
 use std::sync::{Arc, LazyLock, RwLock};
-use utils::sync::{LockExt, RwLockExt};
+#[cfg(feature = "in-process")]
+use utils::sync::LockExt;
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 

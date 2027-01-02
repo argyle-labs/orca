@@ -8,7 +8,9 @@ use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use crate::BoxFuture;
 use crate::api::parse_json;
-use crate::provider_registry::{NamedProvider, ProviderRegistry, ProviderRegistryError};
+#[cfg(feature = "in-process")]
+use crate::provider_registry::ProviderRegistryError;
+use crate::provider_registry::{NamedProvider, ProviderRegistry};
 
 pub const NETWORK_DOMAIN: &str = "network";
 pub const RULE_DOMAIN: &str = "rule";
