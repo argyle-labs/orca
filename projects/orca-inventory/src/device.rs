@@ -387,7 +387,7 @@ impl Resource for OrcaDevice {
         Box::pin(async move {
             let current = found(load(ctx).await?, &key.id)?;
             let Some(raw) = changes.claimed_by else {
-                return Ok(Mutation::Applied { value: current });
+                return Ok(Mutation::unchanged(Self::TOOLS.patch.name, current, ctx));
             };
             let user = claimant(&raw)?;
             if ctx.dry_run() {

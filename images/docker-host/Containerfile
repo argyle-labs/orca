@@ -1,0 +1,32 @@
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+
+RUN apk add --no-cache \
+      bash \
+      ca-certificates \
+      docker \
+      docker-cli-compose \
+      git \
+      openrc \
+      openssh-client \
+      sudo \
+      tar \
+  && addgroup -S orca \
+  && adduser -S -D -h /var/lib/orca -s /bin/bash -G orca orca \
+  && addgroup orca docker \
+  && install -d -o orca -g orca -m 0750 /var/lib/orca/.orca \
+  && install -d -o orca -g orca /var/lib/orca/.local /var/lib/orca/.local/bin \
+  && ln -s /var/lib/orca/.local/bin/orca /usr/local/bin/orca
+
+COPY rootfs/ /
+COPY --from=release --chown=orca:orca --chmod=0755 orca /var/lib/orca/.local/bin/orca
+
+RUN rc-update add cgroups sysinit \
+  && rc-update add networking boot \
+  && rc-update add docker default \
+  && rc-update add orca default \
+  && rc-update add killprocs shutdown
+
+VOLUME ["/var/lib/docker", "/var/lib/orca/.orca"]
+EXPOSE 12000 12443 12002 12003 12004 12005
+STOPSIGNAL SIGUSR2
+ENTRYPOINT ["/sbin/init"]

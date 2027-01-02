@@ -189,25 +189,21 @@ pub fn collect_values(
         .inputs
         .iter()
         .map(|input| {
-            let (from, wrong) = if input.secret {
-                (secret, plain)
+            let (field, from, wrong) = if input.secret {
+                ("secretValues", secret, plain)
             } else {
-                (plain, secret)
+                ("values", plain, secret)
             };
             if wrong.contains_key(&input.name) {
-                return Err(OrcaError::invalid(format!(
-                    "'{}' goes in {}",
-                    input.name,
-                    if input.secret {
-                        "secretValues"
-                    } else {
-                        "values"
-                    }
-                ))
-                .into());
+                return Err(
+                    OrcaError::invalid(format!("'{}' goes in {field}", input.name))
+                        .with_field(field)
+                        .into(),
+                );
             }
             let v = from.get(&input.name).ok_or_else(|| {
                 OrcaError::invalid(format!("missing value '{}' ({})", input.name, input.label))
+                    .with_field(field)
             })?;
             Ok((input.name.clone(), v.clone()))
         })

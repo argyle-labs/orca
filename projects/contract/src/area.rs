@@ -51,9 +51,10 @@ pub struct Area {
         patch(
             clear_empty,
             trim,
-            description = "The parent's name; an empty value removes it."
+            description = "The id or name of the parent; an empty value removes it."
         )
     )]
+    #[schemars(extend("x-orca-ref" = "area"))]
     pub parent: Option<String>,
 }
 

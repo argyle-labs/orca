@@ -102,6 +102,18 @@ pub enum Mutation<T> {
 
 impl<T> Mutation<T> {
     #[must_use]
+    pub fn unchanged(tool: &str, value: T, ctx: &crate::ToolCtx) -> Self {
+        if !ctx.dry_run() {
+            return Self::Applied { value };
+        }
+        let plan = ExecutionPlan::generic(tool, serde_json::json!({}).into())
+            .detailed("nothing would change".to_owned(), Vec::new());
+        Self::Plan {
+            plan: Box::new(plan),
+        }
+    }
+
+    #[must_use]
     pub fn planned(tool: &str, resource: &str, id: &str, summary: String, action: &str) -> Self {
         let plan = ExecutionPlan::generic(tool, serde_json::json!({ "id": id }).into()).detailed(
             summary,
@@ -120,7 +132,15 @@ impl<T> Mutation<T> {
 pub struct ApiError {
     pub code: ErrorKind,
     pub message: String,
-    #[orca(default)]
+    #[orca(
+        optional,
+        description = "The field the failure is about, as a dotted path spelled as the API spells it."
+    )]
+    pub field: Option<String>,
+    #[orca(
+        default,
+        description = "The steps that fix it. Callers other than admins get them only on a refusal."
+    )]
     pub remediation: Vec<Remediation>,
     #[orca(
         optional,
@@ -134,6 +154,9 @@ impl ApiError {
     pub fn for_role(mut self, role: Option<&str>) -> Self {
         if !matches!(role, Some("admin" | "super-admin")) {
             self.detail = None;
+            if self.code != ErrorKind::Forbidden {
+                self.remediation = Vec::new();
+            }
         }
         self
     }
@@ -141,24 +164,24 @@ impl ApiError {
 
 impl From<&anyhow::Error> for ApiError {
     fn from(err: &anyhow::Error) -> Self {
-        let (code, message, detail) = err
+        let Some(known) = err
             .chain()
             .find_map(|c| c.downcast_ref::<crate::OrcaError>())
-            .map_or_else(
-                || (ErrorKind::Internal, err.to_string(), None),
-                |oe| {
-                    (
-                        oe.kind,
-                        oe.message.clone(),
-                        oe.detail.as_deref().map(str::to_owned),
-                    )
-                },
-            );
+        else {
+            return Self {
+                code: ErrorKind::Internal,
+                message: err.to_string(),
+                field: None,
+                remediation: Vec::new(),
+                detail: None,
+            };
+        };
         Self {
-            code,
-            message,
-            remediation: Vec::new(),
-            detail,
+            code: known.kind,
+            message: known.message.clone(),
+            field: known.field.clone(),
+            remediation: known.remediation.as_deref().cloned().into_iter().collect(),
+            detail: known.detail.as_deref().map(str::to_owned),
         }
     }
 }
@@ -403,6 +426,23 @@ mod tests {
         let applied: Mutation<u32> = Mutation::Applied { value: 7 };
         let json = serde_json::to_string(&applied).unwrap_or_default();
         assert_eq!(json, r#"{"kind":"applied","value":7}"#);
+    }
+
+    #[test]
+    fn everyone_sees_how_to_resolve_a_refusal_and_which_field_failed() {
+        let fix = || crate::ManualSteps::new("why").step("do", "this");
+        let shown = |error: crate::OrcaError, role| {
+            ApiError::from(&error.with_field("a.b").into()).for_role(role)
+        };
+        let refused = shown(
+            crate::OrcaError::forbidden("no").with_remediation(fix()),
+            None,
+        );
+        assert_eq!(refused.remediation.len(), 1);
+        assert_eq!(refused.field.as_deref(), Some("a.b"));
+        let broken = || crate::OrcaError::conflict("no").with_remediation(fix());
+        assert!(shown(broken(), Some("read")).remediation.is_empty());
+        assert_eq!(shown(broken(), Some("admin")).remediation.len(), 1);
     }
 
     #[orca_macros::object(args, default, description = "A filter with one field.")]

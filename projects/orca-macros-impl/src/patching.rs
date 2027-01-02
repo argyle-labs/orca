@@ -1,9 +1,9 @@
 use proc_macro2::TokenStream as TokenStream2;
-use quote::quote;
+use quote::{ToTokens, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{
-    DeriveInput, ExprPath, Ident, LitChar, LitStr, Meta, MetaList, Token, Type, Visibility,
-    parse_quote,
+    Attribute, DeriveInput, ExprPath, Ident, LitChar, LitStr, Meta, MetaList, Token, Type,
+    Visibility, parse_quote,
 };
 
 use crate::listing::{ListType, derived, nested, option_inner};
@@ -120,6 +120,13 @@ struct SpecField {
     optional: bool,
     patch: Option<FieldOptions>,
     required: Option<FieldOptions>,
+    reference: Vec<Attribute>,
+}
+
+const REFERENCE: &str = "x-orca-ref";
+
+fn names_reference(attr: &Attribute) -> bool {
+    attr.path().is_ident("schemars") && attr.to_token_stream().to_string().contains(REFERENCE)
 }
 
 fn options(meta: &Meta) -> syn::Result<FieldOptions> {
@@ -195,6 +202,12 @@ fn take(item: &mut DeriveInput) -> syn::Result<Vec<SpecField>> {
                 ty: field.ty.clone(),
                 patch: None,
                 required: None,
+                reference: field
+                    .attrs
+                    .iter()
+                    .filter(|attr| names_reference(attr))
+                    .cloned()
+                    .collect(),
             };
             take_field(field, &mut spec)?;
             fields.push(spec);
@@ -240,6 +253,7 @@ impl PatchTarget<'_> {
         optional: bool,
     ) -> TokenStream2 {
         let (ident, vis, ty) = (&field.ident, self.vis, &field.ty);
+        let reference = &field.reference;
         let krate = &self.krate;
         let nulled = optional && options.blank == BlankValue::Null;
         let ty: Type = match option_inner(ty).filter(|_| nulled) {
@@ -266,6 +280,7 @@ impl PatchTarget<'_> {
         quote! {
             #arg
             #orca_attr
+            #( #reference )*
             #vis #ident: #ty
         }
     }

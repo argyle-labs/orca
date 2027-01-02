@@ -37,7 +37,7 @@ REST: `POST /v1/areas` (`areas_create`)
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `kind` | `AreaKind or null` | no | One of: `home`, `floor`, `room`, `unknown`. |
 | `name` | `string` | yes | The area's unique name. |
-| `parent` | `string or null` | no | The parent's name; an empty value removes it. |
+| `parent` | `string or null` | no | The id or name of the parent; an empty value removes it. |
 
 ### Output (`Mutation_for_AreaItem`)
 
@@ -130,7 +130,7 @@ REST: `PATCH /v1/areas/{id}` (`areas_patch`)
 | `id` | `string (uuid)` | yes |  |
 | `kind` | `AreaKind or null` | no | One of: `home`, `floor`, `room`, `unknown`. |
 | `name` | `string or null` | no | A new name; areas inside it follow it. |
-| `parent` | `string or null` | no | The parent's name; an empty value removes it. |
+| `parent` | `string or null` | no | The id or name of the parent; an empty value removes it. |
 
 ### Output (`Mutation_for_AreaItem`)
 

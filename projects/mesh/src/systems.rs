@@ -57,6 +57,7 @@ pub enum SystemTier {
 }
 
 #[orca::object(
+    eq,
     args,
     default,
     description = "The system fields to set; every omitted field is left as it is."
@@ -244,14 +245,31 @@ pub(crate) async fn on_system<S: SubResourceDecl, T: DeserializeOwned>(
 pub(crate) async fn forward<T: DeserializeOwned>(
     id: &SystemId,
     tool: &str,
-    mut args: utils::json::JsonRpcValue,
+    args: utils::json::JsonRpcValue,
     ctx: &ToolCtx,
 ) -> Result<T> {
+    let args = forwarded_args(id, args, ctx);
+    let reply = crate::exec::exec(id.as_str(), tool, args, CallOrigin::of(ctx), None).await?;
+    let result = if ctx.dry_run() {
+        orca::tool_registry::require_dry_run_marked(tool, reply.result)?
+    } else {
+        reply.result
+    };
+    Ok(serde_json::from_value(result)?)
+}
+
+fn forwarded_args(
+    id: &SystemId,
+    mut args: utils::json::JsonRpcValue,
+    ctx: &ToolCtx,
+) -> utils::json::JsonRpcValue {
     if let Some(fields) = args.as_object_mut() {
         fields.insert("id".to_owned(), id.as_str().into());
+        if ctx.dry_run() {
+            fields.insert(contract::plan::DRY_RUN_FIELD.to_owned(), true.into());
+        }
     }
-    let reply = crate::exec::exec(id.as_str(), tool, args, CallOrigin::of(ctx), None).await?;
-    Ok(serde_json::from_value(reply.result)?)
+    args
 }
 
 fn update(action: MeshUpdateAction, id: Option<SystemId>) -> MeshUpdateArgs {
@@ -284,6 +302,132 @@ impl ResourceStore<Self> for MeshInstance {
     fn all(ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
         Box::pin(async move { Ok((crate::systems_roster(ctx).await?.members, Vec::new())) })
     }
+}
+
+impl SystemChanges {
+    fn one_by_one(self) -> Vec<Self> {
+        [
+            Self {
+                remediation: self.remediation,
+                ..Self::default()
+            },
+            Self {
+                mdns: self.mdns,
+                mesh_routes: self.mesh_routes,
+                ..Self::default()
+            },
+            Self {
+                leaf_lifetime_hours: self.leaf_lifetime_hours,
+                ..Self::default()
+            },
+            Self {
+                max_offline_days: self.max_offline_days,
+                ..Self::default()
+            },
+            Self {
+                power: self.power,
+                ..Self::default()
+            },
+            Self {
+                tier: self.tier,
+                ..Self::default()
+            },
+        ]
+        .into_iter()
+        .filter(|change| *change != Self::default())
+        .collect()
+    }
+}
+
+fn both(earlier: Mutation<MeshInstance>, later: Mutation<MeshInstance>) -> Mutation<MeshInstance> {
+    match (earlier, later) {
+        (Mutation::Plan { mut plan }, Mutation::Plan { plan: later }) => {
+            plan.summary = format!("{}; {}", plan.summary, later.summary);
+            Mutation::Plan { plan }
+        }
+        (_, later) => later,
+    }
+}
+
+async fn patch_one(
+    key: &SystemKey,
+    changes: SystemChanges,
+    ctx: &ToolCtx,
+) -> Result<Mutation<MeshInstance>> {
+    if let Some(policy) = changes.remediation {
+        let summary = format!("system `{}` repairs would follow {policy:?}", key.id);
+        let args = serde_json::json!({ "remediation": policy });
+        return patched(key, args, summary, ctx, async { store_remediation(policy) }).await;
+    }
+    if changes.mdns.is_some() || changes.mesh_routes.is_some() {
+        let transport = SystemChanges {
+            mdns: changes.mdns,
+            mesh_routes: changes.mesh_routes,
+            ..SystemChanges::default()
+        };
+        let summary = format!("system `{}` would change its mesh transport", key.id);
+        let args = serde_json::to_value(&transport)?;
+        return patched(key, args, summary, ctx, async {
+            db::pool::with_pooled_or_open(|conn| store_transport(conn, &transport))?;
+            crate::mesh_listener::routes_changed();
+            Ok(())
+        })
+        .await;
+    }
+    if let Some(hours) = changes.leaf_lifetime_hours {
+        let summary = format!("mesh certificates would live {hours} hours");
+        let args = serde_json::json!({ "leaf_lifetime_hours": hours });
+        return patched(key, args, summary, ctx, async {
+            crate::cert_rotation::set_leaf_lifetime(hours)
+        })
+        .await;
+    }
+    if let Some(days) = changes.max_offline_days {
+        let summary = format!("systems offline over {days} days would need a join token");
+        let args = serde_json::json!({ "max_offline_days": days });
+        return patched(key, args, summary, ctx, async {
+            crate::cert_rotation::set_max_offline(days)
+        })
+        .await;
+    }
+    if let Some(power) = changes.power {
+        let summary = format!("system `{}` would follow a new power policy", key.id);
+        return applied(
+            MeshInstance::TOOLS.patch.name,
+            &key.id,
+            summary,
+            ctx,
+            async {
+                crate::power::policy::set(&key.id, &power, ctx)?;
+                system(key.id.as_str(), ctx).await
+            },
+        )
+        .await;
+    }
+    let Some(tier) = changes.tier else {
+        return Ok(Mutation::unchanged(
+            MeshInstance::TOOLS.patch.name,
+            system(key.id.as_str(), ctx).await?,
+            ctx,
+        ));
+    };
+    let summary = format!("system `{}` would become {tier:?}", key.id);
+    applied(
+        MeshInstance::TOOLS.patch.name,
+        &key.id,
+        summary,
+        ctx,
+        async {
+            let action = match tier {
+                SystemTier::Secure => MeshTierAction::Promote,
+                SystemTier::Insecure => MeshTierAction::Demote,
+            };
+            let id = (tier == SystemTier::Secure || !is_local(&key.id)).then(|| key.id.clone());
+            crate::mesh_tier_update(MeshTierArgs { action, id }, ctx).await?;
+            system(key.id.as_str(), ctx).await
+        },
+    )
+    .await
 }
 
 impl Resource for MeshInstance {
@@ -363,69 +507,22 @@ impl Resource for MeshInstance {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
-            if let Some(policy) = changes.remediation {
-                let summary = format!("system `{}` repairs would follow {policy:?}", key.id);
-                let args = serde_json::json!({ "remediation": policy });
-                return patched(&key, args, summary, ctx, async {
-                    store_remediation(policy)
-                })
-                .await;
-            }
-            if changes.mdns.is_some() || changes.mesh_routes.is_some() {
-                let transport = SystemChanges {
-                    mdns: changes.mdns,
-                    mesh_routes: changes.mesh_routes,
-                    ..SystemChanges::default()
-                };
-                let summary = format!("system `{}` would change its mesh transport", key.id);
-                let args = serde_json::to_value(&transport)?;
-                return patched(&key, args, summary, ctx, async {
-                    db::pool::with_pooled_or_open(|conn| store_transport(conn, &transport))?;
-                    crate::mesh_listener::routes_changed();
-                    Ok(())
-                })
-                .await;
-            }
-            if let Some(hours) = changes.leaf_lifetime_hours {
-                let summary = format!("mesh certificates would live {hours} hours");
-                let args = serde_json::json!({ "leaf_lifetime_hours": hours });
-                return patched(&key, args, summary, ctx, async {
-                    crate::cert_rotation::set_leaf_lifetime(hours)
-                })
-                .await;
-            }
-            if let Some(days) = changes.max_offline_days {
-                let summary = format!("systems offline over {days} days would need a join token");
-                let args = serde_json::json!({ "max_offline_days": days });
-                return patched(&key, args, summary, ctx, async {
-                    crate::cert_rotation::set_max_offline(days)
-                })
-                .await;
-            }
-            if let Some(power) = changes.power {
-                let summary = format!("system `{}` would follow a new power policy", key.id);
-                return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
-                    crate::power::policy::set(&key.id, &power, ctx)?;
-                    system(key.id.as_str(), ctx).await
-                })
-                .await;
-            }
-            let Some(tier) = changes.tier else {
-                return Ok(Mutation::Applied {
-                    value: system(key.id.as_str(), ctx).await?,
+            let mut done = None;
+            for change in changes.one_by_one() {
+                let next = patch_one(&key, change, ctx).await?;
+                done = Some(match done {
+                    Some(earlier) => both(earlier, next),
+                    None => next,
                 });
-            };
-            let summary = format!("system `{}` would become {tier:?}", key.id);
-            applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
-                let action = match tier {
-                    SystemTier::Secure => MeshTierAction::Promote,
-                    SystemTier::Insecure => MeshTierAction::Demote,
-                };
-                let id = (tier == SystemTier::Secure || !is_local(&key.id)).then(|| key.id.clone());
-                crate::mesh_tier_update(MeshTierArgs { action, id }, ctx).await?;
-                system(key.id.as_str(), ctx).await
-            })
-            .await
+            }
+            match done {
+                Some(done) => Ok(done),
+                None => Ok(Mutation::unchanged(
+                    Self::TOOLS.patch.name,
+                    system(key.id.as_str(), ctx).await?,
+                    ctx,
+                )),
+            }
         })
     }
 }
@@ -1108,6 +1205,29 @@ mod tests {
         ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
             std::path::Path::new("/tmp"),
         )))
+    }
+
+    #[test]
+    fn a_dry_run_stays_a_dry_run_on_another_system() {
+        let id: SystemId = local_key().id;
+        let args = || serde_json::json!({ "mdns": true });
+        let mut dry = ctx();
+        dry.set_dry_run(true);
+        assert_eq!(forwarded_args(&id, args(), &dry)["dryRun"], true);
+        assert!(forwarded_args(&id, args(), &ctx()).get("dryRun").is_none());
+    }
+
+    #[test]
+    fn a_patch_makes_every_change_it_names() {
+        let changes = SystemChanges {
+            mdns: Some(true),
+            tier: Some(SystemTier::Secure),
+            ..SystemChanges::default()
+        };
+        let each = changes.one_by_one();
+        assert_eq!(each.len(), 2);
+        assert_eq!((each[0].mdns, each[1].mdns), (Some(true), None));
+        assert!(SystemChanges::default().one_by_one().is_empty());
     }
 
     #[test]

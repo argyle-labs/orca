@@ -153,6 +153,11 @@ impl DaemonClient for HttpDaemonClient {
                 match message? {
                     Message::Text(text) => frames(text.as_bytes().to_vec())?,
                     Message::Binary(bytes) => frames(bytes.to_vec())?,
+                    Message::Close(Some(frame))
+                        if u16::from(frame.code) == tool_registry::resource::SESSION_ENDED =>
+                    {
+                        anyhow::bail!("{}", frame.reason);
+                    }
                     Message::Close(_) => break,
                     Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
                 }

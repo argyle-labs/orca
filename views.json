@@ -420,6 +420,34 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "accountId",
+              "title": "Account ID",
+              "widget": "text",
+              "reference": "accounts"
+            },
+            {
+              "key": "consumerUnitId",
+              "title": "Consumer Unit ID",
+              "widget": "text"
+            },
+            {
+              "key": "provider",
+              "title": "Provider",
+              "widget": "text"
+            },
+            {
+              "key": "setting",
+              "title": "Setting",
+              "widget": "text"
+            },
+            {
+              "key": "createdAt",
+              "title": "Created At",
+              "widget": "timestamp"
+            }
+          ],
           "plannable": true
         },
         {
@@ -430,6 +458,113 @@
             "role": "super-admin"
           },
           "form": [],
+          "result": [
+            {
+              "key": "accountId",
+              "title": "Account ID",
+              "widget": "text",
+              "reference": "accounts"
+            },
+            {
+              "key": "rotationId",
+              "title": "Rotation ID",
+              "widget": "text"
+            },
+            {
+              "key": "name",
+              "title": "Name",
+              "widget": "text"
+            },
+            {
+              "key": "secretRef",
+              "title": "Secret Ref",
+              "widget": "text"
+            },
+            {
+              "key": "status",
+              "title": "Status",
+              "widget": "select"
+            },
+            {
+              "key": "targets",
+              "title": "Targets",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "unitId",
+                  "title": "Unit ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "provider",
+                  "title": "Provider",
+                  "widget": "text"
+                },
+                {
+                  "key": "role",
+                  "title": "Role",
+                  "widget": "select"
+                },
+                {
+                  "key": "setting",
+                  "title": "Setting",
+                  "widget": "text"
+                },
+                {
+                  "key": "applied",
+                  "title": "Applied",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "verified",
+                  "title": "Verified",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "rolledBack",
+                  "title": "Rolled Back",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "restoreVerified",
+                  "title": "Restore Verified",
+                  "widget": "toggle"
+                }
+              ]
+            },
+            {
+              "key": "failure",
+              "title": "Failure",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "step",
+                  "title": "Step",
+                  "widget": "select"
+                },
+                {
+                  "key": "unitId",
+                  "title": "Unit ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "error",
+                  "title": "Error",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "vaultRestored",
+              "title": "Vault Restored",
+              "widget": "toggle"
+            },
+            {
+              "key": "rollbackErrors",
+              "title": "Rollback Errors",
+              "widget": "list"
+            }
+          ],
           "plannable": true
         },
         {
@@ -440,6 +575,113 @@
             "role": "super-admin"
           },
           "form": [],
+          "result": [
+            {
+              "key": "accountId",
+              "title": "Account ID",
+              "widget": "text",
+              "reference": "accounts"
+            },
+            {
+              "key": "rotationId",
+              "title": "Rotation ID",
+              "widget": "text"
+            },
+            {
+              "key": "name",
+              "title": "Name",
+              "widget": "text"
+            },
+            {
+              "key": "secretRef",
+              "title": "Secret Ref",
+              "widget": "text"
+            },
+            {
+              "key": "status",
+              "title": "Status",
+              "widget": "select"
+            },
+            {
+              "key": "targets",
+              "title": "Targets",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "unitId",
+                  "title": "Unit ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "provider",
+                  "title": "Provider",
+                  "widget": "text"
+                },
+                {
+                  "key": "role",
+                  "title": "Role",
+                  "widget": "select"
+                },
+                {
+                  "key": "setting",
+                  "title": "Setting",
+                  "widget": "text"
+                },
+                {
+                  "key": "applied",
+                  "title": "Applied",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "verified",
+                  "title": "Verified",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "rolledBack",
+                  "title": "Rolled Back",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "restoreVerified",
+                  "title": "Restore Verified",
+                  "widget": "toggle"
+                }
+              ]
+            },
+            {
+              "key": "failure",
+              "title": "Failure",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "step",
+                  "title": "Step",
+                  "widget": "select"
+                },
+                {
+                  "key": "unitId",
+                  "title": "Unit ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "error",
+                  "title": "Error",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "vaultRestored",
+              "title": "Vault Restored",
+              "widget": "toggle"
+            },
+            {
+              "key": "rollbackErrors",
+              "title": "Rollback Errors",
+              "widget": "list"
+            }
+          ],
           "plannable": true
         },
         {
@@ -468,6 +710,13 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "deleted",
+              "title": "Deleted",
+              "widget": "toggle"
+            }
+          ],
           "plannable": true
         },
         {
@@ -478,6 +727,66 @@
             "role": "admin"
           },
           "form": [],
+          "result": [
+            {
+              "key": "accountId",
+              "title": "Account ID",
+              "widget": "text",
+              "reference": "accounts"
+            },
+            {
+              "key": "name",
+              "title": "Name",
+              "widget": "text"
+            },
+            {
+              "key": "secretRef",
+              "title": "Secret Ref",
+              "widget": "text"
+            },
+            {
+              "key": "inSync",
+              "title": "In Sync",
+              "widget": "toggle"
+            },
+            {
+              "key": "targets",
+              "title": "Targets",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "unitId",
+                  "title": "Unit ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "provider",
+                  "title": "Provider",
+                  "widget": "text"
+                },
+                {
+                  "key": "role",
+                  "title": "Role",
+                  "widget": "select"
+                },
+                {
+                  "key": "setting",
+                  "title": "Setting",
+                  "widget": "text"
+                },
+                {
+                  "key": "matches",
+                  "title": "Matches",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "error",
+                  "title": "Error",
+                  "widget": "text"
+                }
+              ]
+            }
+          ],
           "plannable": true
         }
       ],
@@ -826,6 +1135,33 @@
                   "key": "detail",
                   "title": "Detail",
                   "widget": "text"
+                },
+                {
+                  "key": "fields",
+                  "title": "Fields",
+                  "widget": "list",
+                  "fields": [
+                    {
+                      "key": "field",
+                      "title": "Field",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "before",
+                      "title": "Before",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "after",
+                      "title": "After",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "secret",
+                      "title": "Secret",
+                      "widget": "toggle"
+                    }
+                  ]
                 }
               ]
             }
@@ -1541,7 +1877,8 @@
           "title": "Parent ID",
           "widget": "text",
           "priority": 4,
-          "sortable": false
+          "sortable": false,
+          "reference": "areas"
         }
       ],
       "sections": [
@@ -1572,7 +1909,8 @@
             {
               "key": "parentId",
               "title": "Parent ID",
-              "widget": "text"
+              "widget": "text",
+              "reference": "areas"
             }
           ]
         },
@@ -1660,8 +1998,9 @@
             "title": "Parent",
             "widget": "text",
             "required": false,
-            "description": "The parent's name; an empty value removes it.",
-            "constraints": {}
+            "description": "The id or name of the parent; an empty value removes it.",
+            "constraints": {},
+            "reference": "areas"
           }
         ],
         "patch": [
@@ -1670,8 +2009,9 @@
             "title": "Parent",
             "widget": "text",
             "required": false,
-            "description": "The parent's name; an empty value removes it.",
-            "constraints": {}
+            "description": "The id or name of the parent; an empty value removes it.",
+            "constraints": {},
+            "reference": "areas"
           },
           {
             "key": "name",
@@ -2258,6 +2598,97 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "message",
+              "title": "Message",
+              "widget": "text"
+            },
+            {
+              "key": "available",
+              "title": "Available",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "instance",
+                  "title": "Instance",
+                  "widget": "text"
+                },
+                {
+                  "key": "createdMs",
+                  "title": "Created Ms",
+                  "widget": "number"
+                },
+                {
+                  "key": "path",
+                  "title": "Path",
+                  "widget": "text"
+                },
+                {
+                  "key": "sizeBytes",
+                  "title": "Size Bytes",
+                  "widget": "bytes"
+                },
+                {
+                  "key": "fileCount",
+                  "title": "File Count",
+                  "widget": "number"
+                },
+                {
+                  "key": "checksum",
+                  "title": "Checksum",
+                  "widget": "text"
+                },
+                {
+                  "key": "payloadDigest",
+                  "title": "Payload Digest",
+                  "widget": "text"
+                },
+                {
+                  "key": "note",
+                  "title": "Note",
+                  "widget": "text"
+                },
+                {
+                  "key": "system",
+                  "title": "System",
+                  "widget": "text"
+                },
+                {
+                  "key": "writer",
+                  "title": "Writer",
+                  "widget": "object",
+                  "fields": [
+                    {
+                      "key": "host",
+                      "title": "Host",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "machineId",
+                      "title": "Machine ID",
+                      "widget": "text"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "key": "status",
+              "title": "Status",
+              "widget": "select"
+            }
+          ],
           "plannable": true
         },
         {
@@ -2268,6 +2699,156 @@
             "role": "admin"
           },
           "form": [],
+          "result": [
+            {
+              "key": "produced",
+              "title": "Produced",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "instance",
+                  "title": "Instance",
+                  "widget": "text"
+                },
+                {
+                  "key": "createdMs",
+                  "title": "Created Ms",
+                  "widget": "number"
+                },
+                {
+                  "key": "path",
+                  "title": "Path",
+                  "widget": "text"
+                },
+                {
+                  "key": "sizeBytes",
+                  "title": "Size Bytes",
+                  "widget": "bytes"
+                },
+                {
+                  "key": "fileCount",
+                  "title": "File Count",
+                  "widget": "number"
+                },
+                {
+                  "key": "checksum",
+                  "title": "Checksum",
+                  "widget": "text"
+                },
+                {
+                  "key": "payloadDigest",
+                  "title": "Payload Digest",
+                  "widget": "text"
+                },
+                {
+                  "key": "note",
+                  "title": "Note",
+                  "widget": "text"
+                },
+                {
+                  "key": "system",
+                  "title": "System",
+                  "widget": "text"
+                },
+                {
+                  "key": "writer",
+                  "title": "Writer",
+                  "widget": "object",
+                  "fields": [
+                    {
+                      "key": "host",
+                      "title": "Host",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "machineId",
+                      "title": "Machine ID",
+                      "widget": "text"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "key": "targets",
+              "title": "Targets",
+              "widget": "list"
+            },
+            {
+              "key": "errors",
+              "title": "Errors",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "instance",
+                  "title": "Instance",
+                  "widget": "text"
+                },
+                {
+                  "key": "system",
+                  "title": "System",
+                  "widget": "text"
+                },
+                {
+                  "key": "target",
+                  "title": "Target",
+                  "widget": "text"
+                },
+                {
+                  "key": "error",
+                  "title": "Error",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "unchanged",
+              "title": "Unchanged",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "instance",
+                  "title": "Instance",
+                  "widget": "text"
+                },
+                {
+                  "key": "system",
+                  "title": "System",
+                  "widget": "text"
+                },
+                {
+                  "key": "target",
+                  "title": "Target",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "systemErrors",
+              "title": "System Errors",
+              "widget": "list"
+            }
+          ],
           "plannable": true
         }
       ],
@@ -2698,6 +3279,58 @@
             "role": "admin"
           },
           "form": [],
+          "result": [
+            {
+              "key": "id",
+              "title": "ID",
+              "widget": "text"
+            },
+            {
+              "key": "host",
+              "title": "Host",
+              "widget": "text"
+            },
+            {
+              "key": "image",
+              "title": "Image",
+              "widget": "text"
+            },
+            {
+              "key": "runAs",
+              "title": "Run As",
+              "widget": "text"
+            },
+            {
+              "key": "cacheRoot",
+              "title": "Cache Root",
+              "widget": "text"
+            },
+            {
+              "key": "cacheBudgetGb",
+              "title": "Cache Budget Gb",
+              "widget": "number"
+            },
+            {
+              "key": "labels",
+              "title": "Labels",
+              "widget": "list"
+            },
+            {
+              "key": "extraMounts",
+              "title": "Extra Mounts",
+              "widget": "list"
+            },
+            {
+              "key": "privileged",
+              "title": "Privileged",
+              "widget": "toggle"
+            },
+            {
+              "key": "rootJustification",
+              "title": "Root Justification",
+              "widget": "text"
+            }
+          ],
           "plannable": true
         }
       ],
@@ -3218,229 +3851,239 @@
             "constraints": {}
           },
           {
-            "key": "warnFreePct",
-            "title": "Warn Free Pct",
-            "widget": "number",
+            "key": "config",
+            "title": "Config",
+            "widget": "object",
             "required": false,
-            "description": "Warn when a volume has less than this percent free. Default 15.",
-            "constraints": {
-              "minimum": 0.0,
-              "maximum": 255.0,
-              "format": "uint8"
-            }
-          },
-          {
-            "key": "warnFreeGb",
-            "title": "Warn Free Gb",
-            "widget": "number",
-            "required": false,
-            "description": "Warn when a volume has less than this many GB free. Default 30.",
-            "constraints": {
-              "minimum": 0.0,
-              "format": "uint64"
-            }
-          },
-          {
-            "key": "critFreePct",
-            "title": "Crit Free Pct",
-            "widget": "number",
-            "required": false,
-            "description": "Critical when a volume has less than this percent free. Default 5.",
-            "constraints": {
-              "minimum": 0.0,
-              "maximum": 255.0,
-              "format": "uint8"
-            }
-          },
-          {
-            "key": "critFreeGb",
-            "title": "Crit Free Gb",
-            "widget": "number",
-            "required": false,
-            "description": "Critical when a volume has less than this many GB free. Default 10.",
-            "constraints": {
-              "minimum": 0.0,
-              "format": "uint64"
-            }
-          },
-          {
-            "key": "devRoots",
-            "title": "Dev Roots",
-            "widget": "list",
-            "required": false,
-            "description": "Directories searched for Rust target/ dirs and git worktrees. Default ~/code. Each must lie strictly inside the home directory.",
+            "description": "The settings to store; an omitted one goes back to its default.",
             "constraints": {},
-            "item": "text"
-          },
-          {
-            "key": "idleDays",
-            "title": "Idle Days",
-            "widget": "number",
-            "required": false,
-            "description": "A target/ build untouched this many days is removable. Default 7.",
-            "constraints": {
-              "minimum": 0.0,
-              "format": "uint64"
-            }
-          },
-          {
-            "key": "ciCache",
-            "title": "CI Cache",
-            "widget": "text",
-            "required": false,
-            "description": "CI slot cache root. Default ~/Library/Caches/orca-ci on macOS, ~/.cache/orca-ci elsewhere.",
-            "constraints": {}
-          },
-          {
-            "key": "ciCacheRoots",
-            "title": "CI Cache Roots",
-            "widget": "list",
-            "required": false,
-            "description": "Extra CI slot cache roots, absolute paths that may lie outside the home directory (e.g. a runner's dedicated cache volume). Used by the ci-cache class only; system directories are refused.",
-            "constraints": {},
-            "item": "text"
-          },
-          {
-            "key": "ciCacheBudgetGb",
-            "title": "CI Cache Budget Gb",
-            "widget": "number",
-            "required": false,
-            "description": "Size budget of the CI slot cache in GB; slots beyond it go oldest first. Default 40.",
-            "constraints": {
-              "minimum": 0.0,
-              "format": "uint64"
-            }
-          },
-          {
-            "key": "sccacheDir",
-            "title": "Sccache Dir",
-            "widget": "text",
-            "required": false,
-            "description": "sccache directory. Default sccache's own per-OS location.",
-            "constraints": {}
-          },
-          {
-            "key": "sccacheBudgetGb",
-            "title": "Sccache Budget Gb",
-            "widget": "number",
-            "required": false,
-            "description": "sccache is trimmed oldest first down to this many GB. Default 20.",
-            "constraints": {
-              "minimum": 0.0,
-              "format": "uint64"
-            }
-          },
-          {
-            "key": "autoCleanup",
-            "title": "Auto Cleanup",
-            "widget": "toggle",
-            "required": false,
-            "description": "Apply the safe cleanup classes on its own when a volume turns critical. Default false: the cleanup is offered and an operator approves it.",
-            "constraints": {}
-          },
-          {
-            "key": "ciCacheAutoPrune",
-            "title": "CI Cache Auto Prune",
-            "widget": "toggle",
-            "required": false,
-            "description": "Prune the ci-cache class to its budget every hour, skipping locked slots, and notify what it freed. Default false.",
-            "constraints": {}
-          },
-          {
-            "key": "containerLogMaxMb",
-            "title": "Container Log Max Mb",
-            "widget": "number",
-            "required": false,
-            "description": "A container log larger than this many MB is truncated in place. Default 200.",
-            "constraints": {
-              "minimum": 0.0,
-              "format": "uint64"
-            }
-          },
-          {
-            "key": "logMaxSizeMb",
-            "title": "Log Max Size Mb",
-            "widget": "number",
-            "required": false,
-            "description": "Engine and logrotate rotation size in MB. Default 50.",
-            "constraints": {
-              "minimum": 0.0,
-              "format": "uint64"
-            }
-          },
-          {
-            "key": "logMaxFiles",
-            "title": "Log Max Files",
-            "widget": "number",
-            "required": false,
-            "description": "Rotated log files kept. Default 3.",
-            "constraints": {
-              "minimum": 0.0,
-              "format": "uint64"
-            }
-          },
-          {
-            "key": "journalMaxMb",
-            "title": "Journal Max Mb",
-            "widget": "number",
-            "required": false,
-            "description": "journald SystemMaxUse and vacuum target in MB. Default 1024.",
-            "constraints": {
-              "minimum": 0.0,
-              "format": "uint64"
-            }
-          },
-          {
-            "key": "unrotatedMinMb",
-            "title": "Unrotated Min Mb",
-            "widget": "number",
-            "required": false,
-            "description": "A /var/log file no logrotate rule covers is reported above this many MB. Default 100.",
-            "constraints": {
-              "minimum": 0.0,
-              "format": "uint64"
-            }
-          },
-          {
-            "key": "appLogMaxMb",
-            "title": "App Log Max Mb",
-            "widget": "number",
-            "required": false,
-            "description": "A plugin-declared app log location larger than this many MB is reported. Default 1024.",
-            "constraints": {
-              "minimum": 0.0,
-              "format": "uint64"
-            }
-          },
-          {
-            "key": "actCacheMaxAgeHours",
-            "title": "Act Cache Max Age Hours",
-            "widget": "number",
-            "required": false,
-            "description": "act_runner cache entries older than this many hours are pruned. Default 24.",
-            "constraints": {
-              "minimum": 0.0,
-              "format": "uint64"
-            }
-          },
-          {
-            "key": "fillHorizonHours",
-            "title": "Fill Horizon Hours",
-            "widget": "number",
-            "required": false,
-            "description": "Flag a volume whose growth rate fills it within this many hours. Default 24.",
-            "constraints": {
-              "minimum": 0.0,
-              "format": "uint64"
-            }
-          },
-          {
-            "key": "autoLogRepair",
-            "title": "Auto Log Repair",
-            "widget": "toggle",
-            "required": false,
-            "description": "Apply the non-disruptive log repairs on their own (truncate, engine defaults, journald cap and vacuum, logrotate, act cache, idle runner restart). Default false: repairs are planned and an operator approves them. Engine restarts and container recreates always ask.",
-            "constraints": {}
+            "fields": [
+              {
+                "key": "warnFreePct",
+                "title": "Warn Free Pct",
+                "widget": "number",
+                "required": false,
+                "description": "Warn when a volume has less than this percent free. Default 15.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "maximum": 255.0,
+                  "format": "uint8"
+                }
+              },
+              {
+                "key": "warnFreeGb",
+                "title": "Warn Free Gb",
+                "widget": "number",
+                "required": false,
+                "description": "Warn when a volume has less than this many GB free. Default 30.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "format": "uint64"
+                }
+              },
+              {
+                "key": "critFreePct",
+                "title": "Crit Free Pct",
+                "widget": "number",
+                "required": false,
+                "description": "Critical when a volume has less than this percent free. Default 5.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "maximum": 255.0,
+                  "format": "uint8"
+                }
+              },
+              {
+                "key": "critFreeGb",
+                "title": "Crit Free Gb",
+                "widget": "number",
+                "required": false,
+                "description": "Critical when a volume has less than this many GB free. Default 10.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "format": "uint64"
+                }
+              },
+              {
+                "key": "devRoots",
+                "title": "Dev Roots",
+                "widget": "list",
+                "required": false,
+                "description": "Directories searched for Rust target/ dirs and git worktrees. Default ~/code. Each must lie strictly inside the home directory.",
+                "constraints": {},
+                "item": "text"
+              },
+              {
+                "key": "idleDays",
+                "title": "Idle Days",
+                "widget": "number",
+                "required": false,
+                "description": "A target/ build untouched this many days is removable. Default 7.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "format": "uint64"
+                }
+              },
+              {
+                "key": "ciCache",
+                "title": "CI Cache",
+                "widget": "text",
+                "required": false,
+                "description": "CI slot cache root. Default ~/Library/Caches/orca-ci on macOS, ~/.cache/orca-ci elsewhere.",
+                "constraints": {}
+              },
+              {
+                "key": "ciCacheRoots",
+                "title": "CI Cache Roots",
+                "widget": "list",
+                "required": false,
+                "description": "Extra CI slot cache roots, absolute paths that may lie outside the home directory (e.g. a runner's dedicated cache volume). Used by the ci-cache class only; system directories are refused.",
+                "constraints": {},
+                "item": "text"
+              },
+              {
+                "key": "ciCacheBudgetGb",
+                "title": "CI Cache Budget Gb",
+                "widget": "number",
+                "required": false,
+                "description": "Size budget of the CI slot cache in GB; slots beyond it go oldest first. Default 40.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "format": "uint64"
+                }
+              },
+              {
+                "key": "sccacheDir",
+                "title": "Sccache Dir",
+                "widget": "text",
+                "required": false,
+                "description": "sccache directory. Default sccache's own per-OS location.",
+                "constraints": {}
+              },
+              {
+                "key": "sccacheBudgetGb",
+                "title": "Sccache Budget Gb",
+                "widget": "number",
+                "required": false,
+                "description": "sccache is trimmed oldest first down to this many GB. Default 20.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "format": "uint64"
+                }
+              },
+              {
+                "key": "autoCleanup",
+                "title": "Auto Cleanup",
+                "widget": "toggle",
+                "required": false,
+                "description": "Apply the safe cleanup classes on its own when a volume turns critical. Default false: the cleanup is offered and an operator approves it.",
+                "constraints": {}
+              },
+              {
+                "key": "ciCacheAutoPrune",
+                "title": "CI Cache Auto Prune",
+                "widget": "toggle",
+                "required": false,
+                "description": "Prune the ci-cache class to its budget every hour, skipping locked slots, and notify what it freed. Default false.",
+                "constraints": {}
+              },
+              {
+                "key": "containerLogMaxMb",
+                "title": "Container Log Max Mb",
+                "widget": "number",
+                "required": false,
+                "description": "A container log larger than this many MB is truncated in place. Default 200.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "format": "uint64"
+                }
+              },
+              {
+                "key": "logMaxSizeMb",
+                "title": "Log Max Size Mb",
+                "widget": "number",
+                "required": false,
+                "description": "Engine and logrotate rotation size in MB. Default 50.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "format": "uint64"
+                }
+              },
+              {
+                "key": "logMaxFiles",
+                "title": "Log Max Files",
+                "widget": "number",
+                "required": false,
+                "description": "Rotated log files kept. Default 3.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "format": "uint64"
+                }
+              },
+              {
+                "key": "journalMaxMb",
+                "title": "Journal Max Mb",
+                "widget": "number",
+                "required": false,
+                "description": "journald SystemMaxUse and vacuum target in MB. Default 1024.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "format": "uint64"
+                }
+              },
+              {
+                "key": "unrotatedMinMb",
+                "title": "Unrotated Min Mb",
+                "widget": "number",
+                "required": false,
+                "description": "A /var/log file no logrotate rule covers is reported above this many MB. Default 100.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "format": "uint64"
+                }
+              },
+              {
+                "key": "appLogMaxMb",
+                "title": "App Log Max Mb",
+                "widget": "number",
+                "required": false,
+                "description": "A plugin-declared app log location larger than this many MB is reported. Default 1024.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "format": "uint64"
+                }
+              },
+              {
+                "key": "actCacheMaxAgeHours",
+                "title": "Act Cache Max Age Hours",
+                "widget": "number",
+                "required": false,
+                "description": "act_runner cache entries older than this many hours are pruned. Default 24.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "format": "uint64"
+                }
+              },
+              {
+                "key": "fillHorizonHours",
+                "title": "Fill Horizon Hours",
+                "widget": "number",
+                "required": false,
+                "description": "Flag a volume whose growth rate fills it within this many hours. Default 24.",
+                "constraints": {
+                  "minimum": 0.0,
+                  "format": "uint64"
+                }
+              },
+              {
+                "key": "autoLogRepair",
+                "title": "Auto Log Repair",
+                "widget": "toggle",
+                "required": false,
+                "description": "Apply the non-disruptive log repairs on their own (truncate, engine defaults, journald cap and vacuum, logrotate, act cache, idle runner restart). Default false: repairs are planned and an operator approves them. Engine restarts and container recreates always ask.",
+                "constraints": {}
+              }
+            ]
           }
         ]
       },
@@ -4133,6 +4776,28 @@
               "required": false,
               "description": "Revoke the unredeemed invite with this nonce instead of making one.",
               "constraints": {}
+            }
+          ],
+          "result": [
+            {
+              "key": "nonce",
+              "title": "Nonce",
+              "widget": "text"
+            },
+            {
+              "key": "token",
+              "title": "Token",
+              "widget": "text"
+            },
+            {
+              "key": "expiresAt",
+              "title": "Expires At",
+              "widget": "timestamp"
+            },
+            {
+              "key": "revoked",
+              "title": "Revoked",
+              "widget": "toggle"
             }
           ],
           "plannable": true
@@ -5082,6 +5747,38 @@
             "role": "admin"
           },
           "form": [],
+          "result": [
+            {
+              "key": "recovered",
+              "title": "Recovered",
+              "widget": "list"
+            },
+            {
+              "key": "still_stale",
+              "title": "Still Stale",
+              "widget": "list"
+            },
+            {
+              "key": "remounted",
+              "title": "Remounted",
+              "widget": "list"
+            },
+            {
+              "key": "still_missing",
+              "title": "Still Missing",
+              "widget": "list"
+            },
+            {
+              "key": "errors",
+              "title": "Errors",
+              "widget": "list"
+            },
+            {
+              "key": "no_stale_found",
+              "title": "No Stale Found",
+              "widget": "toggle"
+            }
+          ],
           "plannable": true
         }
       ],
@@ -5701,6 +6398,107 @@
                   "constraints": {}
                 }
               ]
+            }
+          ],
+          "result": [
+            {
+              "key": "name",
+              "title": "Name",
+              "widget": "text"
+            },
+            {
+              "key": "installedVersion",
+              "title": "Installed Version",
+              "widget": "text"
+            },
+            {
+              "key": "targetVersion",
+              "title": "Target Version",
+              "widget": "text"
+            },
+            {
+              "key": "updateAvailable",
+              "title": "Update Available",
+              "widget": "toggle"
+            },
+            {
+              "key": "executed",
+              "title": "Executed",
+              "widget": "toggle"
+            },
+            {
+              "key": "note",
+              "title": "Note",
+              "widget": "text"
+            },
+            {
+              "key": "loadError",
+              "title": "Load Error",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "reason",
+                  "title": "Reason",
+                  "widget": "select"
+                },
+                {
+                  "key": "message",
+                  "title": "Message",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "rows",
+              "title": "Rows",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "host",
+                  "title": "Host",
+                  "widget": "text"
+                },
+                {
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "name",
+                  "title": "Name",
+                  "widget": "text"
+                },
+                {
+                  "key": "installed",
+                  "title": "Installed",
+                  "widget": "text"
+                },
+                {
+                  "key": "target",
+                  "title": "Target",
+                  "widget": "text"
+                },
+                {
+                  "key": "applied",
+                  "title": "Applied",
+                  "widget": "text"
+                },
+                {
+                  "key": "status",
+                  "title": "Status",
+                  "widget": "select"
+                },
+                {
+                  "key": "reason",
+                  "title": "Reason",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "errors",
+              "title": "Errors",
+              "widget": "list"
             }
           ],
           "plannable": true
@@ -7414,6 +8212,28 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "id",
+              "title": "ID",
+              "widget": "text"
+            },
+            {
+              "key": "name",
+              "title": "Name",
+              "widget": "text"
+            },
+            {
+              "key": "source",
+              "title": "Source",
+              "widget": "text"
+            },
+            {
+              "key": "value",
+              "title": "Value",
+              "widget": "secret"
+            }
+          ],
           "plannable": true
         }
       ],
@@ -8015,6 +8835,13 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "changed",
+              "title": "Changed",
+              "widget": "toggle"
+            }
+          ],
           "plannable": true
         },
         {
@@ -8135,6 +8962,87 @@
               ]
             }
           ],
+          "result": [
+            {
+              "key": "freshUntil",
+              "title": "Fresh Until",
+              "widget": "text"
+            },
+            {
+              "key": "challenge",
+              "title": "Challenge",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "ceremony",
+                  "title": "Ceremony",
+                  "widget": "text"
+                },
+                {
+                  "key": "options",
+                  "title": "Options",
+                  "widget": "object",
+                  "fields": [
+                    {
+                      "key": "challenge",
+                      "title": "Challenge",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "timeout",
+                      "title": "Timeout",
+                      "widget": "number"
+                    },
+                    {
+                      "key": "userVerification",
+                      "title": "User Verification",
+                      "widget": "select"
+                    },
+                    {
+                      "key": "rp",
+                      "title": "Rp",
+                      "widget": "object"
+                    },
+                    {
+                      "key": "rpId",
+                      "title": "Rp ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "user",
+                      "title": "User",
+                      "widget": "object"
+                    },
+                    {
+                      "key": "pubKeyCredParams",
+                      "title": "Pub Key Cred Params",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "authenticatorSelection",
+                      "title": "Authenticator Selection",
+                      "widget": "object"
+                    },
+                    {
+                      "key": "attestation",
+                      "title": "Attestation",
+                      "widget": "select"
+                    },
+                    {
+                      "key": "excludeCredentials",
+                      "title": "Exclude Credentials",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "allowCredentials",
+                      "title": "Allow Credentials",
+                      "widget": "list"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
           "plannable": true
         },
         {
@@ -8153,6 +9061,13 @@
               "required": true,
               "description": "Write-only: it is never returned.",
               "constraints": {}
+            }
+          ],
+          "result": [
+            {
+              "key": "freshUntil",
+              "title": "Fresh Until",
+              "widget": "text"
             }
           ],
           "plannable": true
@@ -10509,6 +11424,39 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "meshId",
+              "title": "Mesh ID",
+              "widget": "text",
+              "reference": "meshes"
+            },
+            {
+              "key": "inviterPeerId",
+              "title": "Inviter Peer ID",
+              "widget": "text"
+            },
+            {
+              "key": "inviterHostname",
+              "title": "Inviter Hostname",
+              "widget": "text"
+            },
+            {
+              "key": "inviterAddr",
+              "title": "Inviter Addr",
+              "widget": "text"
+            },
+            {
+              "key": "inviterPort",
+              "title": "Inviter Port",
+              "widget": "number"
+            },
+            {
+              "key": "secure",
+              "title": "Secure",
+              "widget": "toggle"
+            }
+          ],
           "plannable": true
         },
         {
@@ -10529,6 +11477,43 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "iface",
+              "title": "Iface",
+              "widget": "text"
+            },
+            {
+              "key": "mac",
+              "title": "MAC",
+              "widget": "text"
+            },
+            {
+              "key": "enabled",
+              "title": "Enabled",
+              "widget": "text"
+            },
+            {
+              "key": "readError",
+              "title": "Read Error",
+              "widget": "text"
+            },
+            {
+              "key": "liveError",
+              "title": "Live Error",
+              "widget": "text"
+            },
+            {
+              "key": "persistedBy",
+              "title": "Persisted By",
+              "widget": "text"
+            },
+            {
+              "key": "persistError",
+              "title": "Persist Error",
+              "widget": "text"
+            }
+          ],
           "plannable": true
         },
         {
@@ -10547,6 +11532,13 @@
               "required": false,
               "description": "The joiner's address; the id picks one when several share it.",
               "constraints": {}
+            }
+          ],
+          "result": [
+            {
+              "key": "secure",
+              "title": "Secure",
+              "widget": "toggle"
             }
           ],
           "plannable": true
@@ -10627,6 +11619,43 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "user",
+              "title": "User",
+              "widget": "text"
+            },
+            {
+              "key": "changed",
+              "title": "Changed",
+              "widget": "toggle"
+            },
+            {
+              "key": "applied",
+              "title": "Applied",
+              "widget": "toggle"
+            },
+            {
+              "key": "before",
+              "title": "Before",
+              "widget": "text"
+            },
+            {
+              "key": "after",
+              "title": "After",
+              "widget": "text"
+            },
+            {
+              "key": "diff",
+              "title": "Diff",
+              "widget": "list"
+            },
+            {
+              "key": "expectedCurrent",
+              "title": "Expected Current",
+              "widget": "text"
+            }
+          ],
           "plannable": true
         },
         {
@@ -10647,6 +11676,55 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "user",
+              "title": "User",
+              "widget": "text"
+            },
+            {
+              "key": "entries",
+              "title": "Entries",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "lineNo",
+                  "title": "Line No",
+                  "widget": "number"
+                },
+                {
+                  "key": "schedule",
+                  "title": "Schedule",
+                  "widget": "text"
+                },
+                {
+                  "key": "command",
+                  "title": "Command",
+                  "widget": "text"
+                },
+                {
+                  "key": "enabled",
+                  "title": "Enabled",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "raw",
+                  "title": "Raw",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "raw",
+              "title": "Raw",
+              "widget": "text"
+            },
+            {
+              "key": "hash",
+              "title": "Hash",
+              "widget": "text"
+            }
+          ],
           "plannable": true
         },
         {
@@ -10657,6 +11735,35 @@
             "role": "admin"
           },
           "form": [],
+          "result": [
+            {
+              "key": "peerId",
+              "title": "Peer ID",
+              "widget": "text"
+            },
+            {
+              "key": "rowsRemoved",
+              "title": "Rows Removed",
+              "widget": "number"
+            },
+            {
+              "key": "notified",
+              "title": "Notified",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "peerId",
+                  "title": "Peer ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "result",
+                  "title": "Result",
+                  "widget": "text"
+                }
+              ]
+            }
+          ],
           "plannable": true
         },
         {
@@ -10667,6 +11774,7 @@
             "role": "admin"
           },
           "form": [],
+          "result": [],
           "plannable": true
         },
         {
@@ -10723,6 +11831,13 @@
               ]
             }
           ],
+          "result": [
+            {
+              "key": "secure",
+              "title": "Secure",
+              "widget": "toggle"
+            }
+          ],
           "plannable": true
         },
         {
@@ -10733,6 +11848,24 @@
             "role": "super-admin"
           },
           "form": [],
+          "result": [
+            {
+              "key": "meshId",
+              "title": "Mesh ID",
+              "widget": "text",
+              "reference": "meshes"
+            },
+            {
+              "key": "founder",
+              "title": "Founder",
+              "widget": "text"
+            },
+            {
+              "key": "hostname",
+              "title": "Hostname",
+              "widget": "text"
+            }
+          ],
           "plannable": true
         },
         {
@@ -10743,6 +11876,13 @@
             "role": "admin"
           },
           "form": [],
+          "result": [
+            {
+              "key": "secure",
+              "title": "Secure",
+              "widget": "toggle"
+            }
+          ],
           "plannable": true
         },
         {
@@ -10771,6 +11911,25 @@
               }
             }
           ],
+          "result": [
+            {
+              "key": "steps",
+              "title": "Steps",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "changed",
+                  "title": "Changed",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                }
+              ]
+            }
+          ],
           "plannable": true
         },
         {
@@ -10791,6 +11950,13 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "version",
+              "title": "Version",
+              "widget": "text"
+            }
+          ],
           "plannable": true
         },
         {
@@ -10801,6 +11967,13 @@
             "role": "admin"
           },
           "form": [],
+          "result": [
+            {
+              "key": "secure",
+              "title": "Secure",
+              "widget": "toggle"
+            }
+          ],
           "plannable": true
         },
         {
@@ -10826,6 +11999,13 @@
               "widget": "text",
               "required": true,
               "constraints": {}
+            }
+          ],
+          "result": [
+            {
+              "key": "secure",
+              "title": "Secure",
+              "widget": "toggle"
             }
           ],
           "plannable": true
@@ -10862,6 +12042,23 @@
               "required": false,
               "description": "Channel the requester wants the latest of (stable | rc). Required when version is omitted; ignored when version is present.",
               "constraints": {}
+            }
+          ],
+          "result": [
+            {
+              "key": "asset_b64",
+              "title": "Asset B64",
+              "widget": "text"
+            },
+            {
+              "key": "sha256",
+              "title": "Sha256",
+              "widget": "text"
+            },
+            {
+              "key": "version",
+              "title": "Version",
+              "widget": "text"
             }
           ],
           "plannable": true
@@ -11077,6 +12274,82 @@
               ]
             }
           ],
+          "result": [
+            {
+              "key": "sudoers",
+              "title": "Sudoers",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "user",
+                  "title": "User",
+                  "widget": "text"
+                },
+                {
+                  "key": "path",
+                  "title": "Path",
+                  "widget": "text"
+                },
+                {
+                  "key": "current",
+                  "title": "Current",
+                  "widget": "text"
+                },
+                {
+                  "key": "rendered",
+                  "title": "Rendered",
+                  "widget": "text"
+                },
+                {
+                  "key": "diff",
+                  "title": "Diff",
+                  "widget": "list"
+                },
+                {
+                  "key": "dropIn",
+                  "title": "Drop In",
+                  "widget": "select"
+                },
+                {
+                  "key": "unraid",
+                  "title": "Unraid",
+                  "widget": "object",
+                  "fields": [
+                    {
+                      "key": "flashCopy",
+                      "title": "Flash Copy",
+                      "widget": "select"
+                    },
+                    {
+                      "key": "goBlock",
+                      "title": "Go Block",
+                      "widget": "select"
+                    }
+                  ]
+                },
+                {
+                  "key": "privilegedCopy",
+                  "title": "Privileged Copy",
+                  "widget": "select"
+                },
+                {
+                  "key": "outcome",
+                  "title": "Outcome",
+                  "widget": "select"
+                }
+              ]
+            },
+            {
+              "key": "granted",
+              "title": "Granted",
+              "widget": "list"
+            },
+            {
+              "key": "notGranted",
+              "title": "Not Granted",
+              "widget": "list"
+            }
+          ],
           "plannable": true
         },
         {
@@ -11106,6 +12379,588 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "id",
+              "title": "ID",
+              "widget": "text"
+            },
+            {
+              "key": "peer_id",
+              "title": "Peer ID",
+              "widget": "text"
+            },
+            {
+              "key": "label",
+              "title": "Label",
+              "widget": "text"
+            },
+            {
+              "key": "origin",
+              "title": "Origin",
+              "widget": "text"
+            },
+            {
+              "key": "port",
+              "title": "Port",
+              "widget": "number"
+            },
+            {
+              "key": "role",
+              "title": "Role",
+              "widget": "text"
+            },
+            {
+              "key": "version",
+              "title": "Version",
+              "widget": "text"
+            },
+            {
+              "key": "target",
+              "title": "Target",
+              "widget": "text"
+            },
+            {
+              "key": "mode",
+              "title": "Mode",
+              "widget": "text"
+            },
+            {
+              "key": "channel",
+              "title": "Channel",
+              "widget": "text"
+            },
+            {
+              "key": "pinned_to",
+              "title": "Pinned To",
+              "widget": "text"
+            },
+            {
+              "key": "update_available",
+              "title": "Update Available",
+              "widget": "toggle"
+            },
+            {
+              "key": "update_latest",
+              "title": "Update Latest",
+              "widget": "text"
+            },
+            {
+              "key": "update_checked_at",
+              "title": "Update Checked At",
+              "widget": "timestamp"
+            },
+            {
+              "key": "health",
+              "title": "Health",
+              "widget": "text"
+            },
+            {
+              "key": "error",
+              "title": "Error",
+              "widget": "text"
+            },
+            {
+              "key": "last_checked",
+              "title": "Last Checked",
+              "widget": "timestamp"
+            },
+            {
+              "key": "status",
+              "title": "Status",
+              "widget": "text"
+            },
+            {
+              "key": "addresses",
+              "title": "Addresses",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind_label",
+                  "title": "Kind Label",
+                  "widget": "text"
+                },
+                {
+                  "key": "value",
+                  "title": "Value",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "system",
+              "title": "System",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "hostname",
+                  "title": "Hostname",
+                  "widget": "text"
+                },
+                {
+                  "key": "fqdn",
+                  "title": "Fqdn",
+                  "widget": "text"
+                },
+                {
+                  "key": "system_type",
+                  "title": "System Type",
+                  "widget": "text"
+                },
+                {
+                  "key": "system_type_label",
+                  "title": "System Type Label",
+                  "widget": "text"
+                },
+                {
+                  "key": "cluster",
+                  "title": "Cluster",
+                  "widget": "text"
+                },
+                {
+                  "key": "virtualization",
+                  "title": "Virtualization",
+                  "widget": "text"
+                },
+                {
+                  "key": "parent_peer_id",
+                  "title": "Parent Peer ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "parent_kind",
+                  "title": "Parent Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "primary_ipv4",
+                  "title": "Primary Ipv4",
+                  "widget": "text"
+                },
+                {
+                  "key": "primary_ipv6",
+                  "title": "Primary Ipv6",
+                  "widget": "text"
+                },
+                {
+                  "key": "macs",
+                  "title": "Macs",
+                  "widget": "list"
+                },
+                {
+                  "key": "claims",
+                  "title": "Claims",
+                  "widget": "list",
+                  "fields": [
+                    {
+                      "key": "kind",
+                      "title": "Kind",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "id",
+                      "title": "ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "uuid",
+                      "title": "UUID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "name",
+                      "title": "Name",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "macs",
+                      "title": "Macs",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "provider",
+                      "title": "Provider",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "provider_instance",
+                      "title": "Provider Instance",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "runs_on",
+                      "title": "Runs On",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "endpoints",
+                      "title": "Endpoints",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "routes",
+                      "title": "Routes",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "image",
+                      "title": "Image",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "labels",
+                      "title": "Labels",
+                      "widget": "object"
+                    },
+                    {
+                      "key": "service_role",
+                      "title": "Service Role",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "service_identity",
+                      "title": "Service Identity",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "stack_uuid",
+                      "title": "Stack UUID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "state",
+                      "title": "State",
+                      "widget": "text"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "key": "reachable_addrs",
+              "title": "Reachable Addrs",
+              "widget": "list"
+            },
+            {
+              "key": "available_versions",
+              "title": "Available Versions",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "tag",
+                  "title": "Tag",
+                  "widget": "text"
+                },
+                {
+                  "key": "prerelease",
+                  "title": "Prerelease",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "published_at",
+                  "title": "Published At",
+                  "widget": "timestamp"
+                }
+              ]
+            },
+            {
+              "key": "state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "last_seen_at",
+              "title": "Last Seen At",
+              "widget": "timestamp"
+            },
+            {
+              "key": "route",
+              "title": "Route",
+              "widget": "text"
+            },
+            {
+              "key": "disk",
+              "title": "Disk",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "path",
+                  "title": "Path",
+                  "widget": "text"
+                },
+                {
+                  "key": "used_pct",
+                  "title": "Used Pct",
+                  "widget": "number"
+                },
+                {
+                  "key": "tone",
+                  "title": "Tone",
+                  "widget": "select"
+                },
+                {
+                  "key": "avail_gb",
+                  "title": "Avail Gb",
+                  "widget": "number"
+                }
+              ]
+            },
+            {
+              "key": "alerts",
+              "title": "Alerts",
+              "widget": "number"
+            },
+            {
+              "key": "running",
+              "title": "Running",
+              "widget": "toggle"
+            },
+            {
+              "key": "uptime_secs",
+              "title": "Uptime Secs",
+              "widget": "number"
+            },
+            {
+              "key": "asleep_since",
+              "title": "Asleep Since",
+              "widget": "timestamp"
+            },
+            {
+              "key": "wake_macs",
+              "title": "Wake Macs",
+              "widget": "list"
+            },
+            {
+              "key": "remediation",
+              "title": "Remediation",
+              "widget": "select"
+            },
+            {
+              "key": "last_roll",
+              "title": "Last Roll",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "record",
+                  "title": "Record",
+                  "widget": "text"
+                },
+                {
+                  "key": "ageSecs",
+                  "title": "Age Secs",
+                  "widget": "number"
+                },
+                {
+                  "key": "dryRun",
+                  "title": "Dry Run",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "updated",
+                  "title": "Updated",
+                  "widget": "number"
+                },
+                {
+                  "key": "failed",
+                  "title": "Failed",
+                  "widget": "number"
+                },
+                {
+                  "key": "skipped",
+                  "title": "Skipped",
+                  "widget": "number"
+                }
+              ]
+            },
+            {
+              "key": "transport",
+              "title": "Transport",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "listener",
+                  "title": "Listener",
+                  "widget": "select"
+                },
+                {
+                  "key": "boundRoutes",
+                  "title": "Bound Routes",
+                  "widget": "list",
+                  "fields": [
+                    {
+                      "key": "id",
+                      "title": "ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kind",
+                      "title": "Kind",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "scheme",
+                      "title": "Scheme",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "value",
+                      "title": "Value",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "port",
+                      "title": "Port",
+                      "widget": "number"
+                    },
+                    {
+                      "key": "path",
+                      "title": "Path",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "enabled",
+                      "title": "Enabled",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "register",
+                      "title": "Register",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "source",
+                      "title": "Source",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kindLabel",
+                      "title": "Kind Label",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "lastSeenAt",
+                      "title": "Last Seen At",
+                      "widget": "timestamp"
+                    }
+                  ]
+                },
+                {
+                  "key": "dialableRoutes",
+                  "title": "Dialable Routes",
+                  "widget": "list",
+                  "fields": [
+                    {
+                      "key": "id",
+                      "title": "ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kind",
+                      "title": "Kind",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "scheme",
+                      "title": "Scheme",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "value",
+                      "title": "Value",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "port",
+                      "title": "Port",
+                      "widget": "number"
+                    },
+                    {
+                      "key": "path",
+                      "title": "Path",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "enabled",
+                      "title": "Enabled",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "register",
+                      "title": "Register",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "source",
+                      "title": "Source",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kindLabel",
+                      "title": "Kind Label",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "lastSeenAt",
+                      "title": "Last Seen At",
+                      "widget": "timestamp"
+                    }
+                  ]
+                },
+                {
+                  "key": "joinOpen",
+                  "title": "Join Open",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "admittedPeers",
+                  "title": "Admitted Peers",
+                  "widget": "number"
+                },
+                {
+                  "key": "firewall",
+                  "title": "Firewall",
+                  "widget": "select"
+                },
+                {
+                  "key": "mdns",
+                  "title": "Mdns",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "meshRoutes",
+                  "title": "Mesh Routes",
+                  "widget": "list"
+                }
+              ]
+            },
+            {
+              "key": "cert",
+              "title": "Cert",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "serial",
+                  "title": "Serial",
+                  "widget": "text"
+                },
+                {
+                  "key": "not_after",
+                  "title": "Not After",
+                  "widget": "timestamp"
+                },
+                {
+                  "key": "next_renewal_at",
+                  "title": "Next Renewal At",
+                  "widget": "timestamp"
+                }
+              ]
+            }
+          ],
           "plannable": true
         },
         {
@@ -11116,6 +12971,13 @@
             "role": "admin"
           },
           "form": [],
+          "result": [
+            {
+              "key": "secure",
+              "title": "Secure",
+              "widget": "toggle"
+            }
+          ],
           "plannable": true
         },
         {
@@ -11134,6 +12996,33 @@
               "required": true,
               "description": "The service as the init system spells it, e.g. act_runner.",
               "constraints": {}
+            }
+          ],
+          "result": [
+            {
+              "key": "service",
+              "title": "Service",
+              "widget": "text"
+            },
+            {
+              "key": "init",
+              "title": "Init",
+              "widget": "text"
+            },
+            {
+              "key": "steps",
+              "title": "Steps",
+              "widget": "list"
+            },
+            {
+              "key": "restarted",
+              "title": "Restarted",
+              "widget": "toggle"
+            },
+            {
+              "key": "error",
+              "title": "Error",
+              "widget": "text"
             }
           ],
           "plannable": true
@@ -11156,6 +13045,588 @@
                 "format": "uuid"
               },
               "reference": "systems"
+            }
+          ],
+          "result": [
+            {
+              "key": "id",
+              "title": "ID",
+              "widget": "text"
+            },
+            {
+              "key": "peer_id",
+              "title": "Peer ID",
+              "widget": "text"
+            },
+            {
+              "key": "label",
+              "title": "Label",
+              "widget": "text"
+            },
+            {
+              "key": "origin",
+              "title": "Origin",
+              "widget": "text"
+            },
+            {
+              "key": "port",
+              "title": "Port",
+              "widget": "number"
+            },
+            {
+              "key": "role",
+              "title": "Role",
+              "widget": "text"
+            },
+            {
+              "key": "version",
+              "title": "Version",
+              "widget": "text"
+            },
+            {
+              "key": "target",
+              "title": "Target",
+              "widget": "text"
+            },
+            {
+              "key": "mode",
+              "title": "Mode",
+              "widget": "text"
+            },
+            {
+              "key": "channel",
+              "title": "Channel",
+              "widget": "text"
+            },
+            {
+              "key": "pinned_to",
+              "title": "Pinned To",
+              "widget": "text"
+            },
+            {
+              "key": "update_available",
+              "title": "Update Available",
+              "widget": "toggle"
+            },
+            {
+              "key": "update_latest",
+              "title": "Update Latest",
+              "widget": "text"
+            },
+            {
+              "key": "update_checked_at",
+              "title": "Update Checked At",
+              "widget": "timestamp"
+            },
+            {
+              "key": "health",
+              "title": "Health",
+              "widget": "text"
+            },
+            {
+              "key": "error",
+              "title": "Error",
+              "widget": "text"
+            },
+            {
+              "key": "last_checked",
+              "title": "Last Checked",
+              "widget": "timestamp"
+            },
+            {
+              "key": "status",
+              "title": "Status",
+              "widget": "text"
+            },
+            {
+              "key": "addresses",
+              "title": "Addresses",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind_label",
+                  "title": "Kind Label",
+                  "widget": "text"
+                },
+                {
+                  "key": "value",
+                  "title": "Value",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "system",
+              "title": "System",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "hostname",
+                  "title": "Hostname",
+                  "widget": "text"
+                },
+                {
+                  "key": "fqdn",
+                  "title": "Fqdn",
+                  "widget": "text"
+                },
+                {
+                  "key": "system_type",
+                  "title": "System Type",
+                  "widget": "text"
+                },
+                {
+                  "key": "system_type_label",
+                  "title": "System Type Label",
+                  "widget": "text"
+                },
+                {
+                  "key": "cluster",
+                  "title": "Cluster",
+                  "widget": "text"
+                },
+                {
+                  "key": "virtualization",
+                  "title": "Virtualization",
+                  "widget": "text"
+                },
+                {
+                  "key": "parent_peer_id",
+                  "title": "Parent Peer ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "parent_kind",
+                  "title": "Parent Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "primary_ipv4",
+                  "title": "Primary Ipv4",
+                  "widget": "text"
+                },
+                {
+                  "key": "primary_ipv6",
+                  "title": "Primary Ipv6",
+                  "widget": "text"
+                },
+                {
+                  "key": "macs",
+                  "title": "Macs",
+                  "widget": "list"
+                },
+                {
+                  "key": "claims",
+                  "title": "Claims",
+                  "widget": "list",
+                  "fields": [
+                    {
+                      "key": "kind",
+                      "title": "Kind",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "id",
+                      "title": "ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "uuid",
+                      "title": "UUID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "name",
+                      "title": "Name",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "macs",
+                      "title": "Macs",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "provider",
+                      "title": "Provider",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "provider_instance",
+                      "title": "Provider Instance",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "runs_on",
+                      "title": "Runs On",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "endpoints",
+                      "title": "Endpoints",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "routes",
+                      "title": "Routes",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "image",
+                      "title": "Image",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "labels",
+                      "title": "Labels",
+                      "widget": "object"
+                    },
+                    {
+                      "key": "service_role",
+                      "title": "Service Role",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "service_identity",
+                      "title": "Service Identity",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "stack_uuid",
+                      "title": "Stack UUID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "state",
+                      "title": "State",
+                      "widget": "text"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "key": "reachable_addrs",
+              "title": "Reachable Addrs",
+              "widget": "list"
+            },
+            {
+              "key": "available_versions",
+              "title": "Available Versions",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "tag",
+                  "title": "Tag",
+                  "widget": "text"
+                },
+                {
+                  "key": "prerelease",
+                  "title": "Prerelease",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "published_at",
+                  "title": "Published At",
+                  "widget": "timestamp"
+                }
+              ]
+            },
+            {
+              "key": "state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "last_seen_at",
+              "title": "Last Seen At",
+              "widget": "timestamp"
+            },
+            {
+              "key": "route",
+              "title": "Route",
+              "widget": "text"
+            },
+            {
+              "key": "disk",
+              "title": "Disk",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "path",
+                  "title": "Path",
+                  "widget": "text"
+                },
+                {
+                  "key": "used_pct",
+                  "title": "Used Pct",
+                  "widget": "number"
+                },
+                {
+                  "key": "tone",
+                  "title": "Tone",
+                  "widget": "select"
+                },
+                {
+                  "key": "avail_gb",
+                  "title": "Avail Gb",
+                  "widget": "number"
+                }
+              ]
+            },
+            {
+              "key": "alerts",
+              "title": "Alerts",
+              "widget": "number"
+            },
+            {
+              "key": "running",
+              "title": "Running",
+              "widget": "toggle"
+            },
+            {
+              "key": "uptime_secs",
+              "title": "Uptime Secs",
+              "widget": "number"
+            },
+            {
+              "key": "asleep_since",
+              "title": "Asleep Since",
+              "widget": "timestamp"
+            },
+            {
+              "key": "wake_macs",
+              "title": "Wake Macs",
+              "widget": "list"
+            },
+            {
+              "key": "remediation",
+              "title": "Remediation",
+              "widget": "select"
+            },
+            {
+              "key": "last_roll",
+              "title": "Last Roll",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "record",
+                  "title": "Record",
+                  "widget": "text"
+                },
+                {
+                  "key": "ageSecs",
+                  "title": "Age Secs",
+                  "widget": "number"
+                },
+                {
+                  "key": "dryRun",
+                  "title": "Dry Run",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "updated",
+                  "title": "Updated",
+                  "widget": "number"
+                },
+                {
+                  "key": "failed",
+                  "title": "Failed",
+                  "widget": "number"
+                },
+                {
+                  "key": "skipped",
+                  "title": "Skipped",
+                  "widget": "number"
+                }
+              ]
+            },
+            {
+              "key": "transport",
+              "title": "Transport",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "listener",
+                  "title": "Listener",
+                  "widget": "select"
+                },
+                {
+                  "key": "boundRoutes",
+                  "title": "Bound Routes",
+                  "widget": "list",
+                  "fields": [
+                    {
+                      "key": "id",
+                      "title": "ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kind",
+                      "title": "Kind",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "scheme",
+                      "title": "Scheme",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "value",
+                      "title": "Value",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "port",
+                      "title": "Port",
+                      "widget": "number"
+                    },
+                    {
+                      "key": "path",
+                      "title": "Path",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "enabled",
+                      "title": "Enabled",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "register",
+                      "title": "Register",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "source",
+                      "title": "Source",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kindLabel",
+                      "title": "Kind Label",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "lastSeenAt",
+                      "title": "Last Seen At",
+                      "widget": "timestamp"
+                    }
+                  ]
+                },
+                {
+                  "key": "dialableRoutes",
+                  "title": "Dialable Routes",
+                  "widget": "list",
+                  "fields": [
+                    {
+                      "key": "id",
+                      "title": "ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kind",
+                      "title": "Kind",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "scheme",
+                      "title": "Scheme",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "value",
+                      "title": "Value",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "port",
+                      "title": "Port",
+                      "widget": "number"
+                    },
+                    {
+                      "key": "path",
+                      "title": "Path",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "enabled",
+                      "title": "Enabled",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "register",
+                      "title": "Register",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "source",
+                      "title": "Source",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kindLabel",
+                      "title": "Kind Label",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "lastSeenAt",
+                      "title": "Last Seen At",
+                      "widget": "timestamp"
+                    }
+                  ]
+                },
+                {
+                  "key": "joinOpen",
+                  "title": "Join Open",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "admittedPeers",
+                  "title": "Admitted Peers",
+                  "widget": "number"
+                },
+                {
+                  "key": "firewall",
+                  "title": "Firewall",
+                  "widget": "select"
+                },
+                {
+                  "key": "mdns",
+                  "title": "Mdns",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "meshRoutes",
+                  "title": "Mesh Routes",
+                  "widget": "list"
+                }
+              ]
+            },
+            {
+              "key": "cert",
+              "title": "Cert",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "serial",
+                  "title": "Serial",
+                  "widget": "text"
+                },
+                {
+                  "key": "not_after",
+                  "title": "Not After",
+                  "widget": "timestamp"
+                },
+                {
+                  "key": "next_renewal_at",
+                  "title": "Next Renewal At",
+                  "widget": "timestamp"
+                }
+              ]
             }
           ],
           "plannable": true
@@ -11512,6 +13983,117 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "dryRun",
+              "title": "Dry Run",
+              "widget": "toggle"
+            },
+            {
+              "key": "systems",
+              "title": "Systems",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "host",
+                  "title": "Host",
+                  "widget": "text"
+                },
+                {
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "current",
+                  "title": "Current",
+                  "widget": "text"
+                },
+                {
+                  "key": "target",
+                  "title": "Target",
+                  "widget": "text"
+                },
+                {
+                  "key": "applied",
+                  "title": "Applied",
+                  "widget": "text"
+                },
+                {
+                  "key": "status",
+                  "title": "Status",
+                  "widget": "select"
+                },
+                {
+                  "key": "reason",
+                  "title": "Reason",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "plugins",
+              "title": "Plugins",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "host",
+                  "title": "Host",
+                  "widget": "text"
+                },
+                {
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "name",
+                  "title": "Name",
+                  "widget": "text"
+                },
+                {
+                  "key": "installed",
+                  "title": "Installed",
+                  "widget": "text"
+                },
+                {
+                  "key": "target",
+                  "title": "Target",
+                  "widget": "text"
+                },
+                {
+                  "key": "applied",
+                  "title": "Applied",
+                  "widget": "text"
+                },
+                {
+                  "key": "status",
+                  "title": "Status",
+                  "widget": "select"
+                },
+                {
+                  "key": "reason",
+                  "title": "Reason",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "notes",
+              "title": "Notes",
+              "widget": "list"
+            },
+            {
+              "key": "errors",
+              "title": "Errors",
+              "widget": "list"
+            },
+            {
+              "key": "runRecord",
+              "title": "Run Record",
+              "widget": "text"
+            }
+          ],
           "plannable": true
         },
         {
@@ -11546,6 +14128,588 @@
               }
             }
           ],
+          "result": [
+            {
+              "key": "id",
+              "title": "ID",
+              "widget": "text"
+            },
+            {
+              "key": "peer_id",
+              "title": "Peer ID",
+              "widget": "text"
+            },
+            {
+              "key": "label",
+              "title": "Label",
+              "widget": "text"
+            },
+            {
+              "key": "origin",
+              "title": "Origin",
+              "widget": "text"
+            },
+            {
+              "key": "port",
+              "title": "Port",
+              "widget": "number"
+            },
+            {
+              "key": "role",
+              "title": "Role",
+              "widget": "text"
+            },
+            {
+              "key": "version",
+              "title": "Version",
+              "widget": "text"
+            },
+            {
+              "key": "target",
+              "title": "Target",
+              "widget": "text"
+            },
+            {
+              "key": "mode",
+              "title": "Mode",
+              "widget": "text"
+            },
+            {
+              "key": "channel",
+              "title": "Channel",
+              "widget": "text"
+            },
+            {
+              "key": "pinned_to",
+              "title": "Pinned To",
+              "widget": "text"
+            },
+            {
+              "key": "update_available",
+              "title": "Update Available",
+              "widget": "toggle"
+            },
+            {
+              "key": "update_latest",
+              "title": "Update Latest",
+              "widget": "text"
+            },
+            {
+              "key": "update_checked_at",
+              "title": "Update Checked At",
+              "widget": "timestamp"
+            },
+            {
+              "key": "health",
+              "title": "Health",
+              "widget": "text"
+            },
+            {
+              "key": "error",
+              "title": "Error",
+              "widget": "text"
+            },
+            {
+              "key": "last_checked",
+              "title": "Last Checked",
+              "widget": "timestamp"
+            },
+            {
+              "key": "status",
+              "title": "Status",
+              "widget": "text"
+            },
+            {
+              "key": "addresses",
+              "title": "Addresses",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind_label",
+                  "title": "Kind Label",
+                  "widget": "text"
+                },
+                {
+                  "key": "value",
+                  "title": "Value",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "system",
+              "title": "System",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "hostname",
+                  "title": "Hostname",
+                  "widget": "text"
+                },
+                {
+                  "key": "fqdn",
+                  "title": "Fqdn",
+                  "widget": "text"
+                },
+                {
+                  "key": "system_type",
+                  "title": "System Type",
+                  "widget": "text"
+                },
+                {
+                  "key": "system_type_label",
+                  "title": "System Type Label",
+                  "widget": "text"
+                },
+                {
+                  "key": "cluster",
+                  "title": "Cluster",
+                  "widget": "text"
+                },
+                {
+                  "key": "virtualization",
+                  "title": "Virtualization",
+                  "widget": "text"
+                },
+                {
+                  "key": "parent_peer_id",
+                  "title": "Parent Peer ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "parent_kind",
+                  "title": "Parent Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "primary_ipv4",
+                  "title": "Primary Ipv4",
+                  "widget": "text"
+                },
+                {
+                  "key": "primary_ipv6",
+                  "title": "Primary Ipv6",
+                  "widget": "text"
+                },
+                {
+                  "key": "macs",
+                  "title": "Macs",
+                  "widget": "list"
+                },
+                {
+                  "key": "claims",
+                  "title": "Claims",
+                  "widget": "list",
+                  "fields": [
+                    {
+                      "key": "kind",
+                      "title": "Kind",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "id",
+                      "title": "ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "uuid",
+                      "title": "UUID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "name",
+                      "title": "Name",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "macs",
+                      "title": "Macs",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "provider",
+                      "title": "Provider",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "provider_instance",
+                      "title": "Provider Instance",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "runs_on",
+                      "title": "Runs On",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "endpoints",
+                      "title": "Endpoints",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "routes",
+                      "title": "Routes",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "image",
+                      "title": "Image",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "labels",
+                      "title": "Labels",
+                      "widget": "object"
+                    },
+                    {
+                      "key": "service_role",
+                      "title": "Service Role",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "service_identity",
+                      "title": "Service Identity",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "stack_uuid",
+                      "title": "Stack UUID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "state",
+                      "title": "State",
+                      "widget": "text"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "key": "reachable_addrs",
+              "title": "Reachable Addrs",
+              "widget": "list"
+            },
+            {
+              "key": "available_versions",
+              "title": "Available Versions",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "tag",
+                  "title": "Tag",
+                  "widget": "text"
+                },
+                {
+                  "key": "prerelease",
+                  "title": "Prerelease",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "published_at",
+                  "title": "Published At",
+                  "widget": "timestamp"
+                }
+              ]
+            },
+            {
+              "key": "state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "last_seen_at",
+              "title": "Last Seen At",
+              "widget": "timestamp"
+            },
+            {
+              "key": "route",
+              "title": "Route",
+              "widget": "text"
+            },
+            {
+              "key": "disk",
+              "title": "Disk",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "path",
+                  "title": "Path",
+                  "widget": "text"
+                },
+                {
+                  "key": "used_pct",
+                  "title": "Used Pct",
+                  "widget": "number"
+                },
+                {
+                  "key": "tone",
+                  "title": "Tone",
+                  "widget": "select"
+                },
+                {
+                  "key": "avail_gb",
+                  "title": "Avail Gb",
+                  "widget": "number"
+                }
+              ]
+            },
+            {
+              "key": "alerts",
+              "title": "Alerts",
+              "widget": "number"
+            },
+            {
+              "key": "running",
+              "title": "Running",
+              "widget": "toggle"
+            },
+            {
+              "key": "uptime_secs",
+              "title": "Uptime Secs",
+              "widget": "number"
+            },
+            {
+              "key": "asleep_since",
+              "title": "Asleep Since",
+              "widget": "timestamp"
+            },
+            {
+              "key": "wake_macs",
+              "title": "Wake Macs",
+              "widget": "list"
+            },
+            {
+              "key": "remediation",
+              "title": "Remediation",
+              "widget": "select"
+            },
+            {
+              "key": "last_roll",
+              "title": "Last Roll",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "record",
+                  "title": "Record",
+                  "widget": "text"
+                },
+                {
+                  "key": "ageSecs",
+                  "title": "Age Secs",
+                  "widget": "number"
+                },
+                {
+                  "key": "dryRun",
+                  "title": "Dry Run",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "updated",
+                  "title": "Updated",
+                  "widget": "number"
+                },
+                {
+                  "key": "failed",
+                  "title": "Failed",
+                  "widget": "number"
+                },
+                {
+                  "key": "skipped",
+                  "title": "Skipped",
+                  "widget": "number"
+                }
+              ]
+            },
+            {
+              "key": "transport",
+              "title": "Transport",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "listener",
+                  "title": "Listener",
+                  "widget": "select"
+                },
+                {
+                  "key": "boundRoutes",
+                  "title": "Bound Routes",
+                  "widget": "list",
+                  "fields": [
+                    {
+                      "key": "id",
+                      "title": "ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kind",
+                      "title": "Kind",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "scheme",
+                      "title": "Scheme",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "value",
+                      "title": "Value",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "port",
+                      "title": "Port",
+                      "widget": "number"
+                    },
+                    {
+                      "key": "path",
+                      "title": "Path",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "enabled",
+                      "title": "Enabled",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "register",
+                      "title": "Register",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "source",
+                      "title": "Source",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kindLabel",
+                      "title": "Kind Label",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "lastSeenAt",
+                      "title": "Last Seen At",
+                      "widget": "timestamp"
+                    }
+                  ]
+                },
+                {
+                  "key": "dialableRoutes",
+                  "title": "Dialable Routes",
+                  "widget": "list",
+                  "fields": [
+                    {
+                      "key": "id",
+                      "title": "ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kind",
+                      "title": "Kind",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "scheme",
+                      "title": "Scheme",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "value",
+                      "title": "Value",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "port",
+                      "title": "Port",
+                      "widget": "number"
+                    },
+                    {
+                      "key": "path",
+                      "title": "Path",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "enabled",
+                      "title": "Enabled",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "register",
+                      "title": "Register",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "source",
+                      "title": "Source",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kindLabel",
+                      "title": "Kind Label",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "lastSeenAt",
+                      "title": "Last Seen At",
+                      "widget": "timestamp"
+                    }
+                  ]
+                },
+                {
+                  "key": "joinOpen",
+                  "title": "Join Open",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "admittedPeers",
+                  "title": "Admitted Peers",
+                  "widget": "number"
+                },
+                {
+                  "key": "firewall",
+                  "title": "Firewall",
+                  "widget": "select"
+                },
+                {
+                  "key": "mdns",
+                  "title": "Mdns",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "meshRoutes",
+                  "title": "Mesh Routes",
+                  "widget": "list"
+                }
+              ]
+            },
+            {
+              "key": "cert",
+              "title": "Cert",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "serial",
+                  "title": "Serial",
+                  "widget": "text"
+                },
+                {
+                  "key": "not_after",
+                  "title": "Not After",
+                  "widget": "timestamp"
+                },
+                {
+                  "key": "next_renewal_at",
+                  "title": "Next Renewal At",
+                  "widget": "timestamp"
+                }
+              ]
+            }
+          ],
           "plannable": true
         },
         {
@@ -11568,6 +14732,588 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "id",
+              "title": "ID",
+              "widget": "text"
+            },
+            {
+              "key": "peer_id",
+              "title": "Peer ID",
+              "widget": "text"
+            },
+            {
+              "key": "label",
+              "title": "Label",
+              "widget": "text"
+            },
+            {
+              "key": "origin",
+              "title": "Origin",
+              "widget": "text"
+            },
+            {
+              "key": "port",
+              "title": "Port",
+              "widget": "number"
+            },
+            {
+              "key": "role",
+              "title": "Role",
+              "widget": "text"
+            },
+            {
+              "key": "version",
+              "title": "Version",
+              "widget": "text"
+            },
+            {
+              "key": "target",
+              "title": "Target",
+              "widget": "text"
+            },
+            {
+              "key": "mode",
+              "title": "Mode",
+              "widget": "text"
+            },
+            {
+              "key": "channel",
+              "title": "Channel",
+              "widget": "text"
+            },
+            {
+              "key": "pinned_to",
+              "title": "Pinned To",
+              "widget": "text"
+            },
+            {
+              "key": "update_available",
+              "title": "Update Available",
+              "widget": "toggle"
+            },
+            {
+              "key": "update_latest",
+              "title": "Update Latest",
+              "widget": "text"
+            },
+            {
+              "key": "update_checked_at",
+              "title": "Update Checked At",
+              "widget": "timestamp"
+            },
+            {
+              "key": "health",
+              "title": "Health",
+              "widget": "text"
+            },
+            {
+              "key": "error",
+              "title": "Error",
+              "widget": "text"
+            },
+            {
+              "key": "last_checked",
+              "title": "Last Checked",
+              "widget": "timestamp"
+            },
+            {
+              "key": "status",
+              "title": "Status",
+              "widget": "text"
+            },
+            {
+              "key": "addresses",
+              "title": "Addresses",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind_label",
+                  "title": "Kind Label",
+                  "widget": "text"
+                },
+                {
+                  "key": "value",
+                  "title": "Value",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "system",
+              "title": "System",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "hostname",
+                  "title": "Hostname",
+                  "widget": "text"
+                },
+                {
+                  "key": "fqdn",
+                  "title": "Fqdn",
+                  "widget": "text"
+                },
+                {
+                  "key": "system_type",
+                  "title": "System Type",
+                  "widget": "text"
+                },
+                {
+                  "key": "system_type_label",
+                  "title": "System Type Label",
+                  "widget": "text"
+                },
+                {
+                  "key": "cluster",
+                  "title": "Cluster",
+                  "widget": "text"
+                },
+                {
+                  "key": "virtualization",
+                  "title": "Virtualization",
+                  "widget": "text"
+                },
+                {
+                  "key": "parent_peer_id",
+                  "title": "Parent Peer ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "parent_kind",
+                  "title": "Parent Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "primary_ipv4",
+                  "title": "Primary Ipv4",
+                  "widget": "text"
+                },
+                {
+                  "key": "primary_ipv6",
+                  "title": "Primary Ipv6",
+                  "widget": "text"
+                },
+                {
+                  "key": "macs",
+                  "title": "Macs",
+                  "widget": "list"
+                },
+                {
+                  "key": "claims",
+                  "title": "Claims",
+                  "widget": "list",
+                  "fields": [
+                    {
+                      "key": "kind",
+                      "title": "Kind",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "id",
+                      "title": "ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "uuid",
+                      "title": "UUID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "name",
+                      "title": "Name",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "macs",
+                      "title": "Macs",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "provider",
+                      "title": "Provider",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "provider_instance",
+                      "title": "Provider Instance",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "runs_on",
+                      "title": "Runs On",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "endpoints",
+                      "title": "Endpoints",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "routes",
+                      "title": "Routes",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "image",
+                      "title": "Image",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "labels",
+                      "title": "Labels",
+                      "widget": "object"
+                    },
+                    {
+                      "key": "service_role",
+                      "title": "Service Role",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "service_identity",
+                      "title": "Service Identity",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "stack_uuid",
+                      "title": "Stack UUID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "state",
+                      "title": "State",
+                      "widget": "text"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "key": "reachable_addrs",
+              "title": "Reachable Addrs",
+              "widget": "list"
+            },
+            {
+              "key": "available_versions",
+              "title": "Available Versions",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "tag",
+                  "title": "Tag",
+                  "widget": "text"
+                },
+                {
+                  "key": "prerelease",
+                  "title": "Prerelease",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "published_at",
+                  "title": "Published At",
+                  "widget": "timestamp"
+                }
+              ]
+            },
+            {
+              "key": "state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "last_seen_at",
+              "title": "Last Seen At",
+              "widget": "timestamp"
+            },
+            {
+              "key": "route",
+              "title": "Route",
+              "widget": "text"
+            },
+            {
+              "key": "disk",
+              "title": "Disk",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "path",
+                  "title": "Path",
+                  "widget": "text"
+                },
+                {
+                  "key": "used_pct",
+                  "title": "Used Pct",
+                  "widget": "number"
+                },
+                {
+                  "key": "tone",
+                  "title": "Tone",
+                  "widget": "select"
+                },
+                {
+                  "key": "avail_gb",
+                  "title": "Avail Gb",
+                  "widget": "number"
+                }
+              ]
+            },
+            {
+              "key": "alerts",
+              "title": "Alerts",
+              "widget": "number"
+            },
+            {
+              "key": "running",
+              "title": "Running",
+              "widget": "toggle"
+            },
+            {
+              "key": "uptime_secs",
+              "title": "Uptime Secs",
+              "widget": "number"
+            },
+            {
+              "key": "asleep_since",
+              "title": "Asleep Since",
+              "widget": "timestamp"
+            },
+            {
+              "key": "wake_macs",
+              "title": "Wake Macs",
+              "widget": "list"
+            },
+            {
+              "key": "remediation",
+              "title": "Remediation",
+              "widget": "select"
+            },
+            {
+              "key": "last_roll",
+              "title": "Last Roll",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "record",
+                  "title": "Record",
+                  "widget": "text"
+                },
+                {
+                  "key": "ageSecs",
+                  "title": "Age Secs",
+                  "widget": "number"
+                },
+                {
+                  "key": "dryRun",
+                  "title": "Dry Run",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "updated",
+                  "title": "Updated",
+                  "widget": "number"
+                },
+                {
+                  "key": "failed",
+                  "title": "Failed",
+                  "widget": "number"
+                },
+                {
+                  "key": "skipped",
+                  "title": "Skipped",
+                  "widget": "number"
+                }
+              ]
+            },
+            {
+              "key": "transport",
+              "title": "Transport",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "listener",
+                  "title": "Listener",
+                  "widget": "select"
+                },
+                {
+                  "key": "boundRoutes",
+                  "title": "Bound Routes",
+                  "widget": "list",
+                  "fields": [
+                    {
+                      "key": "id",
+                      "title": "ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kind",
+                      "title": "Kind",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "scheme",
+                      "title": "Scheme",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "value",
+                      "title": "Value",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "port",
+                      "title": "Port",
+                      "widget": "number"
+                    },
+                    {
+                      "key": "path",
+                      "title": "Path",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "enabled",
+                      "title": "Enabled",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "register",
+                      "title": "Register",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "source",
+                      "title": "Source",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kindLabel",
+                      "title": "Kind Label",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "lastSeenAt",
+                      "title": "Last Seen At",
+                      "widget": "timestamp"
+                    }
+                  ]
+                },
+                {
+                  "key": "dialableRoutes",
+                  "title": "Dialable Routes",
+                  "widget": "list",
+                  "fields": [
+                    {
+                      "key": "id",
+                      "title": "ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kind",
+                      "title": "Kind",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "scheme",
+                      "title": "Scheme",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "value",
+                      "title": "Value",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "port",
+                      "title": "Port",
+                      "widget": "number"
+                    },
+                    {
+                      "key": "path",
+                      "title": "Path",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "enabled",
+                      "title": "Enabled",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "register",
+                      "title": "Register",
+                      "widget": "toggle"
+                    },
+                    {
+                      "key": "source",
+                      "title": "Source",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "kindLabel",
+                      "title": "Kind Label",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "lastSeenAt",
+                      "title": "Last Seen At",
+                      "widget": "timestamp"
+                    }
+                  ]
+                },
+                {
+                  "key": "joinOpen",
+                  "title": "Join Open",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "admittedPeers",
+                  "title": "Admitted Peers",
+                  "widget": "number"
+                },
+                {
+                  "key": "firewall",
+                  "title": "Firewall",
+                  "widget": "select"
+                },
+                {
+                  "key": "mdns",
+                  "title": "Mdns",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "meshRoutes",
+                  "title": "Mesh Routes",
+                  "widget": "list"
+                }
+              ]
+            },
+            {
+              "key": "cert",
+              "title": "Cert",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "serial",
+                  "title": "Serial",
+                  "widget": "text"
+                },
+                {
+                  "key": "not_after",
+                  "title": "Not After",
+                  "widget": "timestamp"
+                },
+                {
+                  "key": "next_renewal_at",
+                  "title": "Next Renewal At",
+                  "widget": "timestamp"
+                }
+              ]
+            }
+          ],
           "plannable": true
         },
         {
@@ -11586,6 +15332,28 @@
               "required": true,
               "description": "The schedule's name, from systems/{id}/schedules.",
               "constraints": {}
+            }
+          ],
+          "result": [
+            {
+              "key": "job",
+              "title": "Job",
+              "widget": "text"
+            },
+            {
+              "key": "ok",
+              "title": "Ok",
+              "widget": "toggle"
+            },
+            {
+              "key": "durationMs",
+              "title": "Duration Ms",
+              "widget": "number"
+            },
+            {
+              "key": "error",
+              "title": "Error",
+              "widget": "text"
             }
           ],
           "plannable": true
@@ -11608,6 +15376,35 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "announcedTo",
+              "title": "Announced To",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "error",
+                  "title": "Error",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "unreadableNics",
+              "title": "Unreadable Nics",
+              "widget": "text"
+            },
+            {
+              "key": "noWakePath",
+              "title": "No Wake Path",
+              "widget": "text"
+            }
+          ],
           "plannable": true
         },
         {
@@ -11618,6 +15415,13 @@
             "role": "admin"
           },
           "form": [],
+          "result": [
+            {
+              "key": "secure",
+              "title": "Secure",
+              "widget": "toggle"
+            }
+          ],
           "plannable": true
         },
         {
@@ -11972,6 +15776,117 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "dryRun",
+              "title": "Dry Run",
+              "widget": "toggle"
+            },
+            {
+              "key": "systems",
+              "title": "Systems",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "host",
+                  "title": "Host",
+                  "widget": "text"
+                },
+                {
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "current",
+                  "title": "Current",
+                  "widget": "text"
+                },
+                {
+                  "key": "target",
+                  "title": "Target",
+                  "widget": "text"
+                },
+                {
+                  "key": "applied",
+                  "title": "Applied",
+                  "widget": "text"
+                },
+                {
+                  "key": "status",
+                  "title": "Status",
+                  "widget": "select"
+                },
+                {
+                  "key": "reason",
+                  "title": "Reason",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "plugins",
+              "title": "Plugins",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "host",
+                  "title": "Host",
+                  "widget": "text"
+                },
+                {
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "name",
+                  "title": "Name",
+                  "widget": "text"
+                },
+                {
+                  "key": "installed",
+                  "title": "Installed",
+                  "widget": "text"
+                },
+                {
+                  "key": "target",
+                  "title": "Target",
+                  "widget": "text"
+                },
+                {
+                  "key": "applied",
+                  "title": "Applied",
+                  "widget": "text"
+                },
+                {
+                  "key": "status",
+                  "title": "Status",
+                  "widget": "select"
+                },
+                {
+                  "key": "reason",
+                  "title": "Reason",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "notes",
+              "title": "Notes",
+              "widget": "list"
+            },
+            {
+              "key": "errors",
+              "title": "Errors",
+              "widget": "list"
+            },
+            {
+              "key": "runRecord",
+              "title": "Run Record",
+              "widget": "text"
+            }
+          ],
           "plannable": true
         },
         {
@@ -11982,6 +15897,18 @@
             "role": "admin"
           },
           "form": [],
+          "result": [
+            {
+              "key": "macs",
+              "title": "Macs",
+              "widget": "list"
+            },
+            {
+              "key": "sentTo",
+              "title": "Sent To",
+              "widget": "list"
+            }
+          ],
           "plannable": true
         }
       ],
@@ -13541,6 +17468,184 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "id",
+              "title": "ID",
+              "widget": "text"
+            },
+            {
+              "key": "username",
+              "title": "Username",
+              "widget": "text"
+            },
+            {
+              "key": "role",
+              "title": "Role",
+              "widget": "select"
+            },
+            {
+              "key": "state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "email",
+              "title": "Email",
+              "widget": "text"
+            },
+            {
+              "key": "createdAt",
+              "title": "Created At",
+              "widget": "timestamp"
+            },
+            {
+              "key": "tokens",
+              "title": "Tokens",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "name",
+                  "title": "Name",
+                  "widget": "text"
+                },
+                {
+                  "key": "role",
+                  "title": "Role",
+                  "widget": "select"
+                },
+                {
+                  "key": "createdAt",
+                  "title": "Created At",
+                  "widget": "timestamp"
+                },
+                {
+                  "key": "lastUsedAt",
+                  "title": "Last Used At",
+                  "widget": "timestamp"
+                },
+                {
+                  "key": "expiresAt",
+                  "title": "Expires At",
+                  "widget": "timestamp"
+                },
+                {
+                  "key": "canMutate",
+                  "title": "Can Mutate",
+                  "widget": "toggle"
+                }
+              ]
+            },
+            {
+              "key": "profiles",
+              "title": "Profiles",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "profileId",
+                  "title": "Profile ID",
+                  "widget": "text",
+                  "reference": "profiles"
+                },
+                {
+                  "key": "name",
+                  "title": "Name",
+                  "widget": "text"
+                },
+                {
+                  "key": "access",
+                  "title": "Access",
+                  "widget": "select"
+                }
+              ]
+            },
+            {
+              "key": "invite",
+              "title": "Invite",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "invitedBy",
+                  "title": "Invited By",
+                  "widget": "text"
+                },
+                {
+                  "key": "note",
+                  "title": "Note",
+                  "widget": "text"
+                },
+                {
+                  "key": "sendTo",
+                  "title": "Send To",
+                  "widget": "text"
+                },
+                {
+                  "key": "deviceAccess",
+                  "title": "Device Access",
+                  "widget": "object",
+                  "fields": [
+                    {
+                      "key": "provider",
+                      "title": "Provider",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "tags",
+                      "title": "Tags",
+                      "widget": "list"
+                    }
+                  ]
+                },
+                {
+                  "key": "uses",
+                  "title": "Uses",
+                  "widget": "number"
+                },
+                {
+                  "key": "maxUses",
+                  "title": "Max Uses",
+                  "widget": "number"
+                },
+                {
+                  "key": "expiresAt",
+                  "title": "Expires At",
+                  "widget": "timestamp"
+                },
+                {
+                  "key": "link",
+                  "title": "Link",
+                  "widget": "secret"
+                }
+              ]
+            },
+            {
+              "key": "provisioning",
+              "title": "Provisioning",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "identity",
+                  "title": "Identity",
+                  "widget": "text"
+                },
+                {
+                  "key": "passkeySetupUrl",
+                  "title": "Passkey Setup URL",
+                  "widget": "text"
+                },
+                {
+                  "key": "deviceAccess",
+                  "title": "Device Access",
+                  "widget": "text"
+                }
+              ]
+            }
+          ],
           "plannable": true
         },
         {
@@ -13576,6 +17681,39 @@
                   "rotate"
                 ]
               }
+            }
+          ],
+          "result": [
+            {
+              "key": "accountId",
+              "title": "Account ID",
+              "widget": "text",
+              "reference": "accounts"
+            },
+            {
+              "key": "username",
+              "title": "Username",
+              "widget": "text"
+            },
+            {
+              "key": "status",
+              "title": "Status",
+              "widget": "select"
+            },
+            {
+              "key": "failedStep",
+              "title": "Failed Step",
+              "widget": "select"
+            },
+            {
+              "key": "reason",
+              "title": "Reason",
+              "widget": "text"
+            },
+            {
+              "key": "value",
+              "title": "Value",
+              "widget": "secret"
             }
           ],
           "plannable": true
@@ -13707,6 +17845,124 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "challenge",
+              "title": "Challenge",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "ceremony",
+                  "title": "Ceremony",
+                  "widget": "text"
+                },
+                {
+                  "key": "options",
+                  "title": "Options",
+                  "widget": "object",
+                  "fields": [
+                    {
+                      "key": "challenge",
+                      "title": "Challenge",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "timeout",
+                      "title": "Timeout",
+                      "widget": "number"
+                    },
+                    {
+                      "key": "userVerification",
+                      "title": "User Verification",
+                      "widget": "select"
+                    },
+                    {
+                      "key": "rp",
+                      "title": "Rp",
+                      "widget": "object"
+                    },
+                    {
+                      "key": "rpId",
+                      "title": "Rp ID",
+                      "widget": "text"
+                    },
+                    {
+                      "key": "user",
+                      "title": "User",
+                      "widget": "object"
+                    },
+                    {
+                      "key": "pubKeyCredParams",
+                      "title": "Pub Key Cred Params",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "authenticatorSelection",
+                      "title": "Authenticator Selection",
+                      "widget": "object"
+                    },
+                    {
+                      "key": "attestation",
+                      "title": "Attestation",
+                      "widget": "select"
+                    },
+                    {
+                      "key": "excludeCredentials",
+                      "title": "Exclude Credentials",
+                      "widget": "list"
+                    },
+                    {
+                      "key": "allowCredentials",
+                      "title": "Allow Credentials",
+                      "widget": "list"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "key": "passkey",
+              "title": "Passkey",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "name",
+                  "title": "Name",
+                  "widget": "text"
+                },
+                {
+                  "key": "createdAt",
+                  "title": "Created At",
+                  "widget": "timestamp"
+                },
+                {
+                  "key": "lastUsedAt",
+                  "title": "Last Used At",
+                  "widget": "timestamp"
+                },
+                {
+                  "key": "backedUp",
+                  "title": "Backed Up",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "suspect",
+                  "title": "Suspect",
+                  "widget": "toggle"
+                }
+              ]
+            },
+            {
+              "key": "deleted",
+              "title": "Deleted",
+              "widget": "toggle"
+            }
+          ],
           "plannable": true
         },
         {
@@ -13737,6 +17993,18 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "username",
+              "title": "Username",
+              "widget": "text"
+            },
+            {
+              "key": "sessionsRevoked",
+              "title": "Sessions Revoked",
+              "widget": "number"
+            }
+          ],
           "plannable": true
         },
         {
@@ -13748,6 +18016,13 @@
             "stepUp": true
           },
           "form": [],
+          "result": [
+            {
+              "key": "codes",
+              "title": "Codes",
+              "widget": "secret"
+            }
+          ],
           "plannable": true
         },
         {
@@ -13781,6 +18056,23 @@
               "required": false,
               "description": "A current code from the authenticator; confirm and delete need it.",
               "constraints": {}
+            }
+          ],
+          "result": [
+            {
+              "key": "enrolled",
+              "title": "Enrolled",
+              "widget": "toggle"
+            },
+            {
+              "key": "otpauthUri",
+              "title": "Otpauth URI",
+              "widget": "secret"
+            },
+            {
+              "key": "recoveryCodes",
+              "title": "Recovery Codes",
+              "widget": "secret"
             }
           ],
           "plannable": true
@@ -13848,6 +18140,23 @@
               "required": true,
               "description": "Why the token is minted; recorded in the audit log.",
               "constraints": {}
+            }
+          ],
+          "result": [
+            {
+              "key": "id",
+              "title": "ID",
+              "widget": "text"
+            },
+            {
+              "key": "name",
+              "title": "Name",
+              "widget": "text"
+            },
+            {
+              "key": "token",
+              "title": "Token",
+              "widget": "secret"
             }
           ],
           "plannable": true
@@ -13953,7 +18262,8 @@
           "title": "Parent",
           "widget": "text",
           "priority": 3,
-          "sortable": false
+          "sortable": false,
+          "reference": "workloads"
         },
         {
           "key": "versioned.version",
@@ -13981,7 +18291,8 @@
             {
               "key": "parent",
               "title": "Parent",
-              "widget": "text"
+              "widget": "text",
+              "reference": "workloads"
             },
             {
               "key": "kind",
@@ -14324,6 +18635,7 @@
               "constraints": {}
             }
           ],
+          "result": [],
           "plannable": true
         },
         {
@@ -14378,6 +18690,43 @@
               "required": false,
               "description": "PVE node; for an LXC the orca member of that name runs it.",
               "constraints": {}
+            }
+          ],
+          "result": [
+            {
+              "key": "exitCode",
+              "title": "Exit Code",
+              "widget": "number"
+            },
+            {
+              "key": "signal",
+              "title": "Signal",
+              "widget": "number"
+            },
+            {
+              "key": "stdout",
+              "title": "Stdout",
+              "widget": "text"
+            },
+            {
+              "key": "stderr",
+              "title": "Stderr",
+              "widget": "text"
+            },
+            {
+              "key": "timedOut",
+              "title": "Timed Out",
+              "widget": "toggle"
+            },
+            {
+              "key": "stdoutTruncated",
+              "title": "Stdout Truncated",
+              "widget": "toggle"
+            },
+            {
+              "key": "stderrTruncated",
+              "title": "Stderr Truncated",
+              "widget": "toggle"
             }
           ],
           "plannable": true
@@ -14454,6 +18803,7 @@
               "constraints": {}
             }
           ],
+          "result": [],
           "plannable": true
         },
         {
@@ -14503,6 +18853,25 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "steps",
+              "title": "Steps",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "changed",
+                  "title": "Changed",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                }
+              ]
+            }
+          ],
           "plannable": true
         },
         {
@@ -14538,6 +18907,33 @@
               "constraints": {}
             }
           ],
+          "result": [
+            {
+              "key": "osRelease",
+              "title": "OS Release",
+              "widget": "text"
+            },
+            {
+              "key": "dpkgStatus",
+              "title": "Dpkg Status",
+              "widget": "text"
+            },
+            {
+              "key": "apkInstalled",
+              "title": "Apk Installed",
+              "widget": "text"
+            },
+            {
+              "key": "rpmPackages",
+              "title": "Rpm Packages",
+              "widget": "text"
+            },
+            {
+              "key": "truncated",
+              "title": "Truncated",
+              "widget": "toggle"
+            }
+          ],
           "plannable": true
         },
         {
@@ -14556,6 +18952,106 @@
               "required": false,
               "description": "Only this runtime: docker, lxc, podman or nspawn.",
               "constraints": {}
+            }
+          ],
+          "result": [
+            {
+              "key": "dryRun",
+              "title": "Dry Run",
+              "widget": "toggle"
+            },
+            {
+              "key": "rows",
+              "title": "Rows",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "host",
+                  "title": "Host",
+                  "widget": "text"
+                },
+                {
+                  "key": "runtime",
+                  "title": "Runtime",
+                  "widget": "select"
+                },
+                {
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "name",
+                  "title": "Name",
+                  "widget": "text"
+                },
+                {
+                  "key": "action",
+                  "title": "Action",
+                  "widget": "select"
+                },
+                {
+                  "key": "reason",
+                  "title": "Reason",
+                  "widget": "object",
+                  "fields": [
+                    {
+                      "key": "kind",
+                      "title": "Kind",
+                      "widget": "select"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "key": "adapterErrors",
+              "title": "Adapter Errors",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "runtime",
+                  "title": "Runtime",
+                  "widget": "select"
+                },
+                {
+                  "key": "message",
+                  "title": "Message",
+                  "widget": "text"
+                }
+              ]
+            },
+            {
+              "key": "startErrors",
+              "title": "Start Errors",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "host",
+                  "title": "Host",
+                  "widget": "text"
+                },
+                {
+                  "key": "runtime",
+                  "title": "Runtime",
+                  "widget": "select"
+                },
+                {
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "name",
+                  "title": "Name",
+                  "widget": "text"
+                },
+                {
+                  "key": "message",
+                  "title": "Message",
+                  "widget": "text"
+                }
+              ]
             }
           ],
           "plannable": true

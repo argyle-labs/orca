@@ -1,0 +1,4 @@
+description = "Alpine docker host managed by orca, as an OCI image and a Proxmox LXC template"
+binary = "orca-x86_64-unknown-linux-musl"
+platforms = ["linux/amd64"]
+outputs = ["oci", "rootfs"]

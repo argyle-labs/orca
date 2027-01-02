@@ -397,7 +397,7 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn writing<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
-        announced::<R, _>(in_transaction(f))
+        writing_tables(&[R::TABLE], f)
     }
 
     pub fn count(columns: &[(&str, Value)]) -> Result<usize> {
@@ -405,38 +405,38 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn insert(row: &R) -> Result<()> {
-        announced::<R, _>(in_transaction(|tx| tx.insert(row)))
+        in_transaction(|tx| tx.insert(row))
     }
 
     pub fn insert_new(row: &R) -> Result<bool> {
-        announced::<R, _>(in_transaction(|tx| tx.insert_new(row)))
+        in_transaction(|tx| tx.insert_new(row))
     }
 
     pub fn insert_returning(row: &R) -> Result<R> {
-        announced::<R, _>(in_transaction(|tx| tx.insert_returning(row)))
+        in_transaction(|tx| tx.insert_returning(row))
     }
 
     pub fn delete_matching(columns: &[(&str, Value)]) -> Result<usize> {
-        writing_tables(&[R::TABLE], |tx| tx.delete_matching::<R>(columns))
+        in_transaction(|tx| tx.delete_matching::<R>(columns))
     }
 
     pub fn replace_matching(columns: &[(&str, Value)], rows: &[R]) -> Result<()> {
-        writing_tables(&[R::TABLE], |tx| tx.replace_matching(columns, rows))
+        in_transaction(|tx| tx.replace_matching(columns, rows))
     }
 
     pub fn overwrite(row: &R) -> Result<bool> {
-        announced::<R, _>(in_transaction(|tx| tx.overwrite(row)))
+        in_transaction(|tx| tx.overwrite(row))
     }
 
     pub fn upsert(row: &R) -> Result<()> {
-        announced::<R, _>(in_transaction(|tx| tx.upsert(row)))
+        in_transaction(|tx| tx.upsert(row))
     }
 
     pub fn update<K: TableKey + ?Sized>(key: &K, changes: &R::Changes) -> Result<bool>
     where
         R: Changeable,
     {
-        announced::<R, _>(in_transaction(|tx| tx.update::<R, K>(key, changes)))
+        in_transaction(|tx| tx.update::<R, K>(key, changes))
     }
 
     pub fn update_returning<K: TableKey + ?Sized>(
@@ -446,26 +446,22 @@ impl<R: TableRow> Table<R> {
     where
         R: Changeable,
     {
-        announced::<R, _>(in_transaction(|tx| {
-            tx.update_returning::<R, K>(key, changes)
-        }))
+        in_transaction(|tx| tx.update_returning::<R, K>(key, changes))
     }
 
     pub fn update_matching(columns: &[(&str, Value)], changes: &R::Changes) -> Result<usize>
     where
         R: Changeable,
     {
-        announced::<R, _>(in_transaction(|tx| {
-            tx.update_matching::<R>(columns, changes)
-        }))
+        in_transaction(|tx| tx.update_matching::<R>(columns, changes))
     }
 
     pub fn delete<K: TableKey + ?Sized>(key: &K) -> Result<bool> {
-        writing_tables(&[R::TABLE], |tx| tx.delete::<R, K>(key))
+        in_transaction(|tx| tx.delete::<R, K>(key))
     }
 
     pub fn take_matching(columns: &[(&str, Value)]) -> Result<Option<R>> {
-        writing_tables(&[R::TABLE], |tx| tx.take_matching::<R>(columns))
+        in_transaction(|tx| tx.take_matching::<R>(columns))
     }
 
     pub fn delete_below(column: &str, bound: Value) -> Result<usize> {
@@ -477,9 +473,7 @@ impl<R: TableRow> Table<R> {
         column: &str,
         bound: Value,
     ) -> Result<usize> {
-        writing_tables(&[R::TABLE], |tx| {
-            tx.delete_below_matching::<R>(columns, column, bound)
-        })
+        in_transaction(|tx| tx.delete_below_matching::<R>(columns, column, bound))
     }
 
     pub fn latest(columns: &[(&str, Value)], by: &str, limit: usize) -> Result<Vec<R>> {
@@ -501,13 +495,6 @@ impl<R: TableRow + Clone + Sync> Table<R> {
     }
 }
 
-fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
-    if written.is_ok() {
-        crate::changes::announce(R::TABLE);
-    }
-    written
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct Tx<'a>(pub(crate) &'a rusqlite::Connection);
 
@@ -519,11 +506,17 @@ pub fn writing_tables<T>(
     tables: &[&'static str],
     f: impl FnOnce(Tx<'_>) -> Result<T>,
 ) -> Result<T> {
-    let written = in_transaction(f)?;
-    for table in relations::delete_order(tables) {
-        crate::changes::announce(table);
-    }
-    Ok(written)
+    in_transaction(|tx| {
+        let written = f(tx)?;
+        deleted_from(tables);
+        Ok(written)
+    })
+}
+
+fn deleted_from(tables: &[&'static str]) {
+    relations::delete_order(tables)
+        .into_iter()
+        .for_each(crate::changes::written);
 }
 
 pub fn reading<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
@@ -660,7 +653,9 @@ impl<'a> Tx<'a> {
                 c.len()
             )
         });
-        self.run(sql, values)
+        let deleted = self.run(sql, values)?;
+        deleted_from(&[R::TABLE]);
+        Ok(deleted)
     }
 
     pub fn get<R: TableRow, K: TableKey + ?Sized>(&self, key: &K) -> Result<Option<R>> {
@@ -688,7 +683,9 @@ impl<'a> Tx<'a> {
 
     pub fn insert<R: TableRow>(&self, row: &R) -> Result<()> {
         let sql = cached::<R>(Statement::Insert, Vec::new(), |_| insert_row_sql::<R>());
-        self.run(sql, row.written()?).map(drop)
+        self.run(sql, row.written()?)?;
+        crate::changes::written(R::TABLE);
+        Ok(())
     }
 
     pub fn insert_new<R: TableRow>(&self, row: &R) -> Result<bool> {
@@ -699,15 +696,18 @@ impl<'a> Tx<'a> {
                 conflict::<R>()
             )
         });
-        Ok(self.run(sql, row.written()?)? > 0)
+        let inserted = self.run(sql, row.written()?)? > 0;
+        crate::changes::written(R::TABLE);
+        Ok(inserted)
     }
 
     pub fn insert_returning<R: TableRow>(&self, row: &R) -> Result<R> {
         let sql = cached::<R>(Statement::InsertReturning, Vec::new(), |_| {
             format!("{}{}", insert_row_sql::<R>(), returning::<R>())
         });
-        self.row(sql, row.written()?)?
-            .ok_or_else(|| anyhow::anyhow!("insert into {} returned no row", R::TABLE))
+        let inserted = self.row(sql, row.written()?)?;
+        crate::changes::written(R::TABLE);
+        inserted.ok_or_else(|| anyhow::anyhow!("insert into {} returned no row", R::TABLE))
     }
 
     pub fn take_matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<Option<R>> {
@@ -723,7 +723,9 @@ impl<'a> Tx<'a> {
                 returning::<R>()
             )
         });
-        self.row(sql, values)
+        let taken = self.row(sql, values)?;
+        deleted_from(&[R::TABLE]);
+        Ok(taken)
     }
 
     pub fn delete_matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<usize> {
@@ -731,7 +733,9 @@ impl<'a> Tx<'a> {
         let sql = cached::<R>(Statement::DeleteMatching, names, |c| {
             format!("DELETE FROM {}{}", R::TABLE, where_of(c, 1))
         });
-        self.run(sql, values)
+        let deleted = self.run(sql, values)?;
+        deleted_from(&[R::TABLE]);
+        Ok(deleted)
     }
 
     pub fn overwrite<R: TableRow>(&self, row: &R) -> Result<bool> {
@@ -745,7 +749,9 @@ impl<'a> Tx<'a> {
         });
         let mut values = row.written()?;
         values.extend(row.key()?);
-        Ok(self.run(sql, values)? > 0)
+        let overwritten = self.run(sql, values)? > 0;
+        crate::changes::written(R::TABLE);
+        Ok(overwritten)
     }
 
     pub fn replace_matching<R: TableRow>(
@@ -776,7 +782,9 @@ impl<'a> Tx<'a> {
                 conflict::<R>()
             )
         });
-        self.run(sql, row.written()?).map(drop)
+        self.run(sql, row.written()?)?;
+        crate::changes::written(R::TABLE);
+        Ok(())
     }
 
     pub fn update<R: Changeable, K: TableKey + ?Sized>(
@@ -807,7 +815,9 @@ impl<'a> Tx<'a> {
                 returning::<R>()
             )
         });
-        self.row(sql, values)
+        let updated = self.row(sql, values)?;
+        crate::changes::written(R::TABLE);
+        Ok(updated)
     }
 
     pub fn update_matching<R: Changeable>(
@@ -834,14 +844,18 @@ impl<'a> Tx<'a> {
                 where_of(filter.get(1..).unwrap_or_default(), sets + 1)
             )
         });
-        self.run(sql, values)
+        let updated = self.run(sql, values)?;
+        crate::changes::written(R::TABLE);
+        Ok(updated)
     }
 
     pub fn delete<R: TableRow, K: TableKey + ?Sized>(&self, key: &K) -> Result<bool> {
         let sql = cached::<R>(Statement::Delete, Vec::new(), |_| {
             format!("DELETE FROM {} WHERE {}", R::TABLE, keyed::<R>(1))
         });
-        Ok(self.run(sql, key_values::<R, K>(key)?)? > 0)
+        let deleted = self.run(sql, key_values::<R, K>(key)?)? > 0;
+        deleted_from(&[R::TABLE]);
+        Ok(deleted)
     }
 
     pub fn below<R: TableRow>(&self, column: &str, bound: Value) -> Result<Vec<R>> {

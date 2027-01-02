@@ -363,9 +363,12 @@ impl Db {
         if transaction_is_open() {
             return in_transaction(&*checkout(&target)?, f);
         }
-        let _open = OpenTransaction::install(target.clone(), checkout(&target)?);
-        on_open_transaction(&target, f, in_transaction)
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("the open transaction was released early")))
+        let open = OpenTransaction::install(target.clone(), checkout(&target)?);
+        let done = on_open_transaction(&target, f, in_transaction)
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("the open transaction was released early")));
+        drop(open);
+        crate::changes::settle(done.is_ok());
+        done
     }
 }
 

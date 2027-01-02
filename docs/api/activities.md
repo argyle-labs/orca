@@ -36,6 +36,7 @@ List activities: paged, searchable, filterable and sortable.
 
 | Status | Description | Type |
 |---|---|---|
+| `101` | With `watch=true`, a WebSocket; each text message is one of these frames. Close code 4401 means the session is no longer valid: sign in again. | `Change_for_ActivityItem` |
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
@@ -90,6 +91,7 @@ Read activities.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
+| `watch` | query | `boolean` | no |  |
 
 #### Response 200 (`ActivityItem`)
 
@@ -117,6 +119,7 @@ Read activities.
 
 | Status | Description | Type |
 |---|---|---|
+| `101` | With `watch=true`, a WebSocket; each text message is one of these frames. Close code 4401 means the session is no longer valid: sign in again. | `Change_for_ActivityItem` |
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
@@ -218,6 +221,7 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 | `reaches` | `string[]` | no | The api-surface ops applying the plan may call. |
 | `refusals` | `PlanRefusal[]` | no |  |
 | `replay` | `JsonAny or null` | no | The exact args `activities.patch` replays, for a verb that pins what it planned instead of deciding again. Absent means the call's own args. |
+| `revision` | `string or null` | no | Fingerprint of the target's settable fields when it was planned; applying the plan refuses if they changed since. |
 | `risk` | `Risk` | no | Ordered `Low < Medium < High`. Only `High` is ever declared explicitly; derivation never produces it. One of: `low`, `medium`, `high`. |
 | `summary` | `string` | yes | One-line human summary of the intent. |
 | `tool` | `string` | yes | Canonical `<domain>.<verb>` name of the tool that was planned. |
@@ -276,6 +280,7 @@ One thing a verb would do. `target` is the addressable thing being changed (a ho
 |---|---|---|---|
 | `action` | `string` | yes | What would happen to it: `create`, `delete`, `overwrite`, `restart`, … |
 | `detail` | `string or null` | no | Optional specifics: old → new, sizes, counts. |
+| `fields` | `FieldChange[]` | no | The fields an edit changes, with their values before and after. |
 | `target` | `string` | yes | What would be changed — a host, unit, container, path. Addressable, so an operator can tell two otherwise-identical changes apart. |
 
 ## Example

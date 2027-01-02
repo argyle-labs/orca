@@ -1,5 +1,5 @@
 use contract::api::{Mutation, Singleton};
-use contract::resource::SubResource;
+use contract::resource::{SubResource, SubResourceDecl};
 use contract::{OrcaError, ToolCtx};
 use db::table::{SqlValue, Table};
 use rand::Rng;
@@ -124,6 +124,16 @@ impl SubResource for UserRecoveryCodes {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
+            if ctx.dry_run() {
+                crate::second_factor::own_caller(&key, ctx)?;
+                return Ok(Mutation::planned(
+                    Self::TOOL.name,
+                    "users",
+                    &format!("{}/recovery_codes", key.id),
+                    "your recovery codes would be replaced by a new set".to_owned(),
+                    "replace",
+                ));
+            }
             let result = regenerate(&key, ctx);
             match &result {
                 Ok(_) => {

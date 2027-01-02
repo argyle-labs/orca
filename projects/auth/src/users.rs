@@ -610,24 +610,6 @@ fn plan<T>(tool: &str, id: &str, summary: String, changes: Vec<PlannedChange>) -
     }
 }
 
-fn change(id: &str, field: &str) -> PlannedChange {
-    PlannedChange::new(format!("users/{id}.{field}"), "set")
-}
-
-fn planned_changes(id: &str, changes: &UserChanges) -> Vec<PlannedChange> {
-    [
-        ("role", changes.role.is_some()),
-        ("state", changes.state.is_some()),
-        ("email", changes.email.is_some()),
-        ("tokens", changes.tokens.is_some()),
-        ("profiles", changes.profiles.is_some()),
-    ]
-    .into_iter()
-    .filter(|(_, set)| *set)
-    .map(|(field, _)| change(id, field))
-    .collect()
-}
-
 fn invite(draft: UserDraft, caller: &CallerIdentity) -> anyhow::Result<OrcaUser> {
     let grant = format!("role:{}", draft.role.as_str());
     let defs = crate::invites::validate_grants(std::slice::from_ref(&grant), &caller.role)
@@ -1004,6 +986,18 @@ async fn redeem_invite(
 ) -> anyhow::Result<Mutation<OrcaUser>> {
     let key = crate::signin::client_key(ctx);
     let now_ms = utils::time::now_millis_since_epoch();
+    if ctx.dry_run() {
+        if crate::invites::redeemable_inviter(invite, now_ms)?.is_none() {
+            crate::signin::failure_counted(&crate::signin::INVITE_FAILURES, &key, ctx)?;
+            return Err(OrcaError::forbidden(INVITE_REFUSED).into());
+        }
+        return Ok(plan(
+            UserBootstrap::TOOL.name,
+            username,
+            format!("`{username}` would sign up with this invite"),
+            vec![PlannedChange::new("users", "create")],
+        ));
+    }
     let redeemed = match crate::invites::redeem(invite, username, now_ms) {
         Ok(r) => r,
         Err(crate::invites::RedeemError::Invalid) => {
@@ -1184,7 +1178,7 @@ impl Resource for OrcaUser {
                     Self::TOOLS.patch.name,
                     key.id.as_str(),
                     format!("user `{}` would change as listed", current.username),
-                    planned_changes(key.id.as_str(), &changes),
+                    vec![PlannedChange::new(format!("users/{}", key.id), "patch")],
                 ));
             }
             apply(&current, &changes)?;

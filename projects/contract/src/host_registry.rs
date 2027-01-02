@@ -65,6 +65,7 @@ impl<T: ?Sized + Named> HostRegistry<T> {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ))
+                .with_field("host")
                 .into()),
             },
         }

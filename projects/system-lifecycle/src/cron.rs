@@ -1,6 +1,7 @@
 use contract::OrcaError;
 use contract::api::Mutation;
-use contract::resource::SubResource;
+use contract::plan::{ExecutionPlan, PlannedChange};
+use contract::resource::{SubResource, SubResourceDecl};
 use mesh::systems::SystemKey;
 use orca::tool_registry::resource::{PostArgs, SubPostTool};
 use std::time::Duration;
@@ -101,13 +102,14 @@ pub fn validate_user(user: &str) -> Result<(), OrcaError> {
     } else {
         Err(OrcaError::invalid(format!(
             "invalid user name '{user}': expected [a-z_][a-z0-9_.-]{{0,31}}"
-        )))
+        ))
+        .with_field("user"))
     }
 }
 
 pub fn target_uid(user: &str, uid: Option<u32>) -> Result<u32, OrcaError> {
     match uid {
-        None => Err(OrcaError::invalid(format!("no such user '{user}'"))),
+        None => Err(OrcaError::invalid(format!("no such user '{user}'")).with_field("user")),
         Some(0) => Err(contract::refusal::denied(
             "cron",
             &format!("refusing '{user}': uid 0 crontabs are never managed"),
@@ -278,10 +280,11 @@ fn reject_bad_text(text: &str) -> Result<(), OrcaError> {
         return Err(OrcaError::invalid(format!(
             "crontab is {} bytes; cap is {CRONTAB_MAX_BYTES}",
             text.len()
-        )));
+        ))
+        .with_field("text"));
     }
     if text.contains('\0') {
-        return Err(OrcaError::invalid("crontab text contains a NUL byte"));
+        return Err(OrcaError::invalid("crontab text contains a NUL byte").with_field("text"));
     }
     Ok(())
 }
@@ -733,7 +736,7 @@ async fn cron_list(
     args: SystemCronListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SystemCronListOutput> {
-    validate_user(&args.user).map_err(anyhow::Error::msg)?;
+    validate_user(&args.user)?;
     let raw = read_crontab(&args.user).await?;
     Ok(SystemCronListOutput {
         user: args.user,
@@ -778,9 +781,9 @@ pub struct CronEditArgs {
 
 impl CronEditArgs {
     fn edit(&self) -> anyhow::Result<CronEdit> {
-        let action = self
-            .action
-            .ok_or_else(|| anyhow::anyhow!("`action` is required (enable|disable|add|remove)"))?;
+        let action = self.action.ok_or_else(|| {
+            OrcaError::invalid_field("action", "`action` is required (enable|disable|add|remove)")
+        })?;
         for (label, v) in [
             ("command", &self.command),
             ("schedule", &self.schedule),
@@ -795,7 +798,10 @@ impl CronEditArgs {
             match (self.line, self.command.as_deref()) {
                 (Some(n), None) => Ok(Selector::Line(n)),
                 (None, Some(c)) if !c.is_empty() => Ok(Selector::Command(c.to_owned())),
-                _ => anyhow::bail!("select the job with exactly one of `line` or `command`"),
+                _ => Err(OrcaError::invalid_field(
+                    "line",
+                    "select the job with exactly one of `line` or `command`",
+                )),
             }
         };
         Ok(match action {
@@ -806,14 +812,12 @@ impl CronEditArgs {
             },
             CronAction::Remove => CronEdit::Remove(selector()?),
             CronAction::Add => CronEdit::Add {
-                schedule: self
-                    .schedule
-                    .clone()
-                    .ok_or_else(|| anyhow::anyhow!("`add` requires `schedule`"))?,
-                command: self
-                    .command
-                    .clone()
-                    .ok_or_else(|| anyhow::anyhow!("`add` requires `command`"))?,
+                schedule: self.schedule.clone().ok_or_else(|| {
+                    OrcaError::invalid_field("schedule", "`add` requires `schedule`")
+                })?,
+                command: self.command.clone().ok_or_else(|| {
+                    OrcaError::invalid_field("command", "`add` requires `command`")
+                })?,
             },
         })
     }
@@ -852,7 +856,10 @@ fn required_expected(args: &CronEditArgs) -> anyhow::Result<&str> {
         .as_deref()
         .filter(|h| !h.is_empty())
         .ok_or_else(|| {
-            anyhow::anyhow!("`expectedCurrent` is required; get it from a `dryRun` edit")
+            OrcaError::invalid_field(
+                "expectedCurrent",
+                "`expectedCurrent` is required; get it from a `dryRun` edit",
+            )
         })
 }
 
@@ -877,7 +884,7 @@ async fn cron_diff(
     args: CronEditArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<CronChangeOutput> {
-    validate_user(&args.user).map_err(anyhow::Error::msg)?;
+    validate_user(&args.user)?;
     let edit = args.edit()?;
     let before = read_crontab(&args.user).await?;
     plan(&args.user, before, &edit)
@@ -887,7 +894,7 @@ async fn cron_update(
     args: CronEditArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<CronChangeOutput> {
-    validate_user(&args.user).map_err(anyhow::Error::msg)?;
+    validate_user(&args.user)?;
     let edit = args.edit()?;
     let expected = required_expected(&args)?;
     let before = read_crontab(&args.user).await?;
@@ -941,6 +948,15 @@ impl SubResource for SystemCrontab {
         ctx: &contract::ToolCtx,
     ) -> BoxFuture<'_, anyhow::Result<Mutation<SystemCronListOutput>>> {
         Box::pin(async move {
+            if ctx.dry_run() {
+                return Ok(Mutation::planned(
+                    Self::TOOL.name,
+                    "systems",
+                    key.id.as_str(),
+                    "a crontab would be read".to_owned(),
+                    "read",
+                ));
+            }
             if !on_this_system(&key) {
                 return remote::<Self>(key, body, ctx).await;
             }
@@ -959,6 +975,23 @@ impl SubResource for SystemCron {
     type Of = mesh::MeshInstance;
     type Body = CronEditArgs;
     type Output = CronChangeOutput;
+
+    fn preview(change: &CronChangeOutput) -> Option<ExecutionPlan> {
+        let plan = ExecutionPlan::generic(Self::TOOL.name, contract::JsonAny::default());
+        if !change.changed {
+            return Some(plan.detailed(
+                format!("the crontab of `{}` would not change", change.user),
+                Vec::new(),
+            ));
+        }
+        Some(plan.detailed(
+            format!("the crontab of `{}` would change as listed", change.user),
+            vec![
+                PlannedChange::new(format!("crontab/{}", change.user), "overwrite")
+                    .with_detail(change.diff.join("\n")),
+            ],
+        ))
+    }
 
     fn post(
         key: SystemKey,

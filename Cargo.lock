@@ -4426,7 +4426,7 @@ dependencies = [
 
 [[package]]
 name = "orca-server"
-version = "0.2.30"
+version = "0.2.32"
 dependencies = [
  "anyhow",
  "axum",
@@ -4941,7 +4941,7 @@ dependencies = [
 
 [[package]]
 name = "orca-wol-helper"
-version = "0.2.30"
+version = "0.2.32"
 dependencies = [
  "orca-wol",
 ]

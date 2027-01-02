@@ -38,6 +38,7 @@ impl RemoteCache {
                 rows.insert(change.id, value);
             }
             (ChangeOp::Resync, _) => rows.clear(),
+            (ChangeOp::Ready, _) => {}
             (ChangeOp::Upsert | ChangeOp::Delete | ChangeOp::Leave, _) => {
                 rows.remove(&change.id);
             }

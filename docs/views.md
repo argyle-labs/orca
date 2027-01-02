@@ -69,8 +69,11 @@ A resource's own routes shape its columns, sections, forms and verbs. Its
 sub-resource routes become actions and related entries:
 
 - A POST such as `/v1/mounts/{id}/remount` is a `ViewAction`: its `name`,
-  `title`, `description`, `path`, `access`, `form`, and `plannable`, which is
-  true when the route takes the `dryRun` query parameter.
+  `title`, `description`, `path`, `access`, `form`, `result`, and `plannable`,
+  which is true when the route takes the `dryRun` query parameter. `result`
+  describes the fields of the `value` an applied action answers with, as a
+  section's details do; for a list, the fields of each item. It is empty when
+  the value has no named fields.
 - A GET such as `/v1/backups/{id}/runs` is a `ViewRelated`: its `name`,
   `title`, `description`, `path`, `access` and `many`. A list has
   `many: true` and fills `columns`; a single read fills `sections`.

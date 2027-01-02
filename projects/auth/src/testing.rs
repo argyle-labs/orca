@@ -17,6 +17,12 @@ pub(crate) fn with_db<R>(f: impl FnOnce() -> R) -> R {
     db::with_thread_db_path(&path, f)
 }
 
+#[must_use]
+pub fn current_totp_code(otpauth_uri: &str) -> Option<String> {
+    let (_, query) = otpauth_uri.split_once("secret=")?;
+    crate::second_factor::current_code(query.split('&').next()?)
+}
+
 #[cfg(test)]
 pub(crate) fn seed_user(id: &str, role: &str) {
     db::pool::Db::process()

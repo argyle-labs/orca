@@ -13,8 +13,30 @@ The plan for the resource model is in [the resource model](dev/resource-model.md
 Each resource is served over REST, MCP and the CLI with the same arguments and output. The generated references list every path, tool and command: [REST](api/index.md), [MCP](mcp/index.md), [CLI](cli/index.md).
 
 Every write takes `dryRun` (`?dryRun=true` on REST). A dry run returns
-`{"plan": ExecutionPlan}` and changes nothing; a real write returns
-`{"value": <item>}`.
+`{"kind": "plan", "plan": ExecutionPlan}` and changes nothing; a real write
+returns `{"kind": "applied", "value": <item>}`. A dry run never answers
+`applied`: a tool that does is refused with an error.
+
+### Plans
+
+A plan carries a `planId` when orca kept it. Completing that
+[activity](#activity) applies exactly the plan shown, or refuses it as
+`plan_stale` when the target changed since. An operation that takes or returns
+a secret is never kept, so its plan has no `planId`; repeat it without
+`dryRun` to apply it.
+
+An edit lists what it changes in the change's `fields`: each has the dotted
+`field`, and its `before` and `after` values. A secret field has
+`secret: true` and no values.
+
+### Errors
+
+An error body has a `code`, a `message`, and where known:
+
+- `field`: the field that failed, as a dotted path spelled as the API spells it.
+- `remediation`: the steps that fix it. A refusal for a missing step-up or
+  second factor says how to give it, to every caller. On other errors only
+  admins and super-admins get the steps.
 
 ### Lists
 
@@ -36,11 +58,12 @@ A bulk patch runs in two steps:
 1. Send a `filter` (or `filter.all=true`) and `changes`. orca selects the
    matching ids, freezes them with the changes and returns a plan with a
    `planId` that expires after 10 minutes. Only the caller who made the plan
-   can use it.
+   can use it. Each row's change lists its `fields`.
 2. Send `{"planId": ...}` to apply it. With `dryRun` the plan is shown again
    and kept. Rows are patched in waves of at most 8 (`maxConcurrent` lowers
    that); after the first failure the remaining rows are reported `skipped`
-   with the id that caused it.
+   with the id that caused it. If any row changed since the plan was made,
+   nothing is patched and the plan is refused as `plan_stale`.
 
 Changes marked secret, such as a secret's `value`, are never stored in a plan.
 
@@ -61,12 +84,32 @@ its cause is fixed.
 
 ### Watch
 
-A resource that declares the `watch` verb streams changes: `GET <list
-path>?watch=true` upgrades to a WebSocket, and the CLI's `orca <resource> watch`
-prints each frame. Each frame is a `Change<T>` (`cursor`, `op`:
-`upsert`/`delete`/`leave`/`resync`, `value`); on `resync` the client re-reads the
-list. `systems`, `meshes`, `workloads`, `routes`, `shares`, `titles`,
-`plugins` and `topology` serve watch.
+A resource that declares the `watch` verb streams changes. `GET <list
+path>?watch=true` upgrades to a WebSocket over the rows the query matches,
+`GET <item path>?watch=true` watches one item, and the CLI's `orca <resource>
+watch` prints each frame. The `watch` verb of each resource in
+[`GET /v1/views`](views.md), and `x-orca-watch` in `openapi.json`, say which
+resources serve it.
+
+Each text message is a `Change<T>`: `cursor`, `op`, and, where they apply, the
+row's `id` and the row as `value`.
+
+| `op` | Means | Carries |
+| --- | --- | --- |
+| `upsert` | the row is new or changed | `id`, `value` |
+| `delete` | the row is gone | `id` |
+| `leave` | the row no longer matches the query | `id`, `value` |
+| `resync` | the watcher fell behind: drop every row, they follow again | |
+| `ready` | every row that matches now has been sent | |
+
+`ready` comes once after the first rows, and again after the rows that follow a
+`resync`. Every write through the API is announced, whichever resource stores
+it.
+
+When the session is missing, expired or revoked, the socket closes with code
+`4401` and the reason `the session is no longer valid; sign in again`. Go to
+sign-in instead of connecting again. Any other failure sends one error body
+before the socket closes.
 
 ### Roles
 
@@ -365,6 +408,9 @@ Areas are read from every area provider (such as Home Assistant's floors and
 areas) every minute into a cache, so a list does no provider I/O. A write is
 kept as desired state and applied through every provider. An area holding
 others is not deleted.
+
+A write's `parent` takes the parent's id or its name. A read returns the name
+in `parent` and the id in `parentId`.
 
 ## Other resources
 

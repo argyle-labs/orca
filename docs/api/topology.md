@@ -36,6 +36,7 @@ List topology: paged, searchable, filterable and sortable.
 
 | Status | Description | Type |
 |---|---|---|
+| `101` | With `watch=true`, a WebSocket; each text message is one of these frames. Close code 4401 means the session is no longer valid: sign in again. | `Change_for_TopologyNode` |
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
@@ -52,6 +53,7 @@ Read topology.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
+| `watch` | query | `boolean` | no |  |
 
 #### Response 200 (`TopologyNode`)
 
@@ -72,6 +74,7 @@ Read topology.
 
 | Status | Description | Type |
 |---|---|---|
+| `101` | With `watch=true`, a WebSocket; each text message is one of these frames. Close code 4401 means the session is no longer valid: sign in again. | `Change_for_TopologyNode` |
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 

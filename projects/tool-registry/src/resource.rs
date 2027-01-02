@@ -9,8 +9,8 @@ use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, IsEmpty, Muta
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    BulkPlanRecord, Change, ChangeSink, Method, Query, Resource, RevealOutcome, SubGet, SubList,
-    SubResource, SubResourceAudit, WatchSnapshots, Watchable,
+    BulkPlanRecord, BulkPlanRow, Change, ChangeSink, Method, Query, Resource, RevealOutcome,
+    SubGet, SubList, SubResource, SubResourceAudit, WatchSnapshots, Watchable,
 };
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
@@ -20,6 +20,7 @@ use utils::json::{JsonRpcObject, JsonRpcValue, JsonSchemaDoc};
 use crate::ToolDispatcher;
 use crate::cli::{CliOp, CliRunFuture, OutputFormat};
 
+mod edit;
 mod query;
 
 pub use crate::federation::FederatedListTool;
@@ -149,6 +150,8 @@ pub const BULK_PLAN_TTL: std::time::Duration = std::time::Duration::from_mins(10
 
 pub const MAX_CONCURRENT: u32 = 8;
 
+const READS_AT_ONCE: usize = 8;
+
 pub type BulkPlanLookup =
     fn(String, &'static str, String) -> utils::BoxFuture<'static, Result<Option<BulkPlanRecord>>>;
 
@@ -201,7 +204,7 @@ async fn bulk_patch<R: Resource>(
 ) -> Result<Mutation<BulkResult<R::Item>>> {
     let owner = plan_owner(ctx)?;
     match args.plan_id {
-        Some(plan_id) if ctx.dry_run() => preview_bulk_plan::<R>(plan_id, owner).await,
+        Some(plan_id) if ctx.dry_run() => preview_bulk_plan::<R>(plan_id, owner, ctx).await,
         Some(plan_id) => apply_bulk_plan::<R>(plan_id, owner, ctx).await,
         None => plan_bulk_patch::<R>(args, owner, ctx).await,
     }
@@ -230,6 +233,7 @@ async fn plan_bulk_patch<R: Resource>(
     let carries_secrets =
         crate::secret_args::strip(&schemars::schema_for!(R::Changes).to_value(), &mut frozen);
     let ids = R::select(args.filter.fields.clone(), ctx).await?;
+    let (rows, planned) = plan_rows::<R>(&ids, &changes, ctx).await;
     let plan_id = Id::mint();
     let expires_at_ms = utils::time::now_millis_since_epoch()
         .saturating_add(i64::try_from(BULK_PLAN_TTL.as_millis()).unwrap_or(i64::MAX));
@@ -238,7 +242,7 @@ async fn plan_bulk_patch<R: Resource>(
         resource: R::NAME.to_owned(),
         owner,
         changes: frozen.to_string(),
-        ids,
+        rows,
         max_concurrent: Some(
             args.max_concurrent
                 .map_or(MAX_CONCURRENT, |n| n.min(MAX_CONCURRENT)),
@@ -251,34 +255,62 @@ async fn plan_bulk_patch<R: Resource>(
     } else {
         serde_json::to_value(&args)?.into()
     };
-    Ok(bulk_plan::<R>(&record, plan_id, inputs))
+    Ok(bulk_plan::<R>(&record, plan_id, inputs, planned))
+}
+
+async fn plan_rows<R: Resource>(
+    ids: &[String],
+    changes: &R::Changes,
+    ctx: &ToolCtx,
+) -> (Vec<BulkPlanRow>, Vec<PlannedChange>) {
+    let mut rows = Vec::with_capacity(ids.len());
+    let mut planned = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(READS_AT_ONCE) {
+        let targets = chunk.iter().map(|id| edit::EditTarget::by_id::<R>(id, ctx));
+        for (id, target) in chunk.iter().zip(futures::future::join_all(targets).await) {
+            let fields = target.fields(changes, edit::Omitted::Kept);
+            planned.push(target.change::<R>(fields));
+            rows.push(BulkPlanRow {
+                id: id.clone(),
+                revision: target.into_revision(),
+            });
+        }
+    }
+    (rows, planned)
+}
+
+fn bulk_revision(rows: &[BulkPlanRow]) -> Option<String> {
+    let text = serde_json::to_string(rows).ok()?;
+    Some(utils::hash::sha256_hex(text.as_bytes()))
 }
 
 async fn preview_bulk_plan<R: Resource>(
     plan_id: Id,
     owner: String,
+    ctx: &ToolCtx,
 ) -> Result<Mutation<BulkResult<R::Item>>> {
-    let record = frozen_plan::<R>(bulk_plan_store()?.peek, plan_id.clone(), owner).await?;
+    let mut record = frozen_plan::<R>(bulk_plan_store()?.peek, plan_id.clone(), owner).await?;
+    let changes: R::Changes = serde_json::from_str(&record.changes)?;
+    let ids: Vec<String> = record.rows.into_iter().map(|row| row.id).collect();
+    let (rows, planned) = plan_rows::<R>(&ids, &changes, ctx).await;
+    record.rows = rows;
     let args = serde_json::json!({ "planId": record.id });
-    Ok(bulk_plan::<R>(&record, plan_id, args.into()))
+    Ok(bulk_plan::<R>(&record, plan_id, args.into(), planned))
 }
 
 fn bulk_plan<R: Resource>(
     record: &BulkPlanRecord,
     plan_id: Id,
     inputs: contract::JsonAny,
+    planned: Vec<PlannedChange>,
 ) -> Mutation<BulkResult<R::Item>> {
-    let planned = record
-        .ids
-        .iter()
-        .map(|id| PlannedChange::new(format!("{}/{id}", R::NAME), "patch"))
-        .collect();
     let mut plan = ExecutionPlan::generic(R::TOOLS.bulk_patch.name, inputs).detailed(
-        format!("{} {} rows would be patched", record.ids.len(), R::NAME),
+        format!("{} {} rows would be patched", record.rows.len(), R::NAME),
         planned,
     );
     plan.plan_id = Some(plan_id);
     plan.expires_at = Some(utils::time::Timestamp::at_unix_millis(record.expires_at_ms));
+    plan.revision = bulk_revision(&record.rows);
     plan.how_to_execute = format!("send `{{\"planId\"}}` to {}", R::TOOLS.bulk_patch.name);
     Mutation::Plan {
         plan: Box::new(plan),
@@ -306,13 +338,23 @@ async fn apply_bulk_plan<R: Resource>(
 ) -> Result<Mutation<BulkResult<R::Item>>> {
     let record = frozen_plan::<R>(bulk_plan_store()?.take, plan_id, owner).await?;
     let changes: R::Changes = serde_json::from_str(&record.changes)?;
+    let ids: Vec<String> = record.rows.iter().map(|row| row.id.clone()).collect();
+    let (now, _) = plan_rows::<R>(&ids, &changes, ctx).await;
+    if let Some((changed, _)) = record.rows.iter().zip(&now).find(|(then, now)| then != now) {
+        return Err(OrcaError::conflict(format!(
+            "`{}` changed after this was planned; plan again",
+            changed.id
+        ))
+        .with_code(contract::ErrorCode::PlanStale)
+        .into());
+    }
     let cap = record
         .max_concurrent
         .unwrap_or(MAX_CONCURRENT)
         .min(MAX_CONCURRENT);
-    let mut items = Vec::with_capacity(record.ids.len());
+    let mut items = Vec::with_capacity(ids.len());
     let mut failure: Option<String> = None;
-    for wave in R::order(record.ids, ctx).await? {
+    for wave in R::order(ids, ctx).await? {
         let width = wave.limit.map_or(cap, |limit| limit.min(cap)).max(1);
         for chunk in wave
             .ids
@@ -411,7 +453,11 @@ macro_rules! resource_tool {
         impl<R: Resource> OrcaTool for $tool<R> {
             async fn run($a: Self::Args, $ctx: &ToolCtx) -> Result<Self::Output> {
                 R::require(Method::$method)?;
-                $run.await
+                let out = $run.await?;
+                if Method::$method.writes() && !$ctx.dry_run() {
+                    contract::resource::writes::announce(R::NAME);
+                }
+                Ok(out)
             }
         }
 
@@ -438,7 +484,14 @@ resource_tool!(
     Upsert,
     R::Draft,
     Mutation<R::Item>,
-    |draft, ctx| R::upsert(draft, ctx)
+    |draft, ctx| async move {
+        if !ctx.dry_run() {
+            return R::upsert(draft, ctx).await;
+        }
+        let target = edit::EditTarget::read::<R>(&serde_json::to_value(&draft)?, ctx).await;
+        let fields = target.fields(&draft, edit::Omitted::Cleared);
+        Ok(target.describe::<R>(R::upsert(draft, ctx).await?, fields))
+    }
 );
 resource_tool!(
     PatchTool,
@@ -447,7 +500,12 @@ resource_tool!(
     Mutation<R::Item>,
     |args, ctx| async move {
         authorize_patch::<R>(&args.changes, ctx)?;
-        R::patch(args.key, args.changes, ctx).await
+        if !ctx.dry_run() {
+            return R::patch(args.key, args.changes, ctx).await;
+        }
+        let target = edit::EditTarget::read::<R>(&serde_json::to_value(&args.key)?, ctx).await;
+        let fields = target.fields(&args.changes, edit::Omitted::Kept);
+        Ok(target.describe::<R>(R::patch(args.key, args.changes, ctx).await?, fields))
     }
 );
 resource_tool!(
@@ -462,9 +520,20 @@ resource_tool!(
         bulk_patch::<R>(args, ctx).await
     }
 );
-resource_tool!(DeleteTool, Delete, DeleteArgs<R::Key, R::DeleteOptions>, Mutation<R::Item>, |args, ctx| {
-    R::delete_with(args.key, args.options, ctx)
-});
+resource_tool!(
+    DeleteTool,
+    Delete,
+    DeleteArgs<R::Key, R::DeleteOptions>,
+    Mutation<R::Item>,
+    |args, ctx| async move {
+        if !ctx.dry_run() {
+            return R::delete_with(args.key, args.options, ctx).await;
+        }
+        let target = edit::EditTarget::read::<R>(&serde_json::to_value(&args.key)?, ctx).await;
+        let planned = R::delete_with(args.key, args.options, ctx).await?;
+        Ok(target.describe::<R>(planned, Vec::new()))
+    }
+);
 
 #[derive(Debug)]
 pub struct SubPostTool<S>(PhantomData<fn() -> S>);
@@ -485,13 +554,32 @@ impl<S: SubResource> OrcaToolDef for SubPostTool<S> {
     };
     type Args = PostArgs<<S::Of as Resource>::Key, S::Body>;
     type Output = Mutation<S::Output>;
+
+    fn preview(dry_run: Self::Output) -> Option<ExecutionPlan> {
+        match dry_run {
+            Mutation::Applied { value } => S::preview(&value),
+            Mutation::Plan { plan } => Some(*plan),
+            Mutation::Unknown => None,
+        }
+    }
+}
+
+async fn posted<S: SubResource>(
+    args: <SubPostTool<S> as OrcaToolDef>::Args,
+    ctx: &ToolCtx,
+) -> Result<Mutation<S::Output>> {
+    let out = S::post(args.key, args.body, ctx).await?;
+    if !ctx.dry_run() {
+        contract::resource::writes::announce(<S::Of as contract::resource::ResourceDecl>::NAME);
+    }
+    Ok(out)
 }
 
 #[async_trait]
 impl<S: SubResource> OrcaTool for SubPostTool<S> {
     async fn run(args: Self::Args, ctx: &ToolCtx) -> Result<Self::Output> {
         if !S::SENSITIVE {
-            return S::post(args.key, args.body, ctx).await;
+            return posted::<S>(args, ctx).await;
         }
         let reason = S::reason(&args.body)
             .filter(|reason| !reason.trim().is_empty())
@@ -503,7 +591,7 @@ impl<S: SubResource> OrcaTool for SubPostTool<S> {
             .to_owned();
         let id = keyed_id(&args.key);
         let posted = match authorize_reveal::<S>(ctx) {
-            Ok(()) => S::post(args.key, args.body, ctx).await,
+            Ok(()) => posted::<S>(args, ctx).await,
             Err(refused) => Err(refused),
         };
         if !ctx.dry_run() {
@@ -989,6 +1077,7 @@ inventory::collect!(RestRoute);
 pub struct RestWatchRoute {
     pub path: &'static str,
     pub watch: RestWatch,
+    pub frame: fn(&mut SchemaGenerator) -> Schema,
 }
 
 inventory::collect!(RestWatchRoute);
@@ -1005,6 +1094,26 @@ pub const fn rest_watch_route<R: Watchable>(path: &'static str) -> RestWatchRout
     RestWatchRoute {
         path,
         watch: rest_watch::<R>,
+        frame: frame_schema::<R>,
+    }
+}
+
+fn frame_schema<R: Watchable>(generator: &mut SchemaGenerator) -> Schema {
+    generator.subschema_for::<Change<R::Item>>()
+}
+
+impl RestRoute {
+    #[must_use]
+    pub fn watched(&self) -> Option<&'static RestWatchRoute> {
+        match self.method {
+            Method::List => watch_route(self.path),
+            Method::Get => watch_route(self.path.strip_suffix("/{id}")?),
+            Method::Create
+            | Method::Patch
+            | Method::BulkPatch
+            | Method::Upsert
+            | Method::Delete => None,
+        }
     }
 }
 
@@ -1048,6 +1157,10 @@ fn route_schemas<T: ResourceTool>(generator: &mut SchemaGenerator) -> (Schema, S
 pub(crate) const ID_FIELD: &str = "id";
 
 pub const WATCH_FIELD: &str = "watch";
+
+pub const SESSION_ENDED: u16 = 4401;
+
+pub const SESSION_ENDED_REASON: &str = "the session is no longer valid; sign in again";
 
 fn rest_args<T: ResourceTool>(request: RestRequest) -> Result<JsonRpcValue> {
     let mut args: serde_json::Map<String, _> = if request.body.is_empty() {
@@ -1114,9 +1227,7 @@ impl<R: Resource> ListedSnapshots<'_, R> {
             let page_query = Query::<R> {
                 cursor,
                 limit: Some(contract::paging::MAX_LIMIT),
-                q: None,
-                filter: R::Filter::default(),
-                sort: None,
+                ..every_row_of::<R>()
             };
             let out = (self.dispatcher.dispatch)(
                 ListTool::<R>::NAME,
@@ -1142,6 +1253,48 @@ impl<R: Resource> WatchSnapshots<R::Item> for ListedSnapshots<'_, R> {
     }
 }
 
+struct ItemSnapshots<'a, R> {
+    of: ListedSnapshots<'a, R>,
+    id: String,
+}
+
+impl<R: Resource> ItemSnapshots<'_, R> {
+    async fn row(&self) -> Result<Vec<R::Item>> {
+        let ctx = self.of.caller.current().await?;
+        let key = serde_json::json!({ ID_FIELD: self.id });
+        let read = (self.of.dispatcher.dispatch)(GetTool::<R>::NAME, key.into(), &ctx).await;
+        match read {
+            Ok(item) => Ok(vec![serde_json::from_value(item.0).map_err(|e| {
+                anyhow::anyhow!("decode {} output: {e}", GetTool::<R>::NAME)
+            })?]),
+            Err(e) if is_not_found(&e) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+fn is_not_found(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<OrcaError>()
+        .is_some_and(|e| e.kind == contract::ErrorKind::NotFound)
+}
+
+impl<R: Resource> WatchSnapshots<R::Item> for ItemSnapshots<'_, R> {
+    fn snapshot(&mut self) -> utils::BoxFuture<'_, Result<Vec<R::Item>>> {
+        Box::pin(self.row())
+    }
+}
+
+fn every_row_of<R: Resource>() -> Query<R> {
+    Query::<R> {
+        cursor: None,
+        limit: None,
+        q: None,
+        filter: R::Filter::default(),
+        sort: None,
+    }
+}
+
 fn rest_watch<'a, R: Watchable>(
     request: RestRequest,
     caller: &'a dyn WatchCaller,
@@ -1149,12 +1302,18 @@ fn rest_watch<'a, R: Watchable>(
     frames: &'a mut dyn FrameSink,
 ) -> utils::BoxFuture<'a, Result<()>> {
     Box::pin(async move {
-        let query: Query<R> = serde_json::from_value(rest_args::<ListTool<R>>(request)?)?;
         let mut snapshots = ListedSnapshots::<R> {
             caller,
             dispatcher,
             of: PhantomData,
         };
+        if let Some(id) = request.id {
+            let mut item = ItemSnapshots { of: snapshots, id };
+            let query = every_row_of::<R>();
+            return contract::resource::watch::<R>(query, &mut item, &mut EncodedFrames(frames))
+                .await;
+        }
+        let query: Query<R> = serde_json::from_value(rest_args::<ListTool<R>>(request)?)?;
         contract::resource::watch::<R>(query, &mut snapshots, &mut EncodedFrames(frames)).await
     })
 }
@@ -1384,7 +1543,8 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
         parameters.push(parameter(QUERY_ARGS, "query", false, args));
         None
     };
-    let watch = matches!(route.method, Method::List) && watch_route(route.path).is_some();
+    let watched = route.watched();
+    let watch = watched.is_some();
     if watch {
         parameters.push(parameter(
             WATCH_FIELD,
@@ -1409,6 +1569,17 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
             content: json_content(output),
         },
     );
+    if let Some(watched) = watched {
+        responses.insert(
+            "101".to_owned(),
+            OpenApiResponse {
+                description: format!(
+                    "With `{WATCH_FIELD}=true`, a WebSocket; each text message is one of these frames. Close code {SESSION_ENDED} means the session is no longer valid: sign in again."
+                ),
+                content: json_content((watched.frame)(generator)),
+            },
+        );
+    }
     OpenApiOperation {
         operation_id: mcp_name(route.tool),
         summary: route.summary.to_owned(),
@@ -2115,6 +2286,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_edit_lists_its_fields_and_only_names_a_secret_one() {
+        let key = serde_json::json!({ "id": "a" });
+        let target = edit::EditTarget::read::<Lamp>(&key, &crate::test_ctx()).await;
+        let changes = LampChanges {
+            on: Some(true),
+            fail: None,
+            pin: Some("1234".to_owned()),
+        };
+        let fields = target.fields(&changes, edit::Omitted::Kept);
+        assert_eq!(
+            serde_json::to_value(fields).unwrap(),
+            serde_json::json!([
+                { "field": "on", "after": true },
+                { "field": "pin", "secret": true }
+            ])
+        );
+    }
+
+    #[tokio::test]
     async fn a_write_to_another_mesh_goes_to_its_home_mesh() {
         type Homed = crate::federation::Homed<PatchTool<Bulb>>;
         crate::federation::set_source(federation_source());
@@ -2129,6 +2319,15 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(&applied, Mutation::Applied { value } if value.id == "u1"));
+        let mut dry = ctx.clone();
+        dry.set_dry_run(true);
+        let refused = <Homed as OrcaTool>::run(homed_patch("b"), &dry)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("nothing was changed"),
+            "{refused}"
+        );
         assert!(
             <Homed as OrcaTool>::run(homed_patch("c"), &ctx)
                 .await
@@ -2402,7 +2601,8 @@ mod tests {
             error.downcast_ref::<OrcaError>().map(|e| e.kind),
             Some(contract::ErrorKind::Unauthorized)
         );
-        assert_eq!(frames.received.len(), 1);
+        let ready: JsonRpcValue = serde_json::from_slice(&frames.received[1]).unwrap();
+        assert_eq!((frames.received.len(), &ready["op"]), (2, &"ready".into()));
     }
 
     #[test]
@@ -2939,7 +3139,7 @@ mod tests {
         }
         assert_eq!(
             op["x-orca-watch"].as_bool().unwrap_or(false),
-            watch_route(route.path).is_some(),
+            route.watched().is_some(),
             "{at}: x-orca-watch"
         );
     }

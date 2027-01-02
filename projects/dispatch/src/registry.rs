@@ -339,7 +339,7 @@ pub fn tool_manifest_json() -> String {
 
 pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
     if tool_registry::dry_run_requested(&args)? {
-        let result = dispatch_inner(name, args.clone(), ctx).await?;
+        let result = dispatch_preview(name, args.clone(), ctx).await?;
         return Ok(crate::plan_store::record(name, &args, ctx, result));
     }
     let result = dispatch_inner(name, args, ctx).await;
@@ -356,8 +356,22 @@ pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
     }
 }
 
-pub(crate) async fn dispatch_unrecorded(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
-    dispatch_inner(name, args, ctx).await
+pub(crate) async fn dispatch_preview(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
+    let inputs = args.clone();
+    let result = dispatch_inner(name, args, ctx).await?;
+    let claims_applied = result.get("kind").and_then(Value::as_str) == Some("applied");
+    let Some(tool) = find(name).filter(|_| claims_applied && !ctx.relayed()) else {
+        return Ok(result);
+    };
+    let Some(mut plan) = tool.preview(result) else {
+        return Err(contract::OrcaError::internal(format!(
+            "{name} answered a dry run as if it had applied it; check what it changed"
+        ))
+        .into());
+    };
+    name.clone_into(&mut plan.tool);
+    plan.inputs = scrub::redact_json(inputs).into();
+    Ok(json!({ "kind": "plan", "plan": plan }))
 }
 
 async fn dispatch_inner(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
