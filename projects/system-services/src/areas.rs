@@ -17,6 +17,7 @@ static CACHE: ProvidedCache<Area> = ProvidedCache::empty();
     filter(name = AreaFilter, description = "Which areas a list returns."),
     sort(name = AreaSortKey, description = "What an area list is ordered by."),
     resource = "areas",
+    view(group = Home, order = 2),
     verbs(list, get, create, patch, delete),
 )]
 pub struct AreaItem {

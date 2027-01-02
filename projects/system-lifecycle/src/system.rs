@@ -210,7 +210,7 @@ pub use system::host::{DiskPressure, DiskTone};
 
 #[orca::object(
     verbatim,
-    description = "Untagged so the default `view=summary` serializes as a bare `SystemStatusReport` — preserving every existing wire decoder (the mesh `peer_detail` cache decodes `SystemStatusReport` straight from a `{}` call)."
+    description = "What this system is running and how it is doing now."
 )]
 #[orca(untagged)]
 pub enum SystemDetailOutput {

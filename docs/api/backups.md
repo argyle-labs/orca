@@ -52,7 +52,6 @@ Read backups.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 
 #### Response 200 (`BackupJob`)
 
@@ -160,7 +159,6 @@ List the runs of one of backups by `id`, paged.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
@@ -184,7 +182,7 @@ List the runs of one of backups by `id`, paged.
 
 ### `BackupRecord`
 
-A produced, listable backup — the unit a restore selects by date. Carries the identity a caller needs to *list* a kind's backups and *pick one by date*, which the `backup.*` tool surface returns. Timestamps are Unix **milliseconds** ([[time-values-in-milliseconds]]).
+A finished backup you can restore from.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -209,7 +207,7 @@ The outcome of a restore call: either it ran, or it refused pending a selection 
 |---|---|---|---|
 | `available` | `BackupRecord[]` | no |  |
 | `message` | `string` | no |  |
-| `record` | `BackupRecord` | no | A produced, listable backup — the unit a restore selects by date. Carries the identity a caller needs to *list* a kind's backups and *pick one by date*, which the `backup.*` tool surface returns. Timestamps are Unix **milliseconds** ([[time-values-in-milliseconds]]). |
+| `record` | `BackupRecord` | no | A finished backup you can restore from. |
 | `status` | `"awaitingSelection"` | no |  |
 
 ### `BackupRunOutput`

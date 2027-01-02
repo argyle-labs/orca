@@ -129,7 +129,6 @@ Read instances.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 
 #### Response 200 (`Instance`)
 
@@ -203,7 +202,6 @@ Delete instances; `dryRun` returns the plan.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `dryRun` | query | `boolean` | no |  |
 
 #### Response 200 (`Mutation_for_Instance`)

@@ -601,6 +601,7 @@ jobs:
           tag: ${{ needs.deps-image.outputs.tag }}
           extra-tags: ${{ github.ref == 'refs/heads/main' && needs.deps-image.outputs.seed-tag || '' }}
           file: .github/ci-deps/Dockerfile
+          build-cache: 'false'
           build-args: |
             BASE=${{ needs.deps-image.outputs.base }}
             DEPS_TAG=${{ needs.deps-image.outputs.tag }}

@@ -17,8 +17,6 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 const SCHEMA: &str = "
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
 PRAGMA busy_timeout = 5000;
 CREATE TABLE IF NOT EXISTS raft_applied (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -808,6 +806,24 @@ mod tests {
         }
         assert!(unreadable(&staged).is_err());
         assert!(state.batch(&staged, 0, 0).await?.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn opening_the_store_keeps_the_journal_mode_of_the_database_it_shares()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("state.db");
+        let mode = |conn: &Connection| -> rusqlite::Result<String> {
+            conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        };
+        let shared = Connection::open(&db)?;
+        shared.execute_batch(crate::probe::SCHEMA)?;
+        let before = mode(&shared)?;
+        let open: crate::node::Opener = Arc::new(move || Ok(Connection::open(&db)?));
+        let tables = ConsistentTables::default().with(&crate::probe::PROBE);
+        let _store = StateMachine::open(&open, dir.path(), 16, tables)?;
+        assert_eq!(mode(&shared)?, before);
         Ok(())
     }
 

@@ -22,6 +22,7 @@ pub mod sql_row;
 pub mod table_schema;
 pub mod tool;
 pub mod verb_shape;
+mod view_hints;
 
 #[must_use]
 pub fn emit_inventory_submit(inventory: &TokenStream2, entry: &TokenStream2) -> TokenStream2 {

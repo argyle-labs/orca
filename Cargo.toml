@@ -1,7 +1,7 @@
 [workspace.package]
 edition = "2024"
 license = "LicenseRef-PolyForm-Strict-1.0.0"
-version = "0.2.29"
+version = "0.2.30"
 
 [workspace.dependencies]
 anyhow = "1"

@@ -20,6 +20,7 @@ const PROBE_BUDGET: Duration = Duration::from_secs(5);
     filter(name = MountFilter, description = "Which mounts a list returns."),
     sort(name = MountSortKey, description = "What a mount list is ordered by."),
     resource = "mounts",
+    view(group = Storage, order = 2),
     verbs(list, get, create, patch, delete, watch),
     sub(remount = MountRemount),
 )]

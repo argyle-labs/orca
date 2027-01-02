@@ -151,11 +151,22 @@ fn apply_tuning_pragmas(conn: &Connection) -> Result<()> {
         PRAGMA cache_size        = -65536;
         PRAGMA mmap_size         = 0;
         PRAGMA temp_store        = MEMORY;
-        PRAGMA auto_vacuum       = INCREMENTAL;
         ",
     ))
     .context("failed to apply tuning pragmas")?;
+    choose_vacuum_mode_of_a_new_file(conn)?;
     register_sql_functions(conn)?;
+    Ok(())
+}
+
+fn choose_vacuum_mode_of_a_new_file(conn: &Connection) -> Result<()> {
+    let pages: i64 = conn
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .context("failed to read page_count")?;
+    if pages == 0 {
+        conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")
+            .context("failed to set auto_vacuum on a new database")?;
+    }
     Ok(())
 }
 
@@ -1627,6 +1638,55 @@ mod registry_tests {
             assert_ne!(mode, "wal", "must have escaped WAL");
             assert_eq!(mode, expected_open_journal_mode(), "got {mode}");
         });
+    }
+
+    #[test]
+    fn a_connection_opens_while_another_one_writes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("busy.db");
+        let writer = open_unencrypted(&path).expect("open");
+        writer.execute_batch("BEGIN IMMEDIATE").expect("write lock");
+        let started = std::time::Instant::now();
+        let reader = open_unencrypted(&path).expect("open beside a writer");
+        assert!(started.elapsed() < BUSY_TIMEOUT);
+        assert!(schema_version(&reader).expect("schema version") > 0);
+    }
+
+    #[test]
+    fn a_connection_may_close_in_the_middle_of_a_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("closed.db");
+        let writer = open_unencrypted(&path).expect("open");
+        writer
+            .execute_batch("BEGIN IMMEDIATE; CREATE TABLE unfinished (id INTEGER)")
+            .expect("write");
+        drop(writer);
+        let unfinished = open_unencrypted(&path)
+            .expect("reopen")
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'unfinished'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .expect("count");
+        assert_eq!(unfinished, 0);
+    }
+
+    #[test]
+    fn a_new_file_and_a_full_vacuum_both_choose_incremental_vacuum() {
+        let mode = |conn: &Connection| -> i64 {
+            conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+                .expect("auto_vacuum")
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let new = open_unencrypted(&dir.path().join("new.db")).expect("open");
+        assert_eq!(mode(&new), 2);
+        let old = Connection::open(dir.path().join("old.db")).expect("open");
+        old.execute_batch("CREATE TABLE t (id INTEGER)")
+            .expect("create");
+        assert_eq!(mode(&old), 0);
+        maintenance::vacuum(&old).expect("vacuum");
+        assert_eq!(mode(&old), 2);
     }
 
     #[test]

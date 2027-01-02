@@ -338,8 +338,10 @@ pub struct PasskeyChallenge {
 pub struct UserPasskey {
     pub id: String,
     pub name: String,
+    #[schemars(with = "utils::time::Timestamp")]
     pub created_at: String,
     #[orca(optional)]
+    #[schemars(with = "Option<utils::time::Timestamp>")]
     pub last_used_at: Option<String>,
     #[orca(description = "The authenticator says the passkey is synced.")]
     pub backed_up: bool,

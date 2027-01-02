@@ -88,7 +88,7 @@ REST: `GET /v1/models/{id}` (`models_get`)
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `apiKeyMasked` | `string or null` | no | The stored API key, masked; absent when none is stored. |
-| `createdAt` | `string` | yes |  |
+| `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `enabled` | `boolean` | yes |  |
 | `endpoint` | `string or null` | no | The server a local provider is reached at: a URL, or `member://<system-id>:<port>[/<path>]` for a mesh member. For `backend`, the name of the plugin backend that serves the model. |
 | `health` | `Health` | yes | The health carried by every resource: its state and its findings. |

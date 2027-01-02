@@ -31,6 +31,7 @@ const STALE_AFTER_MS: i64 = 8 * 24 * 60 * 60 * 1000;
     filter(name = BackupFilter, description = "Which backup jobs a list returns."),
     sort(name = BackupSortKey, description = "What a backup job list is ordered by."),
     resource = "backups",
+    view(group = Storage, order = 4),
     verbs(list, get, watch),
     sub(run = BackupRun, restore = BackupRestore),
     sublist(runs = BackupRuns),
@@ -66,6 +67,7 @@ pub struct RestoreBody {
         optional,
         description = "The backup id from `runs`; the newest when omitted."
     )]
+    #[schemars(extend("x-orca-ref" = ""))]
     pub backup_id: Option<String>,
 }
 

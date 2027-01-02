@@ -41,7 +41,7 @@ REST: `GET /v1/hardening-policies/{id}` (`hardening-policies_get`)
 | `level` | `ScopeLevel` | yes | One of: `fleet`, `class`, `member`. |
 | `name` | `string or null` | no |  |
 | `policy` | `HardeningPolicy` | yes |  |
-| `updatedAt` | `string` | yes |  |
+| `updatedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 
 ## `hardening-policies_list`
 

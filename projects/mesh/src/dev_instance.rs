@@ -7,6 +7,7 @@ use utils::BoxFuture;
 #[orca::object(
     description = "The isolated dev overlay on this system: a daemon built from a working checkout on its own home and port, beside the untouched prod daemon.",
     resource = "dev",
+    view(nav = false),
     singleton,
     verbs(get, patch)
 )]

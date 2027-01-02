@@ -61,6 +61,7 @@ impl From<ApprovalChoice> for ApprovalVerdict {
     filter(name = ApprovalFilter, description = "Which approvals a list returns."),
     sort(name = ApprovalSortKey, description = "What an approval list is ordered by."),
     resource = "approvals",
+    view(group = Overview, order = 4),
     verbs(list, get, patch(step_up)),
 )]
 pub struct Approval {
