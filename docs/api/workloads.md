@@ -53,7 +53,6 @@ Read workloads.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 
 #### Response 200 (`Workload`)
 
@@ -264,7 +263,6 @@ List the logs of one of workloads by `id`, paged.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 

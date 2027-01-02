@@ -89,7 +89,6 @@ Read hardening-policies.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string` | yes |  |
 
 #### Response 200 (`HardeningPolicyItem`)
 
@@ -99,7 +98,7 @@ Read hardening-policies.
 | `level` | `ScopeLevel` | yes | One of: `fleet`, `class`, `member`. |
 | `name` | `string or null` | no |  |
 | `policy` | `HardeningPolicy` | yes |  |
-| `updatedAt` | `string` | yes |  |
+| `updatedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 
 #### Errors
 
@@ -121,7 +120,6 @@ Delete hardening-policies; `dryRun` returns the plan.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string` | yes |  |
 | `dryRun` | query | `boolean` | no |  |
 
 #### Response 200 (`Mutation_for_HardeningPolicyItem`)

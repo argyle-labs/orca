@@ -39,6 +39,7 @@ const FORBIDDEN_SOCKETS: &[&str] = &[
     filter(name = CiRunnerFilter, description = "Which CI runners a list returns."),
     sort(name = CiRunnerSortKey, description = "What a CI runner list is ordered by."),
     resource = "ci-runners",
+    view(group = Operations, order = 3, primary = "id"),
     verbs(list, get, upsert, delete),
     sub(migrate = CiRunnerMigrate),
 )]

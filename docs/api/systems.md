@@ -129,7 +129,6 @@ Read systems.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 
 #### Response 200 (`MeshInstance`)
 
@@ -234,7 +233,6 @@ Delete systems; `dryRun` returns the plan.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `wipe` | query | `LeaveWipe or null` | no | `secrets` also wipes the secrets; `all` also wipes every plugin and credential table. |
 | `mesh` | query | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `dryRun` | query | `boolean` | no |  |
@@ -458,7 +456,6 @@ List the discovered of one of systems by `id`, paged.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
@@ -709,7 +706,6 @@ List the offers of one of systems by `id`, paged.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
@@ -779,7 +775,6 @@ List the power of one of systems by `id`, paged.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
@@ -1186,7 +1181,6 @@ List the roster of one of systems by `id`, paged.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
@@ -1331,7 +1325,6 @@ List the schedules of one of systems by `id`, paged.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
@@ -1401,7 +1394,6 @@ List the status of one of systems by `id`, paged.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
@@ -1989,7 +1981,7 @@ The system fields to set; every omitted field is left as it is.
 
 ### `SystemDetailOutput`
 
-Untagged so the default `view=summary` serializes as a bare `SystemStatusReport` — preserving every existing wire decoder (the mesh `peer_detail` cache decodes `SystemStatusReport` straight from a `{}` call).
+What this system is running and how it is doing now.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -2141,7 +2133,7 @@ Single entry in the version-picker list. Tag is the GitHub release tag (with or 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `prerelease` | `boolean` | no |  |
-| `published_at` | `string or null` | no |  |
+| `published_at` | `Timestamp or null` | no |  |
 | `tag` | `string` | no |  |
 
 ### `WakeSent`

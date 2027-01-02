@@ -36,6 +36,7 @@ pub struct PluginStructAttr {
     pub patch: Option<crate::listing::ListType>,
     pub draft: Option<crate::patching::DraftType>,
     pub settings: Option<crate::listing::ListType>,
+    pub view: Option<syn::MetaList>,
 }
 
 const FLAGS: &str = "args|output|no_default|eq|partial_eq|ord|hash|copy|default|verbatim|no_clone|no_debug|serialize_only|deserialize_only|no_schema|omit_empty|ignore_case";
@@ -148,11 +149,12 @@ impl Parse for PluginStructAttr {
                 Meta::List(list) if list.path.is_ident("settings") => {
                     out.settings = Some(crate::listing::ListType::parse(&list)?);
                 }
+                Meta::List(list) if list.path.is_ident("view") => out.view = Some(list),
                 other @ Meta::List(_) => {
                     return Err(syn::Error::new_spanned(
                         other,
                         format!(
-                            "expected a flag ({FLAGS}), `description = \"...\"`, `rename_all = \"...\"`, `crate = ::path`, or a `filter`, `sort`, `patch`, `draft` or `settings` list"
+                            "expected a flag ({FLAGS}), `description = \"...\"`, `rename_all = \"...\"`, `crate = ::path`, or a `filter`, `sort`, `patch`, `draft`, `settings` or `view` list"
                         ),
                     ));
                 }
@@ -639,16 +641,23 @@ fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
         item.attrs
             .push(parse_quote! { #[serde(deny_unknown_fields)] });
     }
-    if attr.has(OrcaStructFlag::NoSchema) && (attr.description.is_some() || carries_schemars(item))
+    if attr.has(OrcaStructFlag::NoSchema)
+        && (attr.description.is_some() || attr.view.is_some() || carries_schemars(item))
     {
         return Err(syn::Error::new_spanned(
             &item.ident,
-            "`no_schema` types take no `description`",
+            "`no_schema` types take no `description` or `view`",
         ));
     }
     if let Some(d) = &attr.description {
         item.attrs
             .push(parse_quote! { #[schemars(description = #d)] });
+    }
+    if let Some(view) = &attr.view {
+        let contract = dependency_path(attr, "contract").path;
+        let wire_names = crate::view_hints::wire_names(attr, item)?;
+        item.attrs
+            .push(crate::view_hints::extension(&contract, view, &wire_names)?);
     }
     if let Some(case) = &attr.rename_all {
         item.attrs

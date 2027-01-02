@@ -207,7 +207,7 @@ inventory::submit! {
 #[orca::object(
     args,
     verbatim,
-    description = "Args for [`system_fetch_release_asset`]."
+    description = "Fetch an orca release for another system that cannot download it itself."
 )]
 pub struct FetchReleaseAssetArgs {
     #[orca(optional)]
@@ -347,7 +347,7 @@ fn page_slice<T: Clone>(full: &[T], page: usize, per_page: usize) -> Vec<T> {
     omit_empty,
     args,
     verbatim,
-    description = "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n  - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `host_actions: [clear_dev_source]`\n  - system identity: `hostname`, `fqdn`\n  - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n  - OS package upgrade: `host_actions: [os_packages]`",
+    description = "Update orca and its plugins, or change a system's name, addresses and packages.",
 )]
 pub struct SystemUpdateArgs {
     #[orca(optional)]

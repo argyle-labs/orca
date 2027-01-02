@@ -470,6 +470,21 @@ mod tests {
             .await?;
         voter.wait_for_applied(1, Duration::from_secs(10)).await?;
         voter.client().add_learner(2, member(2)).await?;
+        voter
+            .handler
+            .raft
+            .wait(Some(Duration::from_secs(10)))
+            .metrics(
+                |metrics| {
+                    metrics
+                        .membership_config
+                        .membership()
+                        .get_node(&2)
+                        .is_some()
+                },
+                "the learner is a member",
+            )
+            .await?;
         Ok((voter, learner))
     }
 

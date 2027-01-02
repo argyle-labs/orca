@@ -155,7 +155,7 @@ impl Default for Drain {
     eq,
     default,
     rename_all = "snake_case",
-    description = "The typed per-mount remount policy — the whole engine's behaviour axis in one serde object, replacing the opaque `remount_policy` string."
+    description = "How this mount is moved to another source or remounted when its storage fails or changes."
 )]
 #[orca(default)]
 pub struct RemountPolicy {

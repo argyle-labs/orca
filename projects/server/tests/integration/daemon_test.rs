@@ -278,7 +278,6 @@ mod daemon_signal_tests {
     }
 
     const PASSWORD: &str = "correct horse battery";
-    const NEEDS_A_QUERY: [(&str, u16); 1] = [("/v1/releases", 400)];
 
     #[tokio::test]
     async fn a_fresh_system_answers_every_list_and_every_page_about_itself() {
@@ -287,17 +286,11 @@ mod daemon_signal_tests {
         assert_eq!(status, 200, "{body}");
         let bearer = system.sign_in("root").await;
         let paths = system.readable_paths(&bearer).await;
-        for (path, _) in NEEDS_A_QUERY {
-            assert!(paths.iter().any(|p| p == path), "{path} is not in the spec");
-        }
+        assert!(paths.iter().any(|p| p == "/v1/releases"), "{paths:?}");
         let mut failures = Vec::new();
         for path in paths {
-            let expected = NEEDS_A_QUERY
-                .iter()
-                .find(|(needy, _)| *needy == path)
-                .map_or(200, |(_, status)| *status);
             match system.call("GET", &path, Some(&bearer), None).await {
-                Some((status, _)) if status == expected => {}
+                Some((200, _)) => {}
                 Some((status, body)) => failures.push(format!("{path}: {status} {body}")),
                 None => failures.push(format!("{path}: no answer")),
             }
@@ -305,6 +298,25 @@ mod daemon_signal_tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         let meshes = system.listed("/v1/meshes", &bearer).await;
         assert_eq!(meshes.len(), 1, "{meshes:?}");
+    }
+
+    #[tokio::test]
+    async fn many_requests_at_once_are_all_answered() {
+        let system = FreshSystem::start().await;
+        let (status, body) = system.bootstrap(&system.token(), "root").await;
+        assert_eq!(status, 200, "{body}");
+        let bearer = system.sign_in("root").await;
+        for _ in 0..4 {
+            let answers = futures_util::future::join_all(
+                (0..32).map(|_| system.call("GET", "/v1/users", Some(&bearer), None)),
+            )
+            .await;
+            let refused: Vec<_> = answers
+                .into_iter()
+                .filter(|answer| !matches!(answer, Some((200, _))))
+                .collect();
+            assert!(refused.is_empty(), "{refused:?}");
+        }
     }
 
     #[tokio::test]

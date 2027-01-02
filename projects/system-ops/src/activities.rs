@@ -46,6 +46,7 @@ pub enum ActivityTransition {
     filter(name = ActivityFilter, description = "Which activities a list returns."),
     sort(name = ActivitySortKey, description = "What an activity list is ordered by."),
     resource = "activities",
+    view(group = Overview, order = 3),
     verbs(list, get, patch),
 )]
 pub struct ActivityItem {

@@ -44,6 +44,7 @@ pub struct SecretAccessGrant {
     filter(name = SecretFilter, description = "Filter secrets."),
     sort(name = SecretSortKey, description = "What a list of secrets is ordered by."),
     resource = "secrets",
+    view(group = Access, order = 4),
     verbs(list, get, create, patch, delete, upsert(step_up)),
     sub(reveals = SecretReveal),
 )]

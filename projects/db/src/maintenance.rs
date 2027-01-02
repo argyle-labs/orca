@@ -145,7 +145,8 @@ pub fn incremental_vacuum(conn: &Connection, pages: u32) -> Result<()> {
 }
 
 pub fn vacuum(conn: &Connection) -> Result<()> {
-    conn.execute_batch("VACUUM").context("vacuum")?;
+    conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM")
+        .context("vacuum")?;
     Ok(())
 }
 

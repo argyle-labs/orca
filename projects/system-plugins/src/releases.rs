@@ -1,11 +1,12 @@
 use anyhow::Result;
-use contract::api::Mutation;
+use contract::api::{Finding, Mutation};
 use contract::approval::{ApprovalRequest, NewApproval};
 use contract::paging::{Page, PageParams};
 use contract::release_host::{
     ForgeRelease, ReleaseHost, ReleaseHostSeam, ReleasePromotion, ReleaseQuery, ReleaseStage,
     ReleaseState, promotion_args_hash,
 };
+use contract::remediation::ManualSteps;
 use contract::resource::{NoStore, Query, Resource, ResourceDecl};
 use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;
@@ -61,6 +62,7 @@ impl From<Promotion> for ReleaseStage {
     filter(name = ReleaseFilter, description = "Which releases a list returns."),
     sort(name = ReleaseSortKey, description = "What a release list is ordered by."),
     resource = "releases",
+    view(group = Operations, order = 2, primary = "tag"),
     verbs(list, get, patch),
 )]
 pub struct PluginRelease {
@@ -143,6 +145,50 @@ async fn pending_on(host: &dyn ReleaseHost, repo_url: &str) -> Result<Vec<Plugin
     }
 }
 
+async fn releases_of(
+    repo_url: &str,
+    hosts: &[std::sync::Arc<dyn ReleaseHost>],
+) -> Result<Vec<PluginRelease>> {
+    let answers =
+        futures::future::join_all(hosts.iter().map(|host| pending_on(&**host, repo_url))).await;
+    let mut releases = Vec::new();
+    let mut refusals = Vec::new();
+    for (host, answer) in hosts.iter().zip(answers) {
+        match answer {
+            Ok(found) => releases.extend(found),
+            Err(e) => refusals.push(format!("{}: {e:#}", host.name())),
+        }
+    }
+    if hosts.is_empty() {
+        anyhow::bail!("no release host is registered");
+    }
+    if refusals.len() == hosts.len() {
+        anyhow::bail!("{}", refusals.join("; "));
+    }
+    Ok(releases)
+}
+
+fn configured_repositories() -> Result<Vec<String>> {
+    Ok(system::release_source::configured()?
+        .iter()
+        .map(|source| system::update::repo_web_url(source.api()))
+        .collect())
+}
+
+fn unreadable(repo_url: &str, error: &anyhow::Error) -> Finding {
+    contract::diagnostics::finding(
+        "release-source-unreadable",
+        repo_url,
+        contract::diagnostics::Severity::Warn,
+        format!("The releases of {repo_url} could not be read."),
+        format!("{error:#}"),
+    )
+    .fix(ManualSteps::new("Make the release source readable").step(
+        "Check the release source",
+        "Install the plugin for its forge, and check that this system can reach it and has access.",
+    ))
+}
+
 fn open_approval(host: &str, release: &ForgeRelease, ctx: &ToolCtx) -> Result<ApprovalRequest> {
     let Some(caller) = ctx.verified_caller() else {
         return Err(OrcaError::unauthorized(
@@ -180,17 +226,20 @@ impl Resource for PluginRelease {
     fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
         Box::pin(async move {
             Self::require(contract::resource::Method::List)?;
-            let Some(repo_url) = query.filter.repo_url.clone() else {
-                return Err(OrcaError::invalid_field(
-                    "repoUrl",
-                    "name the repository whose releases to list",
-                ));
+            let hosts = hosts_for(query.filter.host.as_deref())?;
+            let repositories = match &query.filter.repo_url {
+                Some(repo_url) => vec![repo_url.clone()],
+                None => configured_repositories()?,
             };
             let mut releases = Vec::new();
-            for host in hosts_for(query.filter.host.as_deref())? {
-                releases.extend(pending_on(&*host, &repo_url).await?);
+            let mut findings = Vec::new();
+            for repo_url in &repositories {
+                match releases_of(repo_url, &hosts).await {
+                    Ok(found) => releases.extend(found),
+                    Err(e) => findings.push(unreadable(repo_url, &e)),
+                }
             }
-            contract::paging::paged::<Self>(releases, &query)
+            Ok(contract::paging::paged::<Self>(releases, &query)?.with_findings(findings))
         })
     }
 
@@ -302,7 +351,21 @@ mod tests {
         }
 
         fn list_pending(&self, query: ReleaseQuery) -> BoxFuture<'_, Result<Page<ReleaseState>>> {
-            Box::pin(async move { Ok(Page::from_slice(Vec::new(), &query.page)) })
+            Box::pin(async move {
+                if !query.repo_url.starts_with("https://github.com/") {
+                    anyhow::bail!("not a repository of this forge");
+                }
+                let release = ReleaseState {
+                    release: ForgeRelease {
+                        repo_url: query.repo_url.clone(),
+                        tag: "v1.0.0-rc.1".to_owned(),
+                    },
+                    prerelease: true,
+                    draft: false,
+                    assets: 1,
+                };
+                Ok(Page::from_slice(vec![release], &query.page))
+            })
         }
 
         fn promote(&self, promotion: ReleasePromotion) -> BoxFuture<'_, Result<ReleaseState>> {
@@ -367,6 +430,47 @@ mod tests {
                 Ok(id)
             })
             .unwrap()
+    }
+
+    async fn listed(repo_url: Option<&str>) -> Page<PluginRelease> {
+        let filter = ReleaseFilter {
+            host: Some(HOST.to_owned()),
+            repo_url: repo_url.map(str::to_owned),
+            ..ReleaseFilter::default()
+        };
+        let query = Query::<PluginRelease> {
+            cursor: None,
+            limit: None,
+            q: None,
+            filter,
+            sort: None,
+        };
+        PluginRelease::list(query, &anonymous()).await.unwrap()
+    }
+
+    #[test]
+    fn a_list_reads_every_configured_source_and_reports_the_ones_it_cannot() {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("t.db"), || {
+            contract::release_host::register_host(Arc::new(Fixture));
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let page = listed(None).await;
+                    assert_eq!(page.items.len(), 1);
+                    assert!(page.items[0].repo_url.starts_with("https://github.com/"));
+                    assert_eq!(page.findings.len(), 1, "{:?}", page.findings);
+                    let unread = &page.findings[0];
+                    assert!(unread.detail.contains("not a repository of this forge"));
+                    assert!(!unread.remediation.is_empty());
+
+                    let one = listed(Some("https://github.com/o/r")).await;
+                    assert_eq!(one.items[0].repo_url, "https://github.com/o/r");
+                    assert!(one.findings.is_empty());
+                });
+            contract::release_host::deregister_host(HOST);
+        });
     }
 
     #[test]

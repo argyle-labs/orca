@@ -140,7 +140,7 @@ REST: `GET /v1/users/{id}` (`users_get`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `createdAt` | `string` | yes |  |
+| `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `email` | `string or null` | no |  |
 | `id` | `string (uuid)` | yes |  |
 | `invite` | `UserInvite or null` | no | Present while `state` is `invited`. |

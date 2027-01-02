@@ -130,14 +130,13 @@ Read models.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 
 #### Response 200 (`OrcaModel`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `apiKeyMasked` | `string or null` | no | The stored API key, masked; absent when none is stored. |
-| `createdAt` | `string` | yes |  |
+| `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `enabled` | `boolean` | yes |  |
 | `endpoint` | `string or null` | no | The server a local provider is reached at: a URL, or `member://<system-id>:<port>[/<path>]` for a mesh member. For `backend`, the name of the plugin backend that serves the model. |
 | `health` | `Health` | yes | The health carried by every resource: its state and its findings. |
@@ -208,7 +207,6 @@ Delete models; `dryRun` returns the plan.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `dryRun` | query | `boolean` | no |  |
 
 #### Response 200 (`Mutation_for_OrcaModel`)

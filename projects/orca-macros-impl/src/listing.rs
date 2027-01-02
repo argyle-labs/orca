@@ -349,6 +349,7 @@ pub(crate) fn derived(
         patch: None,
         draft: None,
         settings: None,
+        view: None,
     };
     expand(&generated, item)
 }

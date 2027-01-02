@@ -12,6 +12,7 @@ use crate::users::ProfileAccess;
     filter(name = ProfileFilter, description = "Which profiles a list returns."),
     sort(name = ProfileSortKey, description = "What a profile list is ordered by."),
     resource = "profiles",
+    view(group = Access, order = 2),
     verbs(list, get, create, patch, delete),
 )]
 pub struct OrcaProfile {

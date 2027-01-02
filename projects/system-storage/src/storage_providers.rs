@@ -26,6 +26,7 @@ const NEARLY_FULL: u64 = 90;
     filter(name = StorageFilter, description = "Which storage providers a list returns."),
     sort(name = StorageSortKey, description = "What a storage list is ordered by."),
     resource = "storage",
+    view(group = Storage, order = 3, plural = "Storage"),
     verbs(list, get, watch),
 )]
 pub struct StorageItem {

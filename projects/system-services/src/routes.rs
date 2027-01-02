@@ -81,6 +81,7 @@ pub struct RouteProxy {
         no_default
     ),
     resource = "routes",
+    view(group = Network, order = 1),
     verbs(list, get, create, patch, delete, watch),
 )]
 pub struct WorkloadRoute {
