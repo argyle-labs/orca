@@ -2,15 +2,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use db::consistent::{Consensus as _, ConsistentTables, RowOp, TableOp};
-use fleet_config::doc::{DocName, parse_doc};
-use fleet_config::fleet::{FleetFile, MeshStore, StoreReads};
+use fleet_config::fleet::{MeshStore, StoreReads};
 use raft_store::{
     ConsistentStore, MemberRole, Members, MeshNode, NodeConfig, RaftClient, RaftTls, RaftTransport,
     ReadPolicy, RemoteStore,
 };
 use utils::sync::LockExt as _;
 
-const FLEET_DOCUMENT: &str = "fleet.toml";
 const RECONCILE_EVERY: Duration = Duration::from_secs(30);
 const LED_WITHIN: Duration = Duration::from_secs(15);
 const NOT_RUNNING: &str = "orca is not running on this system; start it with `orca daemon`";
@@ -18,24 +16,8 @@ const NOT_RUNNING: &str = "orca is not running on this system; start it with `or
 static ENV: OnceLock<contract::config::OrcaEnv> = OnceLock::new();
 
 fn mesh_store() -> MeshStore {
-    let Some(env) = ENV.get() else {
-        return MeshStore::default();
-    };
-    let db = db::pool::Db::process();
-    let applied = config_source::sync::configured().and_then(|repo| {
-        let git = config_source::sync::open_git(&repo, env)?;
-        db.read(|conn| {
-            config_source::fleet_docs::applied_document(
-                conn,
-                &git,
-                repo.require_signed,
-                FLEET_DOCUMENT,
-            )
-        })
-    });
-    applied
-        .ok()
-        .and_then(|doc| parse_doc::<FleetFile>(DocName(FLEET_DOCUMENT), &doc.text).ok())
+    ENV.get()
+        .and_then(|env| super::fleet_file::applied(env).ok().flatten())
         .and_then(|fleet| fleet.mesh?.store)
         .unwrap_or_default()
 }

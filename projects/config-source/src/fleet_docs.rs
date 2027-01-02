@@ -48,21 +48,32 @@ pub fn applied_document(
     require_signed: bool,
     file: &str,
 ) -> Result<AppliedDocument> {
-    let commit = store::applied_commit(conn)?.context(
-        "this system has applied no config repo commit yet; fleet documents are read from the applied commit",
-    )?;
+    find_applied_document(conn, git, require_signed, file)?.with_context(|| {
+        format!(
+            "this system has applied no config repo commit with {}; fleet documents are read from the applied commit",
+            fleet_document_path(Path::new(""), file).display()
+        )
+    })
+}
+
+pub fn find_applied_document(
+    conn: &Connection,
+    git: &Git<'_>,
+    require_signed: bool,
+    file: &str,
+) -> Result<Option<AppliedDocument>> {
+    let Some(commit) = store::applied_commit(conn)? else {
+        return Ok(None);
+    };
     let path = fleet_document_path(Path::new(""), file);
     let shown = path.display().to_string();
     let tree = git.tree(&commit, crate::pipeline::CONFIG_DIR)?;
     if let Some(problem) = tree.problems.iter().find(|p| Path::new(&p.path) == path) {
         anyhow::bail!("{}: {}", problem.path, problem.message);
     }
-    let text = tree
-        .files
-        .into_iter()
-        .find(|f| f.path == path)
-        .with_context(|| format!("the applied commit {commit} has no {shown}"))?
-        .text;
+    let Some(document) = tree.files.into_iter().find(|f| f.path == path) else {
+        return Ok(None);
+    };
     let introduced_by = git
         .last_change(&commit, &shown)?
         .with_context(|| format!("no commit in the history of {commit} changed {shown}"))?;
@@ -73,12 +84,12 @@ pub fn applied_document(
             .is_some_and(|a| a >= RequiredAuthority::Admin),
         "{shown} was last changed by {introduced_by}, which carries no `admin` authority; change it in a commit signed by a bound signer"
     );
-    Ok(AppliedDocument {
-        text,
+    Ok(Some(AppliedDocument {
+        text: document.text,
         path,
         commit,
         introduced_by,
-    })
+    }))
 }
 
 #[orca::object(

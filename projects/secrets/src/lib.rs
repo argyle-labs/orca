@@ -1,8 +1,10 @@
 pub mod allowed_refs;
 pub mod holders;
+pub mod instances;
 pub mod plugin_columns;
 pub mod refs;
 pub mod reveals;
+pub mod sources;
 pub mod vault_policy;
 pub mod vault_tokens;
 
@@ -362,6 +364,20 @@ pub struct SecretAccessDenied {
     pub plugin: String,
     pub name: String,
     pub op: &'static str,
+    pub why: String,
+}
+
+impl SecretAccessDenied {
+    fn new(plugin: &str, op: &plugin_abi::SecretOp, why: impl Into<String>) -> Self {
+        let denied = Self {
+            plugin: plugin.to_owned(),
+            name: op.subject().into_owned(),
+            op: op.kind(),
+            why: why.into(),
+        };
+        tracing::warn!(plugin = %denied.plugin, secret = %denied.name, op = denied.op, why = %denied.why, "secret access denied");
+        denied
+    }
 }
 
 impl std::fmt::Display for SecretAccessDenied {
@@ -369,8 +385,8 @@ impl std::fmt::Display for SecretAccessDenied {
         f.write_str(&contract::refusal::deny(
             &format!("secret.op/{}", self.op),
             &format!(
-                "plugin '{}' may not touch '{}': outside its namespace and not granted",
-                self.plugin, self.name
+                "plugin '{}' may not touch '{}': {}",
+                self.plugin, self.name, self.why
             ),
         ))
     }
@@ -414,30 +430,21 @@ fn authorize(conn: &Connection, principal: &Principal, op: &plugin_abi::SecretOp
     let Principal::Plugin(plugin) = principal else {
         return Ok(());
     };
-    let name = op.name();
     if !valid_principal(plugin) {
-        tracing::warn!(plugin = %plugin, secret = %name, op = op.kind(), "secret access denied: invalid principal");
-        return Err(SecretAccessDenied {
-            plugin: plugin.clone(),
-            name: name.to_owned(),
-            op: op.kind(),
+        return Err(SecretAccessDenied::new(plugin, op, "invalid principal").into());
+    }
+    let (name, readonly) = match op {
+        SecretOp::Get { name } | SecretOp::Exists { name } => (name, true),
+        SecretOp::Set { name, .. } | SecretOp::Delete { name } => (name, false),
+        SecretOp::InstanceGet { instance, .. } => {
+            return instances::ensure_own(conn, plugin, instance)?
+                .map_err(|why| SecretAccessDenied::new(plugin, op, why).into());
         }
-        .into());
-    }
-    if in_namespace(name, plugin) {
+    };
+    if in_namespace(name, plugin) || (readonly && has_grant(conn, plugin, name)?) {
         return Ok(());
     }
-    let readonly = matches!(op, SecretOp::Get { .. } | SecretOp::Exists { .. });
-    if readonly && has_grant(conn, plugin, name)? {
-        return Ok(());
-    }
-    tracing::warn!(plugin = %plugin, secret = %name, op = op.kind(), "secret access denied");
-    Err(SecretAccessDenied {
-        plugin: plugin.clone(),
-        name: name.to_owned(),
-        op: op.kind(),
-    }
-    .into())
+    Err(SecretAccessDenied::new(plugin, op, "outside its namespace and not granted").into())
 }
 
 pub fn grant(conn: &Connection, holder: &str, secret_name: &str, granted_by: &str) -> Result<bool> {
@@ -545,18 +552,21 @@ pub fn exec_secret_op(
     principal: &Principal,
     op: &plugin_abi::SecretOp,
 ) -> Result<plugin_abi::SecretReply> {
-    exec_secret_op_via(principal, op, |f| f(conn))
+    exec_secret_op_via(principal, op, &|f| f(conn))
 }
 
 enum Prepared {
     Reply(plugin_abi::SecretReply),
     External(SecretRecord),
+    Reference(fleet_config::common::SecretRefDecl),
 }
+
+type ConnScope<'a> = &'a dyn Fn(&dyn Fn(&Connection) -> Result<Prepared>) -> Result<Prepared>;
 
 fn exec_secret_op_via(
     principal: &Principal,
     op: &plugin_abi::SecretOp,
-    with_conn: impl FnOnce(&dyn Fn(&Connection) -> Result<Prepared>) -> Result<Prepared>,
+    with_conn: ConnScope<'_>,
 ) -> Result<plugin_abi::SecretReply> {
     let prepared = with_conn(&|conn| {
         authorize(conn, principal, op)?;
@@ -568,23 +578,32 @@ fn exec_secret_op_via(
             Ok(reply)
         }
         Prepared::External(row) => {
-            let domain = authorize_vault_for(principal, &row)?;
-            let value = utils::reactor::off_async_worker(|| {
-                utils::reactor::block_on(holders::resolve(
-                    &row.backend,
-                    &row.ref_path,
-                    domain.as_ref(),
-                ))
-            })
-            .map_err(|e| {
-                anyhow::anyhow!("secret '{}' (backend '{}'): {e:#}", row.name, row.backend)
-            })?;
-            Ok(plugin_abi::SecretReply {
-                value: Some(value),
-                found: true,
-            })
+            read_external(principal, &row.name, &row.backend, &row.ref_path).map(holding)
+        }
+        Prepared::Reference(reference) => {
+            instances::read(principal, op, &reference, with_conn).map(holding)
         }
     }
+}
+
+const fn holding(value: String) -> plugin_abi::SecretReply {
+    plugin_abi::SecretReply {
+        value: Some(value),
+        found: true,
+    }
+}
+
+fn read_external(
+    principal: &Principal,
+    name: &str,
+    backend: &str,
+    ref_path: &str,
+) -> Result<String> {
+    let domain = authorize_vault_for(principal, backend, ref_path)?;
+    utils::reactor::off_async_worker(|| {
+        utils::reactor::block_on(holders::resolve(backend, ref_path, domain.as_ref()))
+    })
+    .map_err(|e| anyhow::anyhow!("secret '{name}' (backend '{backend}'): {e:#}"))
 }
 
 fn replicate_ref(op: &plugin_abi::SecretOp) -> Result<()> {
@@ -599,13 +618,15 @@ fn replicate_ref(op: &plugin_abi::SecretOp) -> Result<()> {
         }),
         plugin_abi::SecretOp::Get { .. }
         | plugin_abi::SecretOp::Exists { .. }
-        | plugin_abi::SecretOp::Delete { .. } => Ok(()),
+        | plugin_abi::SecretOp::Delete { .. }
+        | plugin_abi::SecretOp::InstanceGet { .. } => Ok(()),
     }
 }
 
 fn authorize_vault_for(
     principal: &Principal,
-    row: &SecretRecord,
+    backend: &str,
+    ref_path: &str,
 ) -> Result<Option<vault_policy::ToolDomain>> {
     let caller = match principal {
         Principal::Core => None,
@@ -615,8 +636,8 @@ fn authorize_vault_for(
             ))
         })?),
     };
-    let policies = vault_policy::load(&row.backend)?;
-    vault_policy::authorize(&row.backend, &policies, &row.ref_path, caller.as_ref())?;
+    let policies = vault_policy::load(backend)?;
+    vault_policy::authorize(backend, &policies, ref_path, caller.as_ref())?;
     Ok(caller)
 }
 
@@ -633,10 +654,7 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
             let value = read_inline_value(&row.name)?.ok_or_else(|| {
                 anyhow::anyhow!("inline secret '{}' has no stored value", row.name)
             })?;
-            SecretReply {
-                value: Some(value),
-                found: true,
-            }
+            holding(value)
         }
         SecretOp::Set {
             name,
@@ -655,6 +673,12 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
             value: None,
             found: delete(conn, name)?,
         },
+        SecretOp::InstanceGet { instance, key } => {
+            let Some(reference) = instances::reference(conn, instance, key)? else {
+                return Ok(Prepared::Reply(SecretReply::default()));
+            };
+            return Ok(Prepared::Reference(reference));
+        }
     };
     Ok(Prepared::Reply(reply))
 }
@@ -710,7 +734,7 @@ pub fn exec_secret_op_pooled(
     principal: &Principal,
     op: &plugin_abi::SecretOp,
 ) -> Result<plugin_abi::SecretReply> {
-    exec_secret_op_via(principal, op, |f| db::pool::with_pooled_or_open(f))
+    exec_secret_op_via(principal, op, &|f| db::pool::with_pooled_or_open(f))
 }
 
 struct ScopedSecrets;
@@ -1165,7 +1189,8 @@ mod tests {
             let op = plugin_abi::SecretOp::Get {
                 name: "cb.tok".into(),
             };
-            let reply = exec_secret_op_via(&Principal::Core, &op, |f| f(&ONE_CONN.lock().unwrap()));
+            let reply =
+                exec_secret_op_via(&Principal::Core, &op, &|f| f(&ONE_CONN.lock().unwrap()));
             tx.send(reply.map(|r| r.value)).unwrap();
         });
         let value = rx
