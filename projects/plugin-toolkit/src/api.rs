@@ -5,6 +5,7 @@ use utils::json::JsonRpcValue;
 
 use crate::capsink::{CapError, cap_route};
 
+#[cfg(any(test, all(feature = "tools", feature = "endpoints")))]
 pub(crate) const PLANNED_MARKER: &str = "\u{1e}api_call_planned\u{1e}";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
