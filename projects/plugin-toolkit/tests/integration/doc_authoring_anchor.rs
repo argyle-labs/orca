@@ -66,6 +66,9 @@ impl InstanceConfig for DocAnchorConfig {
     const PLUGIN: &'static str = "doc_anchor";
 }
 
+type Connection = PluginInstance<DocAnchorConfig>;
+type Password = Secret<String>;
+
 #[test]
 fn documented_symbols_exist() {
     let _: fn(&str, &str) -> plugin_toolkit::abi::BackendDef =
@@ -80,10 +83,8 @@ fn documented_symbols_exist() {
         "resolve"
     );
 
-    let _: fn(&PluginInstance<DocAnchorConfig>, &str) -> Result<Secret<String>> =
-        PluginInstance::secret;
-    let _: fn(&PluginInstance<DocAnchorConfig>, &str) -> Result<Option<Secret<String>>> =
-        PluginInstance::optional_secret;
+    let _: fn(&Connection, &str) -> Result<Password> = Connection::secret;
+    let _: fn(&Connection, &str) -> Result<Option<Password>> = Connection::optional_secret;
 
     let _client = plugin_toolkit::client::Client::new();
 }
