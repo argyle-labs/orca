@@ -15,7 +15,7 @@ clap = { workspace = true }
 orca = { workspace = true }
 contract = { workspace = true }
 db = { workspace = true, default-features = true }
-graphql = { workspace = true, default-features = true }
+graphql = { workspace = true, features = ["http", "introspection", "shopify"] }
 openapi = { workspace = true }
 secrets = { workspace = true }
 dispatch = { workspace = true }
