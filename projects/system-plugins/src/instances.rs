@@ -123,35 +123,70 @@ fn validate_config(plugin: &str, config: &ConfigJson) -> Result<()> {
         ));
     };
     let schema = declared.schema()?;
-    refuse_inline_secrets(config, &schema, "")?;
     let defs = schema
         .get("$defs")
         .cloned()
         .unwrap_or_else(|| ConfigJson::Object(serde_json::Map::new()));
+    let mut root = Vec::new();
+    composed(&schema, &defs, &mut root);
+    refuse_inline_secrets(config, &root, &defs, "")?;
     wire::json_validate::validate(config, &schema, &defs)
         .map_err(|errs| OrcaError::invalid_field("config", errs.join("; ")))
 }
 
-static NO_SCHEMA: ConfigJson = ConfigJson::Null;
+const COMPOSITION: [&str; 3] = ["allOf", "anyOf", "oneOf"];
 
-fn refuse_inline_secrets(config: &ConfigJson, schema: &ConfigJson, at: &str) -> Result<()> {
+fn composed<'a>(schema: &'a ConfigJson, defs: &'a ConfigJson, found: &mut Vec<&'a ConfigJson>) {
+    if found.iter().any(|seen| std::ptr::eq(*seen, schema)) {
+        return;
+    }
+    found.push(schema);
+    if let Some(target) = schema
+        .get("$ref")
+        .and_then(ConfigJson::as_str)
+        .and_then(|r| wire::json_validate::resolve_ref(r, defs))
+    {
+        composed(target, defs, found);
+    }
+    for member in COMPOSITION
+        .iter()
+        .filter_map(|keyword| schema.get(keyword)?.as_array())
+        .flatten()
+    {
+        composed(member, defs, found);
+    }
+}
+
+fn marks_secret(declared: &ConfigJson) -> bool {
+    declared.get("x-orca-secret") == Some(&ConfigJson::Bool(true))
+        || declared.get("format").and_then(ConfigJson::as_str) == Some("password")
+}
+
+fn refuse_inline_secrets(
+    config: &ConfigJson,
+    schemas: &[&ConfigJson],
+    defs: &ConfigJson,
+    at: &str,
+) -> Result<()> {
     let Some(fields) = config.as_object() else {
         return Ok(());
     };
     for (key, value) in fields {
-        let declared = schema
-            .get("properties")
-            .and_then(|p| p.get(key))
-            .unwrap_or(&NO_SCHEMA);
+        let mut declared = Vec::new();
+        for property in schemas.iter().filter_map(|s| s.get("properties")?.get(key)) {
+            composed(property, defs, &mut declared);
+        }
         let path = if at.is_empty() {
             key.clone()
         } else {
             format!("{at}.{key}")
         };
-        if scrub::is_sensitive_key(key)
-            || declared.get("x-orca-secret") == Some(&ConfigJson::Bool(true))
-            || declared.get("format").and_then(ConfigJson::as_str) == Some("password")
-        {
+        let secret = if declared.is_empty() {
+            scrub::is_sensitive_key(key)
+        } else {
+            declared.iter().any(|d| marks_secret(d))
+        };
+        if secret {
             return Err(OrcaError::invalid_field(
                 "config",
                 format!(
@@ -159,7 +194,22 @@ fn refuse_inline_secrets(config: &ConfigJson, schema: &ConfigJson, at: &str) -> 
                 ),
             ));
         }
-        refuse_inline_secrets(value, declared, &path)?;
+        refuse_inline_secrets(value, &declared, defs, &path)?;
+    }
+    Ok(())
+}
+
+fn validate_secrets(plugin: &str, secrets: &InstanceSecrets) -> Result<()> {
+    for (key, reference) in secrets {
+        let refused = |why: String| OrcaError::invalid_field("secrets", format!("`{key}`: {why}"));
+        let local = ::secrets::sources::is_local(reference.source.as_deref())
+            .map_err(|e| refused(format!("{e:#}")))?;
+        let path = reference.path.as_str();
+        if local && path.split('/').next() != Some(plugin) {
+            return Err(refused(format!(
+                "a local secret of a `{plugin}` instance has the path `{plugin}/<instance>/<field>`, not `{path}`"
+            )));
+        }
     }
     Ok(())
 }
@@ -296,6 +346,7 @@ impl Resource for Instance {
                 updated_at: now,
             };
             validate_config(&instance.plugin, &instance.config)?;
+            validate_secrets(&instance.plugin, &instance.secrets)?;
             if ctx.dry_run() {
                 return Ok(plan(
                     Self::TOOLS.create.name,
@@ -330,6 +381,7 @@ impl Resource for Instance {
                 instance.config = config;
             }
             if let Some(secrets) = changes.secrets {
+                validate_secrets(&instance.plugin, &secrets)?;
                 instance.secrets = secrets;
             }
             if let Some(enabled) = changes.enabled {
@@ -369,6 +421,9 @@ impl Resource for Instance {
 }
 
 #[cfg(test)]
+mod secret_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -377,13 +432,13 @@ mod tests {
 
     use super::*;
 
-    fn ctx() -> ToolCtx {
+    pub(super) fn ctx() -> ToolCtx {
         ToolCtx::new(Arc::new(contract::config::Config::under(
             std::path::Path::new("/tmp"),
         )))
     }
 
-    fn in_db(test: impl AsyncFnOnce()) {
+    pub(super) fn in_db(test: impl AsyncFnOnce()) {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("t.db"), || {
             db::consistent::testing::solo();
@@ -401,21 +456,43 @@ mod tests {
                     db::config_store::register_schema(
                         conn,
                         &schema_noun("gamma"),
-                        r#"{"type":"object","properties":{"url":{"type":"string"},"api_token":{"type":"string"},"login":{"type":"string","format":"password"}}}"#,
+                        r##"{
+                            "type": "object",
+                            "properties": {
+                                "url": { "type": "string" },
+                                "token_id": { "type": "string" },
+                                "tokenId": { "type": "string" },
+                                "token_hook_url": { "type": "string" },
+                                "login": { "type": "string", "format": "password" },
+                                "marked": { "$ref": "#/$defs/Marked" },
+                                "nested": { "anyOf": [{ "$ref": "#/$defs/Nested" }, { "type": "null" }] }
+                            },
+                            "$defs": {
+                                "Marked": { "type": "string", "x-orca-secret": true },
+                                "Nested": {
+                                    "type": "object",
+                                    "properties": {
+                                        "token_id": { "type": "string" },
+                                        "marked": { "$ref": "#/$defs/Marked" }
+                                    }
+                                }
+                            }
+                        }"##,
                         &[],
                         RequiredAuthority::Admin,
                     )?;
                     Ok(())
                 })
                 .unwrap();
-            tokio::runtime::Builder::new_current_thread()
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
                 .build()
                 .unwrap()
                 .block_on(test());
         });
     }
 
-    fn draft(plugin: &str, name: &str, config: ConfigJson) -> InstanceDraft {
+    pub(super) fn draft(plugin: &str, name: &str, config: ConfigJson) -> InstanceDraft {
         InstanceDraft {
             plugin: plugin.to_owned(),
             name: name.to_owned(),
@@ -541,8 +618,11 @@ mod tests {
     fn a_plaintext_secret_in_config_is_refused() {
         in_db(async || {
             for config in [
-                serde_json::json!({ "url": "x", "api_token": "hunter2" }),
+                serde_json::json!({ "url": "x", "token": "hunter2" }),
                 serde_json::json!({ "url": "x", "login": "hunter2" }),
+                serde_json::json!({ "url": "x", "marked": "hunter2" }),
+                serde_json::json!({ "url": "x", "nested": { "token": "hunter2" } }),
+                serde_json::json!({ "url": "x", "nested": { "marked": "hunter2" } }),
             ] {
                 let err = Instance::create(draft("gamma", "g", config), &ctx())
                     .await
@@ -550,6 +630,22 @@ mod tests {
                     .to_string();
                 assert!(err.contains("secrets"), "{err}");
             }
+        });
+    }
+
+    #[test]
+    fn a_declared_field_that_is_not_marked_secret_is_plain_config() {
+        in_db(async || {
+            let config = serde_json::json!({
+                "url": "x",
+                "token_id": "root@pam!orca",
+                "tokenId": "root@pam!orca",
+                "token_hook_url": "https://example.test/hook",
+                "nested": { "token_id": "root@pam!orca" },
+            });
+            Instance::create(draft("gamma", "g", config), &ctx())
+                .await
+                .unwrap();
         });
     }
 }

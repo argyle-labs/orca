@@ -565,6 +565,8 @@ fn cap_sink<S: Read + Write + 'static>(
                             plugin_proto::HTTP_TIMEOUT,
                             plugin_proto::HTTP_CONNECT,
                             plugin_proto::HTTP_PIN_MISMATCH,
+                            plugin_proto::SECRET_DENIED,
+                            plugin_proto::SECRET_SOURCE_UNREADABLE,
                         ]
                         .contains(k)
                     }) {

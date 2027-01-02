@@ -53,6 +53,8 @@ pub const HTTP_TIMEOUT: &str = "http_timeout";
 pub const HTTP_CONNECT: &str = "http_connect";
 pub const HTTP_PIN_MISMATCH: &str = "http_pin_mismatch";
 pub const HTTP_BODY_TOO_LARGE: &str = "http_body_too_large";
+pub const SECRET_DENIED: &str = "secret_denied";
+pub const SECRET_SOURCE_UNREADABLE: &str = "secret_source_unreadable";
 
 #[orca_macros::object(no_schema, eq, verbatim)]
 #[orca(deny_unknown_fields)]

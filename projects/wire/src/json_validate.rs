@@ -167,7 +167,8 @@ fn validate_sub(
     checker.errs.is_empty()
 }
 
-fn resolve_ref<'a>(r: &str, defs: &'a JsonSchemaDoc) -> Option<&'a JsonSchemaDoc> {
+#[must_use]
+pub fn resolve_ref<'a>(r: &str, defs: &'a JsonSchemaDoc) -> Option<&'a JsonSchemaDoc> {
     let leaf = r.rsplit('/').next()?;
     defs.get(leaf)
 }

@@ -149,6 +149,16 @@ impl std::fmt::Display for HttpCapError {
 
 impl std::error::Error for HttpCapError {}
 
+pub(crate) fn error_kind(e: &anyhow::Error) -> Option<&'static str> {
+    if e.is::<secrets::SecretAccessDenied>() {
+        return Some(plugin_proto::SECRET_DENIED);
+    }
+    if e.is::<secrets::instances::SecretSourceUnreadable>() {
+        return Some(plugin_proto::SECRET_SOURCE_UNREADABLE);
+    }
+    e.downcast_ref::<HttpCapError>()?.kind
+}
+
 fn api_call_reply(outcome: spec::surfaces::Outcome) -> Result<JsonRpcValue> {
     match outcome {
         spec::surfaces::Outcome::Response(value) => Ok(value),

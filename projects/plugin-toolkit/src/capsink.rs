@@ -40,6 +40,38 @@ impl std::fmt::Display for HttpTransportError {
 
 impl std::error::Error for HttpTransportError {}
 
+#[derive(Debug)]
+pub(crate) struct CapError {
+    cap: String,
+    pub(crate) kind: Option<String>,
+    pub(crate) message: String,
+}
+
+impl CapError {
+    fn new(cap: &str, e: &str) -> Self {
+        let (kind, message) = split_kind(e);
+        Self {
+            cap: cap.to_owned(),
+            kind: kind.map(str::to_owned),
+            message: message.to_owned(),
+        }
+    }
+}
+
+impl std::fmt::Display for CapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "capability {}: {}", self.cap, self.message)
+    }
+}
+
+impl std::error::Error for CapError {}
+
+fn split_kind(e: &str) -> (Option<&str>, &str) {
+    e.strip_prefix(ERROR_KIND_MARKER)
+        .and_then(|rest| rest.split_once(ERROR_KIND_MARKER))
+        .map_or((None, e), |(kind, message)| (Some(kind), message))
+}
+
 pub type CapSink = Box<dyn FnMut(&str, &str) -> std::result::Result<String, String>>;
 
 pub type CapStreamSink = Box<
@@ -98,7 +130,7 @@ pub(crate) fn cap_route(cap: &str, op_json: &str) -> Option<Result<String>> {
     CAP_SINK.with(|c| {
         c.borrow_mut()
             .as_mut()
-            .map(|sink| sink(cap, op_json).map_err(|e| anyhow!("capability {cap}: {e}")))
+            .map(|sink| sink(cap, op_json).map_err(|e| CapError::new(cap, &e).into()))
     })
 }
 
@@ -142,16 +174,13 @@ pub fn http_request(req: &HttpRequest) -> Result<HttpResponse> {
 }
 
 fn http_error(e: &str) -> anyhow::Error {
-    let kinded = e
-        .strip_prefix(ERROR_KIND_MARKER)
-        .and_then(|rest| rest.split_once(ERROR_KIND_MARKER));
-    match kinded {
-        Some((kind, message)) => HttpTransportError {
+    match split_kind(e) {
+        (Some(kind), message) => HttpTransportError {
             kind: kind.to_owned(),
             message: format!("capability http.request: {message}"),
         }
         .into(),
-        None => anyhow!("capability http.request: {e}"),
+        (None, message) => anyhow!("capability http.request: {message}"),
     }
 }
 

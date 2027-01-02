@@ -302,10 +302,7 @@ fn cap_reply(cap_id: u64, result: Result<JsonRpcValue>) -> Result<Frame> {
             ok: false,
             value: JsonRpcValue::Null,
             error: Some(e.to_string()),
-            error_kind: e
-                .downcast_ref::<capability::HttpCapError>()
-                .and_then(|h| h.kind)
-                .map(Into::into),
+            error_kind: capability::error_kind(&e).map(Into::into),
         },
     })
 }
