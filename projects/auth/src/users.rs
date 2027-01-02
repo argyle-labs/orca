@@ -121,6 +121,7 @@ impl std::fmt::Debug for UserInvite {
     filter(name = UserFilter, description = "Which users a list returns."),
     sort(name = UserSortKey, description = "What a user list is ordered by."),
     resource = "users",
+    view(group = Access, order = 1),
     verbs(list, get, create, patch(step_up), delete(step_up)),
     sub(
         tokens = UserTokenSecret,
@@ -181,6 +182,7 @@ pub struct UserProvisioning {
 #[orca::object(
     description = "Whether a sign-up is open to this caller, and why.",
     resource = "signup",
+    view(nav = false),
     singleton,
     verbs(get)
 )]

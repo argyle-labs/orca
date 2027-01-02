@@ -83,6 +83,7 @@ pub struct TopologyEdge {
     filter(name = TopologyFilter, description = "Which topology nodes a list returns."),
     sort(name = TopologySortKey, description = "What a topology list is ordered by."),
     resource = "topology",
+    view(group = Overview, order = 1, plural = "Topology"),
     verbs(list, get, watch),
 )]
 pub struct TopologyNode {

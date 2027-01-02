@@ -59,6 +59,7 @@ pub enum SessionKind {
     omit_empty,
     description = "A signed-in session: who it is, how it was signed in and when it expires. It is addressed as `current`.",
     resource = "sessions",
+    view(nav = false),
     verbs(create, get, patch, delete),
     sub(step_up = SessionStepUp, second_factor = SessionSecondFactor, password = SessionPassword)
 )]

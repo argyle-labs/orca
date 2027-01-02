@@ -4,54 +4,36 @@ use crate::resource::Method;
 use crate::roles::satisfies;
 
 pub const VIEW_EXTENSION: &str = "x-orca-view";
-pub const NAV_EXTENSION: &str = "x-orca-nav";
 pub const VIEWS_SCHEMA_VERSION: u32 = 1;
-pub const DEFAULT_ORDER: u32 = 100;
-pub const MAX_COLUMNS: usize = 6;
+pub const UNORDERED: u32 = u32::MAX;
+const INITIALISMS: [&str; 15] = [
+    "CI", "CA", "ID", "IP", "URL", "DNS", "VLAN", "TTL", "SSH", "TLS", "CPU", "GPU", "MAC", "API",
+    "UUID",
+];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SectionHint {
-    pub name: &'static str,
-    pub fields: &'static [&'static str],
+#[orca_macros::object(copy, eq, ord, rename_all = "kebab-case")]
+pub enum NavGroupKey {
+    Overview,
+    Systems,
+    Network,
+    Storage,
+    Home,
+    Media,
+    Access,
+    Operations,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[orca_macros::object(eq, default, omit_empty)]
 pub struct ViewHints {
-    pub type_name: &'static str,
-    pub label: Option<&'static str>,
-    pub plural: Option<&'static str>,
-    pub description: Option<&'static str>,
-    pub icon: Option<&'static str>,
-    pub group: Option<&'static str>,
+    pub label: Option<String>,
+    pub plural: Option<String>,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+    pub group: Option<NavGroupKey>,
     pub order: Option<u32>,
-    pub primary: Option<&'static str>,
-    pub status: Option<&'static str>,
-    pub columns: &'static [&'static str],
-    pub sections: &'static [SectionHint],
-    pub hidden: &'static [&'static str],
-}
-
-impl ViewHints {
-    pub const NONE: Self = Self {
-        type_name: "",
-        label: None,
-        plural: None,
-        description: None,
-        icon: None,
-        group: None,
-        order: None,
-        primary: None,
-        status: None,
-        columns: &[],
-        sections: &[],
-        hidden: &[],
-    };
-}
-
-impl Default for ViewHints {
-    fn default() -> Self {
-        Self::NONE
-    }
+    pub nav: Option<bool>,
+    pub primary: Option<String>,
+    pub key: Option<String>,
 }
 
 #[orca_macros::object(copy, eq, ord, rename_all = "kebab-case")]
@@ -182,16 +164,43 @@ pub struct VerbAccess {
 }
 
 #[orca_macros::object(partial_eq)]
+pub struct ViewAction {
+    pub name: String,
+    pub title: String,
+    #[orca(optional)]
+    pub description: Option<String>,
+    pub path: String,
+    pub access: VerbAccess,
+    pub form: Vec<ViewField>,
+    pub plannable: bool,
+}
+
+#[orca_macros::object(eq)]
+pub struct ViewRelated {
+    pub name: String,
+    pub title: String,
+    #[orca(optional)]
+    pub description: Option<String>,
+    pub path: String,
+    pub access: VerbAccess,
+    pub many: bool,
+    pub columns: Vec<ViewColumn>,
+    pub sections: Vec<ViewSection>,
+}
+
+#[orca_macros::object(partial_eq)]
 pub struct ResourceView {
     pub version: u32,
     pub resource: String,
+    pub path: String,
     pub label: String,
     pub plural: String,
     #[orca(optional)]
     pub description: Option<String>,
     #[orca(optional)]
     pub icon: Option<String>,
-    pub group: String,
+    pub nav: bool,
+    pub group: NavGroupKey,
     pub order: u32,
     pub singleton: bool,
     pub primary: String,
@@ -202,6 +211,8 @@ pub struct ResourceView {
     #[orca(default, skip_if = "BTreeMap::is_empty")]
     pub forms: BTreeMap<ViewVerb, Vec<ViewField>>,
     pub verbs: BTreeMap<ViewVerb, VerbAccess>,
+    pub actions: Vec<ViewAction>,
+    pub related: Vec<ViewRelated>,
     #[orca(optional)]
     pub status: Option<StatusMapping>,
 }
@@ -210,6 +221,10 @@ impl ResourceView {
     #[must_use]
     pub fn for_role(mut self, role: &str) -> Option<Self> {
         self.verbs.retain(|_, access| satisfies(role, &access.role));
+        self.actions
+            .retain(|action| satisfies(role, &action.access.role));
+        self.related
+            .retain(|related| satisfies(role, &related.access.role));
         let verbs = &self.verbs;
         self.forms.retain(|verb, _| verbs.contains_key(verb));
         let readable = verbs.contains_key(&ViewVerb::List) || verbs.contains_key(&ViewVerb::Get);
@@ -219,7 +234,8 @@ impl ResourceView {
 
 #[orca_macros::object(eq)]
 pub struct NavGroup {
-    pub name: String,
+    pub name: NavGroupKey,
+    pub title: String,
     pub resources: Vec<String>,
 }
 
@@ -267,8 +283,8 @@ pub fn json_schema() -> schemars::Schema {
 
 #[must_use]
 pub fn nav<'v>(views: impl IntoIterator<Item = &'v ResourceView>) -> Vec<NavGroup> {
-    let mut ordered: Vec<&ResourceView> = views.into_iter().collect();
-    ordered.sort_by(|a, b| (&a.group, a.order, &a.label).cmp(&(&b.group, b.order, &b.label)));
+    let mut ordered: Vec<&ResourceView> = views.into_iter().filter(|view| view.nav).collect();
+    ordered.sort_by(|a, b| (a.group, a.order, &a.label).cmp(&(b.group, b.order, &b.label)));
     let mut groups: Vec<NavGroup> = Vec::new();
     for view in ordered {
         match groups.last_mut() {
@@ -276,7 +292,8 @@ pub fn nav<'v>(views: impl IntoIterator<Item = &'v ResourceView>) -> Vec<NavGrou
                 group.resources.push(view.resource.clone());
             }
             _ => groups.push(NavGroup {
-                name: view.group.clone(),
+                name: view.group,
+                title: title_case(view.group.as_str()),
                 resources: vec![view.resource.clone()],
             }),
         }
@@ -284,53 +301,47 @@ pub fn nav<'v>(views: impl IntoIterator<Item = &'v ResourceView>) -> Vec<NavGrou
     groups
 }
 
-#[must_use]
-pub fn humanize(key: &str) -> String {
-    let mut words: Vec<String> = Vec::new();
-    let mut word = String::new();
-    let mut previous_lower = false;
-    for c in key.chars() {
-        let boundary = c == '_' || c == '-' || c == ' ' || c == '.';
-        if boundary || (c.is_uppercase() && previous_lower) {
-            if !word.is_empty() {
-                words.push(std::mem::take(&mut word));
+fn words(key: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for ch in key.chars() {
+        if ch == '_' || ch == '-' || ch == '.' || ch == ' ' {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
             }
-            previous_lower = false;
-            if boundary {
-                continue;
-            }
+        } else if ch.is_uppercase() && !current.is_empty() {
+            out.push(std::mem::take(&mut current));
+            current.extend(ch.to_lowercase());
+        } else {
+            current.extend(ch.to_lowercase());
         }
-        previous_lower = c.is_lowercase() || c.is_ascii_digit();
-        word.extend(c.to_lowercase());
     }
-    if !word.is_empty() {
-        words.push(word);
+    if !current.is_empty() {
+        out.push(current);
     }
-    let sentence = words.join(" ");
-    let mut chars = sentence.chars();
+    out
+}
+
+fn title_word(word: &str) -> String {
+    if let Some(initialism) = INITIALISMS
+        .iter()
+        .find(|initialism| initialism.eq_ignore_ascii_case(word))
+    {
+        return (*initialism).to_owned();
+    }
+    let mut chars = word.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })
 }
 
 #[must_use]
-pub fn pluralize(label: &str) -> String {
-    let lower = label.to_ascii_lowercase();
-    let consonant_y = lower.ends_with('y')
-        && !lower.ends_with("ay")
-        && !lower.ends_with("ey")
-        && !lower.ends_with("oy")
-        && !lower.ends_with("uy");
-    if consonant_y && let Some(stem) = label.strip_suffix(['y', 'Y']) {
-        format!("{stem}ies")
-    } else if ["s", "x", "z", "ch", "sh"]
+pub fn title_case(key: &str) -> String {
+    words(key)
         .iter()
-        .any(|end| lower.ends_with(end))
-    {
-        format!("{label}es")
-    } else {
-        format!("{label}s")
-    }
+        .map(|word| title_word(word))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -338,13 +349,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_read_as_sentences() {
-        assert_eq!(humanize("StorageMount"), "Storage mount");
-        assert_eq!(humanize("createdAt"), "Created at");
-        assert_eq!(humanize("storage-mounts"), "Storage mounts");
-        assert_eq!(pluralize("Policy"), "Policies");
-        assert_eq!(pluralize("Lamp"), "Lamps");
-        assert_eq!(pluralize("Box"), "Boxes");
+    fn titles_capitalize_words_and_known_initialisms() {
+        assert_eq!(title_case("serviceInstance"), "Service Instance");
+        assert_eq!(title_case("storage-mounts"), "Storage Mounts");
+        assert_eq!(title_case("ci-runner"), "CI Runner");
+        assert_eq!(title_case("rotate_ca"), "Rotate CA");
+        assert_eq!(title_case("consumerUnitId"), "Consumer Unit ID");
+        assert_eq!(title_case("identity"), "Identity");
     }
 
     #[test]

@@ -43,6 +43,7 @@ impl ModelProvider {
     filter(name = ModelFilter, description = "Which models a list returns."),
     sort(name = ModelSortKey, description = "What a model list is ordered by."),
     resource = "models",
+    view(group = Systems, order = 4),
     verbs(list, get, create, patch, delete),
 )]
 pub struct OrcaModel {

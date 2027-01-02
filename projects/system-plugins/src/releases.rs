@@ -61,6 +61,7 @@ impl From<Promotion> for ReleaseStage {
     filter(name = ReleaseFilter, description = "Which releases a list returns."),
     sort(name = ReleaseSortKey, description = "What a release list is ordered by."),
     resource = "releases",
+    view(group = Operations, order = 2),
     verbs(list, get, patch),
 )]
 pub struct PluginRelease {

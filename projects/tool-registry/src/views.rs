@@ -2,19 +2,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use contract::resource::Method;
 use contract::view::{
-    FieldConstraints, FieldWidget, ResourceView, Severity, StatusMapping, VIEW_EXTENSION,
-    VIEWS_SCHEMA_VERSION, VerbAccess, ViewColumn, ViewField, ViewSection, ViewVerb, ViewsDocument,
+    FieldConstraints, FieldWidget, NavGroupKey, ResourceView, Severity, StatusMapping, UNORDERED,
+    VIEW_EXTENSION, VIEWS_SCHEMA_VERSION, VerbAccess, ViewAction, ViewColumn, ViewField, ViewHints,
+    ViewRelated, ViewSection, ViewVerb, ViewsDocument, title_case,
 };
 use schemars::Schema;
 use utils::json::JsonSchemaDoc;
 
-use crate::resource::{RestRoute, rest_routes, watch_route};
+use crate::resource::{
+    ID_FIELD, OpenApiDocument, OpenApiOperation, RestRoute, rest_routes, watch_route,
+};
 
 const COMPONENTS: &str = "#/components/schemas/";
 const PRIMARY_CANDIDATES: [&str; 5] = ["name", "title", "label", "hostname", "id"];
 const STATUS_CANDIDATES: [&str; 5] = ["status", "state", "health", "phase", "severity"];
 const MAX_COLUMNS: usize = 6;
-const DEFAULT_GROUP: &str = "general";
+const V1_PREFIX: &str = "/v1/";
 
 type ComponentSchemas = BTreeMap<String, Schema>;
 
@@ -38,41 +41,6 @@ fn non_null<'s>(schemas: &'s ComponentSchemas, value: &'s JsonSchemaDoc) -> &'s 
                 .find(|alt| alt.get("type").and_then(JsonSchemaDoc::as_str) != Some("null"))
         })
         .map_or(value, |alt| deref(schemas, alt))
-}
-
-fn words(key: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for ch in key.chars() {
-        if ch == '_' || ch == '-' || ch == '.' || ch == ' ' {
-            if !current.is_empty() {
-                out.push(std::mem::take(&mut current));
-            }
-        } else if ch.is_uppercase() && !current.is_empty() {
-            out.push(std::mem::take(&mut current));
-            current.extend(ch.to_lowercase());
-        } else {
-            current.extend(ch.to_lowercase());
-        }
-    }
-    if !current.is_empty() {
-        out.push(current);
-    }
-    out
-}
-
-#[must_use]
-pub fn title_case(key: &str) -> String {
-    words(key)
-        .into_iter()
-        .map(|word| {
-            let mut chars = word.chars();
-            chars.next().map_or_else(String::new, |first| {
-                first.to_uppercase().chain(chars).collect()
-            })
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 #[must_use]
@@ -241,12 +209,58 @@ fn is_timestamp(key: &str) -> bool {
     )
 }
 
+fn is_scalar(schemas: &ComponentSchemas, value: &JsonSchemaDoc) -> bool {
+    match widget(schemas, value) {
+        FieldWidget::Number | FieldWidget::Toggle | FieldWidget::Select => true,
+        FieldWidget::Text => types(non_null(schemas, value)).contains("string"),
+        FieldWidget::Timestamp | FieldWidget::Secret | FieldWidget::List | FieldWidget::Object => {
+            false
+        }
+    }
+}
+
+fn variants<'s>(schemas: &'s ComponentSchemas, value: &'s JsonSchemaDoc) -> Vec<Object<'s>> {
+    let value = deref(schemas, value);
+    value
+        .get("anyOf")
+        .or_else(|| value.get("oneOf"))
+        .and_then(JsonSchemaDoc::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|alt| !types(alt).contains("null"))
+        .map(|alt| object(schemas, alt))
+        .collect()
+}
+
+fn scalar_fields<'s>(
+    schemas: &'s ComponentSchemas,
+    value: &'s JsonSchemaDoc,
+) -> Vec<(&'s str, &'s JsonSchemaDoc)> {
+    let mut first = object(schemas, value).properties;
+    first.retain(|(_, v)| is_scalar(schemas, v));
+    let variants = variants(schemas, value);
+    let shared: Vec<_> = first
+        .iter()
+        .copied()
+        .filter(|(key, _)| {
+            variants.iter().all(|variant| {
+                variant
+                    .properties
+                    .iter()
+                    .any(|(k, v)| k == key && is_scalar(schemas, v))
+            })
+        })
+        .collect();
+    if shared.is_empty() { first } else { shared }
+}
+
 fn columns(
     schemas: &ComponentSchemas,
-    item: &Object<'_>,
+    value: &JsonSchemaDoc,
     primary: &str,
     status: Option<&str>,
 ) -> Vec<ViewColumn> {
+    let item = object(schemas, value);
     let column = |key: &str, value: &JsonSchemaDoc| ViewColumn {
         key: key.to_owned(),
         title: title_case(key),
@@ -273,6 +287,11 @@ fn columns(
     }
     for (k, v) in &item.properties {
         if is_timestamp(k) || matches!(widget(schemas, v), FieldWidget::Timestamp) {
+            push(k, v, &mut picked);
+        }
+    }
+    if picked.is_empty() {
+        for (k, v) in scalar_fields(schemas, value) {
             push(k, v, &mut picked);
         }
     }
@@ -345,15 +364,23 @@ fn status(schemas: &ComponentSchemas, item: &Object<'_>) -> Option<StatusMapping
     })
 }
 
+fn operation<'d>(route: &RestRoute, doc: &'d OpenApiDocument) -> Option<&'d OpenApiOperation> {
+    doc.paths.get(route.path)?.get(route.method.http().as_str())
+}
+
+fn primary(item: &Object<'_>) -> String {
+    PRIMARY_CANDIDATES
+        .iter()
+        .find(|c| item.properties.iter().any(|(k, _)| k == *c))
+        .map_or_else(|| ID_FIELD.to_owned(), |c| (*c).to_owned())
+}
+
 fn response_item<'s>(
     schemas: &'s ComponentSchemas,
     route: &RestRoute,
-    doc: &'s crate::resource::OpenApiDocument,
+    doc: &'s OpenApiDocument,
 ) -> Option<&'s JsonSchemaDoc> {
-    let op = doc
-        .paths
-        .get(route.path)?
-        .get(route.method.http().as_str())?;
+    let op = operation(route, doc)?;
     let out = deref(
         schemas,
         op.responses
@@ -382,12 +409,9 @@ fn response_item<'s>(
 fn request_body<'s>(
     schemas: &'s ComponentSchemas,
     route: &RestRoute,
-    doc: &'s crate::resource::OpenApiDocument,
+    doc: &'s OpenApiDocument,
 ) -> Option<&'s JsonSchemaDoc> {
-    let op = doc
-        .paths
-        .get(route.path)?
-        .get(route.method.http().as_str())?;
+    let op = operation(route, doc)?;
     Some(deref(
         schemas,
         op.request_body
@@ -400,56 +424,150 @@ fn request_body<'s>(
     ))
 }
 
-fn overrides(item: &JsonSchemaDoc) -> serde_json::Map<String, JsonSchemaDoc> {
+fn overrides(item: &JsonSchemaDoc) -> ViewHints {
     item.get(VIEW_EXTENSION)
-        .and_then(JsonSchemaDoc::as_object)
-        .cloned()
+        .and_then(|hints| serde_json::from_value(hints.clone()).ok())
         .unwrap_or_default()
 }
 
-fn text(over: &serde_json::Map<String, JsonSchemaDoc>, key: &str) -> Option<String> {
-    over.get(key)
-        .and_then(JsonSchemaDoc::as_str)
-        .map(str::to_owned)
+fn form(schemas: &ComponentSchemas, route: &RestRoute, doc: &OpenApiDocument) -> Vec<ViewField> {
+    let Some(body) = request_body(schemas, route, doc) else {
+        return Vec::new();
+    };
+    let body = object(schemas, body);
+    body.properties
+        .iter()
+        .filter(|(k, _)| *k != contract::plan::DRY_RUN_FIELD && !(route.item && *k == ID_FIELD))
+        .map(|(k, v)| field(schemas, k, v, body.required.contains(k)))
+        .collect()
 }
 
 fn forms(
     schemas: &ComponentSchemas,
     routes: &[&RestRoute],
-    doc: &crate::resource::OpenApiDocument,
+    doc: &OpenApiDocument,
 ) -> BTreeMap<ViewVerb, Vec<ViewField>> {
-    let form: Vec<ViewField> = routes
+    routes
         .iter()
-        .find(|r| r.method == Method::Create)
-        .and_then(|r| request_body(schemas, r, doc))
-        .map(|body| {
-            let body = object(schemas, body);
-            body.properties
-                .iter()
-                .filter(|(k, _)| *k != contract::plan::DRY_RUN_FIELD)
-                .map(|(k, v)| field(schemas, k, v, body.required.contains(k)))
-                .collect()
-        })
-        .unwrap_or_default();
-    (!form.is_empty())
-        .then_some((ViewVerb::Create, form))
-        .into_iter()
+        .filter(|r| matches!(r.method, Method::Create | Method::Patch | Method::Upsert))
+        .map(|r| (ViewVerb::of(r.method), form(schemas, r, doc)))
+        .filter(|(_, form)| !form.is_empty())
         .collect()
+}
+
+fn access(route: &RestRoute) -> VerbAccess {
+    VerbAccess {
+        role: route.requirement.role.to_owned(),
+        step_up: route.needs.step_up,
+        second_factor: route.needs.second_factor,
+    }
+}
+
+struct SubRoute {
+    name: String,
+    title: String,
+    description: Option<String>,
+}
+
+fn description(value: &JsonSchemaDoc) -> Option<String> {
+    value
+        .get("description")
+        .and_then(JsonSchemaDoc::as_str)
+        .map(str::to_owned)
+}
+
+fn sub_route(route: &RestRoute, described_by: Option<&JsonSchemaDoc>) -> SubRoute {
+    let name = route.path.rsplit('/').next().unwrap_or(route.path);
+    SubRoute {
+        name: name.to_owned(),
+        title: title_case(name),
+        description: described_by.and_then(description),
+    }
+}
+
+fn plannable(route: &RestRoute, doc: &OpenApiDocument) -> bool {
+    operation(route, doc).is_some_and(|op| {
+        op.parameters
+            .iter()
+            .any(|p| p.name == contract::plan::DRY_RUN_FIELD)
+    })
+}
+
+fn actions(
+    schemas: &ComponentSchemas,
+    subs: &[&RestRoute],
+    doc: &OpenApiDocument,
+) -> Vec<ViewAction> {
+    let mut actions: Vec<ViewAction> = subs
+        .iter()
+        .filter(|r| r.method == Method::Create)
+        .map(|r| {
+            let SubRoute {
+                name,
+                title,
+                description,
+            } = sub_route(r, request_body(schemas, r, doc));
+            ViewAction {
+                name,
+                title,
+                description,
+                path: r.path.to_owned(),
+                access: access(r),
+                form: form(schemas, r, doc),
+                plannable: plannable(r, doc),
+            }
+        })
+        .collect();
+    actions.sort_by(|a, b| a.name.cmp(&b.name));
+    actions
+}
+
+fn related(
+    schemas: &ComponentSchemas,
+    subs: &[&RestRoute],
+    doc: &OpenApiDocument,
+) -> Vec<ViewRelated> {
+    let empty = JsonSchemaDoc::Object(serde_json::Map::new());
+    let mut related: Vec<ViewRelated> = subs
+        .iter()
+        .filter(|r| matches!(r.method, Method::List | Method::Get))
+        .map(|r| {
+            let response = response_item(schemas, r, doc);
+            let SubRoute {
+                name,
+                title,
+                description,
+            } = sub_route(r, response);
+            let value = response.unwrap_or(&empty);
+            let item = object(schemas, value);
+            let many = r.method == Method::List;
+            let (columns, sections) = if many {
+                let status = status(schemas, &item).map(|s| s.field);
+                let columns = columns(schemas, value, &primary(&item), status.as_deref());
+                (columns, Vec::new())
+            } else {
+                (Vec::new(), sections(schemas, &item))
+            };
+            ViewRelated {
+                name,
+                title,
+                description,
+                path: r.path.to_owned(),
+                access: access(r),
+                many,
+                columns,
+                sections,
+            }
+        })
+        .collect();
+    related.sort_by(|a, b| a.name.cmp(&b.name));
+    related
 }
 
 fn verbs(routes: &[&RestRoute]) -> BTreeMap<ViewVerb, VerbAccess> {
     let mut verbs: BTreeMap<ViewVerb, VerbAccess> = routes
         .iter()
-        .map(|r| {
-            (
-                ViewVerb::of(r.method),
-                VerbAccess {
-                    role: r.requirement.role.to_owned(),
-                    step_up: r.needs.step_up,
-                    second_factor: r.needs.second_factor,
-                },
-            )
-        })
+        .map(|r| (ViewVerb::of(r.method), access(r)))
         .collect();
     if let Some(list) = routes
         .iter()
@@ -470,7 +588,8 @@ fn verbs(routes: &[&RestRoute]) -> BTreeMap<ViewVerb, VerbAccess> {
 fn resource_view(
     resource: &str,
     routes: &[&RestRoute],
-    doc: &crate::resource::OpenApiDocument,
+    subs: &[&RestRoute],
+    doc: &OpenApiDocument,
 ) -> ResourceView {
     let schemas = &doc.components.schemas;
     let empty = JsonSchemaDoc::Object(serde_json::Map::new());
@@ -481,82 +600,59 @@ fn resource_view(
     let item_value = read
         .and_then(|r| response_item(schemas, r, doc))
         .unwrap_or(&empty);
-    let over = overrides(item_value);
+    let hints = overrides(item_value);
     let item = object(schemas, item_value);
-    let label = text(&over, "label").unwrap_or_else(|| {
-        title_case(&singular_of(
-            resource.rsplit('.').next().unwrap_or(resource),
-        ))
-    });
-    let primary = text(&over, "primary").unwrap_or_else(|| {
-        PRIMARY_CANDIDATES
-            .iter()
-            .find(|c| item.properties.iter().any(|(k, _)| k == *c))
-            .map_or_else(|| "id".to_owned(), |c| (*c).to_owned())
-    });
+    let last_segment = resource.rsplit('.').next().unwrap_or(resource);
+    let label = hints
+        .label
+        .unwrap_or_else(|| title_case(&singular_of(last_segment)));
+    let primary = hints.primary.unwrap_or_else(|| primary(&item));
     let status = status(schemas, &item);
-    let forms = forms(schemas, routes, doc);
-    let verbs = verbs(routes);
     ResourceView {
         version: VIEWS_SCHEMA_VERSION,
-        key: text(&over, "key"),
+        key: hints.key,
         resource: resource.to_owned(),
-        plural: text(&over, "plural").unwrap_or_else(|| plural_of(&label)),
-        description: text(&over, "description").or_else(|| {
-            item_value
-                .get("description")
-                .and_then(JsonSchemaDoc::as_str)
-                .map(str::to_owned)
-        }),
-        icon: Some(text(&over, "icon").unwrap_or_else(|| {
-            resource
-                .split('.')
-                .next_back()
-                .unwrap_or(resource)
-                .to_owned()
-        })),
-        group: text(&over, "group").unwrap_or_else(|| {
-            resource
-                .split_once('.')
-                .map_or_else(|| DEFAULT_GROUP.to_owned(), |(group, _)| group.to_owned())
-        }),
-        order: over
-            .get("order")
-            .and_then(JsonSchemaDoc::as_u64)
-            .and_then(|o| u32::try_from(o).ok())
-            .unwrap_or(u32::MAX),
+        path: format!("{V1_PREFIX}{resource}"),
+        plural: hints.plural.unwrap_or_else(|| plural_of(&label)),
+        description: hints.description.or_else(|| description(item_value)),
+        icon: Some(hints.icon.unwrap_or_else(|| last_segment.to_owned())),
+        nav: hints.nav.unwrap_or(true),
+        group: hints.group.unwrap_or(NavGroupKey::Operations),
+        order: hints.order.unwrap_or(UNORDERED),
         singleton: routes.iter().all(|r| !r.item)
             && !routes.iter().any(|r| r.method == Method::List),
         columns: columns(
             schemas,
-            &item,
+            item_value,
             &primary,
             status.as_ref().map(|s| s.field.as_str()),
         ),
         sections: sections(schemas, &item),
         primary,
-        forms,
-        verbs,
+        forms: forms(schemas, routes, doc),
+        verbs: verbs(routes),
+        actions: actions(schemas, subs, doc),
+        related: related(schemas, subs, doc),
         status,
         label,
     }
 }
 
 #[must_use]
-pub fn views_of(doc: &crate::resource::OpenApiDocument, routes: &[&RestRoute]) -> ViewsDocument {
+pub fn views_of(doc: &OpenApiDocument, routes: &[&RestRoute]) -> ViewsDocument {
     let mut by_resource: BTreeMap<&str, Vec<&RestRoute>> = BTreeMap::new();
-    for route in routes.iter().filter(|route| route.is_own()) {
+    for route in routes {
         by_resource.entry(route.resource).or_default().push(route);
     }
-    ViewsDocument::of(
-        by_resource
-            .into_iter()
-            .map(|(resource, routes)| resource_view(resource, &routes, doc)),
-    )
+    ViewsDocument::of(by_resource.into_iter().filter_map(|(resource, routes)| {
+        let (own, subs): (Vec<&RestRoute>, Vec<&RestRoute>) =
+            routes.into_iter().partition(|route| route.is_own());
+        (!own.is_empty()).then(|| resource_view(resource, &own, &subs, doc))
+    }))
 }
 
 #[must_use]
-pub fn views(doc: &crate::resource::OpenApiDocument) -> ViewsDocument {
+pub fn views(doc: &OpenApiDocument) -> ViewsDocument {
     let routes: Vec<&RestRoute> = rest_routes().collect();
     views_of(doc, &routes)
 }
@@ -564,15 +660,14 @@ pub fn views(doc: &crate::resource::OpenApiDocument) -> ViewsDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contract::view::ViewVerb;
     use serde_json::json;
 
     fn schema(value: JsonSchemaDoc) -> Schema {
         Schema::try_from(value).expect("schema")
     }
 
-    fn document(item: JsonSchemaDoc) -> crate::resource::OpenApiDocument {
-        let mut doc: crate::resource::OpenApiDocument = crate::resource::openapi();
+    fn document(item: JsonSchemaDoc) -> OpenApiDocument {
+        let mut doc: OpenApiDocument = crate::resource::openapi();
         doc.components
             .schemas
             .insert("Widget".to_owned(), schema(item));
@@ -586,6 +681,25 @@ mod tests {
                     "replicas": {"type": "integer", "minimum": 1, "maximum": 9},
                     "dryRun": {"type": "boolean"}
                 }
+            })),
+        );
+        doc.components.schemas.insert(
+            "RestoreDraft".to_owned(),
+            schema(json!({
+                "type": "object",
+                "description": "Which snapshot to restore.",
+                "required": ["id", "snapshot"],
+                "properties": {
+                    "id": {"type": "string"},
+                    "snapshot": {"type": "string"}
+                }
+            })),
+        );
+        doc.components.schemas.insert(
+            "RestorePage".to_owned(),
+            schema(json!({
+                "type": "object",
+                "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Widget"}}}
             })),
         );
         doc
@@ -609,7 +723,7 @@ mod tests {
         item
     }
 
-    fn widget_document(item: JsonSchemaDoc) -> crate::resource::OpenApiDocument {
+    fn widget_document(item: JsonSchemaDoc) -> OpenApiDocument {
         let mut doc = document(item);
         let get = doc
             .paths
@@ -618,18 +732,28 @@ mod tests {
             .next()
             .cloned()
             .expect("an operation to clone");
-        let mut get_op = get.clone();
-        get_op
-            .responses
-            .get_mut("200")
-            .expect("200")
-            .content
-            .values_mut()
-            .for_each(|m| {
-                m.schema = crate::resource::reference("Widget");
-            });
-        let create_op = |body: &str| {
+        let answers = |component: &str| {
             let mut op = get.clone();
+            for media in op
+                .responses
+                .get_mut("200")
+                .expect("200")
+                .content
+                .values_mut()
+            {
+                media.schema = crate::resource::reference(component);
+            }
+            op
+        };
+        let accepts = |body: &str| {
+            let mut op = get.clone();
+            op.parameters = vec![crate::resource::OpenApiParameter {
+                name: contract::plan::DRY_RUN_FIELD.to_owned(),
+                location: "query".to_owned(),
+                required: false,
+                description: None,
+                schema: Schema::from(true),
+            }];
             op.request_body = Some(crate::resource::OpenApiBody {
                 required: true,
                 content: BTreeMap::from([(
@@ -639,17 +763,29 @@ mod tests {
                     },
                 )]),
             });
-            BTreeMap::from([("post".to_owned(), op)])
+            op
         };
-        doc.paths
-            .insert("/v1/fleet.widgets".to_owned(), create_op("WidgetDraft"));
+        doc.paths.insert(
+            "/v1/fleet.widgets".to_owned(),
+            BTreeMap::from([("post".to_owned(), accepts("WidgetDraft"))]),
+        );
         doc.paths.insert(
             "/v1/fleet.widgets/{id}/restore".to_owned(),
-            create_op("Widget"),
+            BTreeMap::from([
+                ("post".to_owned(), accepts("RestoreDraft")),
+                ("get".to_owned(), answers("RestorePage")),
+            ]),
+        );
+        doc.paths.insert(
+            "/v1/fleet.widgets/{id}/manifest".to_owned(),
+            BTreeMap::from([("get".to_owned(), answers("Widget"))]),
         );
         doc.paths.insert(
             "/v1/fleet.widgets/{id}".to_owned(),
-            BTreeMap::from([("get".to_owned(), get_op)]),
+            BTreeMap::from([
+                ("get".to_owned(), answers("Widget")),
+                ("patch".to_owned(), accepts("WidgetDraft")),
+            ]),
         );
         doc
     }
@@ -694,8 +830,54 @@ mod tests {
             "fleet.widgets.restore.create",
             Method::Create,
             "/v1/fleet.widgets/{id}/restore",
-            "write",
+            "super-admin",
         )
+    }
+
+    fn restores_route() -> RestRoute {
+        widget_route(
+            "fleet.widgets.restore.list",
+            Method::List,
+            "/v1/fleet.widgets/{id}/restore",
+            "read",
+        )
+    }
+
+    fn manifest_route() -> RestRoute {
+        widget_route(
+            "fleet.widgets.manifest.get",
+            Method::Get,
+            "/v1/fleet.widgets/{id}/manifest",
+            "admin",
+        )
+    }
+
+    fn patch_route() -> RestRoute {
+        widget_route(
+            "fleet.widgets.patch",
+            Method::Patch,
+            "/v1/fleet.widgets/{id}",
+            "admin",
+        )
+    }
+
+    fn view_with_subs() -> ResourceView {
+        views_of(
+            &widget_document(widget_item(&json!({}))),
+            &[
+                &get_route(),
+                &restores_route(),
+                &restore_route(),
+                &manifest_route(),
+            ],
+        )
+        .views
+        .remove("fleet.widgets")
+        .expect("widget view")
+    }
+
+    fn keys(form: &[ViewField]) -> Vec<&str> {
+        form.iter().map(|f| f.key.as_str()).collect()
     }
 
     fn view_of(item: JsonSchemaDoc) -> ResourceView {
@@ -714,11 +896,169 @@ mod tests {
         assert_eq!(own_first, sub_first);
         let view = &own_first.views["fleet.widgets"];
         assert_eq!(view.verbs[&ViewVerb::Create].role, "admin");
-        let form: Vec<&str> = view.forms[&ViewVerb::Create]
+        assert_eq!(keys(&view.forms[&ViewVerb::Create]), ["name", "replicas"]);
+    }
+
+    #[test]
+    fn a_sub_route_that_posts_and_lists_is_an_action_and_related() {
+        let view = view_with_subs();
+        assert_eq!(view.path, "/v1/fleet.widgets");
+        let [restore] = view.actions.as_slice() else {
+            panic!("expected one action, got {:?}", view.actions);
+        };
+        assert_eq!(restore.name, "restore");
+        assert_eq!(restore.title, "Restore");
+        assert_eq!(restore.path, "/v1/fleet.widgets/{id}/restore");
+        assert_eq!(restore.access.role, "super-admin");
+        assert_eq!(keys(&restore.form), ["snapshot"]);
+        assert!(restore.plannable);
+        assert_eq!(
+            restore.description.as_deref(),
+            Some("Which snapshot to restore.")
+        );
+        let [manifest, restores] = view.related.as_slice() else {
+            panic!("expected two related entries, got {:?}", view.related);
+        };
+        assert_eq!(manifest.name, "manifest");
+        assert!(!manifest.many && manifest.columns.is_empty() && !manifest.sections.is_empty());
+        assert_eq!(restores.name, "restore");
+        assert_eq!(restores.path, restore.path);
+        assert_eq!(restores.description.as_deref(), Some("A widget."));
+        assert!(restores.many && restores.sections.is_empty());
+        let columns: Vec<&str> = restores.columns.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(columns, ["id", "name", "status", "updatedAt"]);
+    }
+
+    fn column_keys(item: &JsonSchemaDoc) -> Vec<String> {
+        columns(&ComponentSchemas::new(), item, "id", None)
+            .into_iter()
+            .map(|column| column.key)
+            .collect()
+    }
+
+    #[test]
+    fn an_item_with_no_known_field_lists_its_scalars() {
+        let item = json!({"type": "object", "properties": {
+            "peer": {"type": "string"},
+            "token": {"type": "string", "x-orca-secret": true},
+            "ports": {"type": "array"},
+            "ttl": {"type": ["integer", "null"]},
+            "via": {"type": "boolean"}
+        }});
+        assert_eq!(column_keys(&item), ["peer", "ttl", "via"]);
+    }
+
+    #[test]
+    fn a_union_lists_the_scalars_its_variants_share_or_its_first_variants() {
+        let variant = |fields: &[&str]| {
+            let properties: serde_json::Map<String, JsonSchemaDoc> = fields
+                .iter()
+                .map(|field| ((*field).to_owned(), json!({"type": "string"})))
+                .collect();
+            json!({"type": "object", "properties": properties})
+        };
+        let sharing = json!({"anyOf": [variant(&["host", "mode"]), variant(&["mode", "size"])]});
+        assert_eq!(column_keys(&sharing), ["mode"]);
+        let apart = json!({"anyOf": [variant(&["host", "mode"]), variant(&["size"])]});
+        assert_eq!(column_keys(&apart), ["host", "mode"]);
+    }
+
+    #[test]
+    fn a_role_keeps_only_the_actions_and_related_entries_it_satisfies() {
+        let names = |role: &str| {
+            let view = view_with_subs().for_role(role).expect("readable");
+            let actions: Vec<String> = view.actions.into_iter().map(|a| a.name).collect();
+            let related: Vec<String> = view.related.into_iter().map(|r| r.name).collect();
+            (actions, related)
+        };
+        assert_eq!(names("read"), (vec![], vec!["restore".to_owned()]));
+        assert_eq!(
+            names("super-admin"),
+            (
+                vec!["restore".to_owned()],
+                vec!["manifest".to_owned(), "restore".to_owned()]
+            )
+        );
+    }
+
+    #[test]
+    fn a_patch_route_gets_a_form() {
+        let doc = widget_document(widget_item(&json!({})));
+        let document = views_of(&doc, &[&get_route(), &patch_route()]);
+        let view = &document.views["fleet.widgets"];
+        assert_eq!(keys(&view.forms[&ViewVerb::Patch]), ["name", "replicas"]);
+    }
+
+    #[test]
+    fn a_view_out_of_nav_stays_in_views() {
+        let document = |nav: bool| {
+            let item = widget_item(&json!({VIEW_EXTENSION: {"nav": nav}}));
+            views_of(&widget_document(item), &[&get_route()])
+        };
+        assert_eq!(document(true).nav[0].resources, ["fleet.widgets"]);
+        let hidden = document(false);
+        assert!(hidden.nav.is_empty());
+        assert!(hidden.views.contains_key("fleet.widgets"));
+    }
+
+    #[test]
+    fn nav_orders_declared_views_first_then_the_rest_by_label() {
+        let named = |resource: &str, group: NavGroupKey, order: u32| ResourceView {
+            resource: resource.to_owned(),
+            label: title_case(resource),
+            group,
+            order,
+            ..view_of(widget_item(&json!({})))
+        };
+        let document = ViewsDocument::of([
+            named("zebra", NavGroupKey::Operations, UNORDERED),
+            named("apple", NavGroupKey::Operations, UNORDERED),
+            named("plugins", NavGroupKey::Operations, 1),
+            named("mounts", NavGroupKey::Storage, 2),
+        ]);
+        let groups: Vec<(NavGroupKey, &str, Vec<&str>)> = document
+            .nav
             .iter()
-            .map(|f| f.key.as_str())
+            .map(|g| {
+                (
+                    g.name,
+                    g.title.as_str(),
+                    g.resources.iter().map(String::as_str).collect(),
+                )
+            })
             .collect();
-        assert_eq!(form, ["name", "replicas"]);
+        assert_eq!(
+            groups,
+            [
+                (NavGroupKey::Storage, "Storage", vec!["mounts"]),
+                (
+                    NavGroupKey::Operations,
+                    "Operations",
+                    vec!["plugins", "apple", "zebra"]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn hints_declared_on_a_type_reach_its_schema() {
+        #[orca_macros::object(view(group = Storage, order = 3, plural = "Gadgetry"))]
+        struct Gadget {
+            id: String,
+        }
+        let gadget = Gadget {
+            id: "g1".to_owned(),
+        };
+        assert_eq!(gadget.id, "g1");
+        assert_eq!(
+            overrides(schemars::schema_for!(Gadget).as_value()),
+            ViewHints {
+                group: Some(NavGroupKey::Storage),
+                order: Some(3),
+                plural: Some("Gadgetry".to_owned()),
+                ..ViewHints::default()
+            }
+        );
     }
 
     #[test]
@@ -732,7 +1072,9 @@ mod tests {
         let view = view_of(widget_item(&json!({})));
         assert_eq!(view.label, "Widget");
         assert_eq!(view.plural, "Widgets");
-        assert_eq!(view.group, "fleet");
+        assert_eq!(view.group, NavGroupKey::Operations);
+        assert_eq!(view.order, UNORDERED);
+        assert!(view.nav);
         assert_eq!(view.icon.as_deref(), Some("widgets"));
         assert_eq!(view.primary, "name");
         assert_eq!(view.description.as_deref(), Some("A widget."));
@@ -762,12 +1104,12 @@ mod tests {
     #[test]
     fn object_overrides_replace_the_conventions() {
         let view = view_of(widget_item(&json!({
-            VIEW_EXTENSION: {"label": "Gadget", "icon": "cog", "group": "tools", "order": 2, "primary": "id"}
+            VIEW_EXTENSION: {"label": "Gadget", "icon": "cog", "group": "storage", "order": 2, "primary": "id"}
         })));
         assert_eq!(view.label, "Gadget");
         assert_eq!(view.plural, "Gadgets");
         assert_eq!(view.icon.as_deref(), Some("cog"));
-        assert_eq!(view.group, "tools");
+        assert_eq!(view.group, NavGroupKey::Storage);
         assert_eq!(view.order, 2);
         assert_eq!(view.primary, "id");
     }
@@ -788,7 +1130,6 @@ mod tests {
 
     #[test]
     fn labels_and_plurals_follow_the_type_name() {
-        assert_eq!(title_case("serviceInstance"), "Service Instance");
         assert_eq!(plural_of("Policy"), "Policies");
         assert_eq!(plural_of("Key"), "Keys");
         assert_eq!(singular_of("policies"), "policy");

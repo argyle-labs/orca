@@ -2,43 +2,83 @@
   "version": 1,
   "nav": [
     {
-      "name": "general",
+      "name": "overview",
+      "title": "Overview",
       "resources": [
-        "accounts",
-        "activities",
+        "topology",
         "alerts",
-        "approvals",
-        "areas",
-        "automations",
-        "backups",
-        "certs",
-        "ci-runners",
-        "dev",
-        "devices",
-        "disk-guard",
-        "hardening-policies",
+        "activities",
+        "approvals"
+      ]
+    },
+    {
+      "name": "systems",
+      "title": "Systems",
+      "resources": [
+        "systems",
+        "workloads",
         "instances",
-        "meshes",
-        "models",
-        "mounts",
-        "networks",
-        "plugins",
-        "profiles",
-        "releases",
+        "models"
+      ]
+    },
+    {
+      "name": "network",
+      "title": "Network",
+      "resources": [
         "routes",
+        "networks",
         "rules",
+        "certs"
+      ]
+    },
+    {
+      "name": "storage",
+      "title": "Storage",
+      "resources": [
+        "shares",
+        "mounts",
+        "storage",
+        "backups"
+      ]
+    },
+    {
+      "name": "home",
+      "title": "Home",
+      "resources": [
+        "devices",
+        "areas",
+        "automations"
+      ]
+    },
+    {
+      "name": "media",
+      "title": "Media",
+      "resources": [
+        "titles"
+      ]
+    },
+    {
+      "name": "access",
+      "title": "Access",
+      "resources": [
+        "users",
+        "profiles",
+        "accounts",
         "secrets",
         "secret-holders",
-        "sessions",
-        "settings",
-        "shares",
-        "signup",
-        "storage",
-        "systems",
-        "titles",
-        "topology",
-        "users",
-        "workloads"
+        "meshes"
+      ]
+    },
+    {
+      "name": "operations",
+      "title": "Operations",
+      "resources": [
+        "plugins",
+        "releases",
+        "ci-runners",
+        "hardening-policies",
+        "disk-guard",
+        "settings"
       ]
     }
   ],
@@ -46,18 +86,20 @@
     "accounts": {
       "version": 1,
       "resource": "accounts",
+      "path": "/v1/accounts",
       "label": "Account",
       "plural": "Accounts",
       "description": "A login on a unit, backed by an orca secret no other account uses. A credential value is never returned.",
       "icon": "accounts",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "access",
+      "order": 3,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -136,7 +178,7 @@
         "create": [
           {
             "key": "unitId",
-            "title": "Unit Id",
+            "title": "Unit ID",
             "widget": "text",
             "required": true,
             "constraints": {
@@ -204,10 +246,51 @@
           },
           {
             "key": "ownerUserId",
-            "title": "Owner User Id",
+            "title": "Owner User ID",
             "widget": "text",
             "required": false,
             "description": "The orca user this app login belongs to. Owning it is the authority to reveal or rotate it through `users/{id}/credentials`. Only an `app_user` account can have an owner.",
+            "constraints": {
+              "format": "uuid"
+            }
+          }
+        ],
+        "patch": [
+          {
+            "key": "clearOwner",
+            "title": "Clear Owner",
+            "widget": "toggle",
+            "required": false,
+            "description": "Take this app login away from its owner.",
+            "constraints": {}
+          },
+          {
+            "key": "roles",
+            "title": "Roles",
+            "widget": "list",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "enabled",
+            "title": "Enabled",
+            "widget": "toggle",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "tags",
+            "title": "Tags",
+            "widget": "list",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "ownerUserId",
+            "title": "Owner User ID",
+            "widget": "text",
+            "required": false,
+            "description": "Hand this app login to another orca user.",
             "constraints": {
               "format": "uuid"
             }
@@ -237,6 +320,163 @@
           "role": "admin"
         }
       },
+      "actions": [
+        {
+          "name": "holders",
+          "title": "Holders",
+          "description": "A unit that holds the account's credential in a provider setting.",
+          "path": "/v1/accounts/{id}/holders",
+          "access": {
+            "role": "super-admin"
+          },
+          "form": [
+            {
+              "key": "consumerUnitId",
+              "title": "Consumer Unit ID",
+              "widget": "text",
+              "required": true,
+              "constraints": {
+                "format": "uuid"
+              }
+            },
+            {
+              "key": "provider",
+              "title": "Provider",
+              "widget": "text",
+              "required": true,
+              "constraints": {}
+            },
+            {
+              "key": "setting",
+              "title": "Setting",
+              "widget": "text",
+              "required": true,
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "recover",
+          "title": "Recover",
+          "path": "/v1/accounts/{id}/recover",
+          "access": {
+            "role": "super-admin"
+          },
+          "form": [],
+          "plannable": true
+        },
+        {
+          "name": "rotate",
+          "title": "Rotate",
+          "path": "/v1/accounts/{id}/rotate",
+          "access": {
+            "role": "super-admin"
+          },
+          "form": [],
+          "plannable": true
+        },
+        {
+          "name": "unbind",
+          "title": "Unbind",
+          "description": "The holder binding to forget. The unit's setting is not changed.",
+          "path": "/v1/accounts/{id}/unbind",
+          "access": {
+            "role": "super-admin"
+          },
+          "form": [
+            {
+              "key": "consumerUnitId",
+              "title": "Consumer Unit ID",
+              "widget": "text",
+              "required": true,
+              "constraints": {
+                "format": "uuid"
+              }
+            },
+            {
+              "key": "setting",
+              "title": "Setting",
+              "widget": "text",
+              "required": true,
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "verify",
+          "title": "Verify",
+          "path": "/v1/accounts/{id}/verify",
+          "access": {
+            "role": "admin"
+          },
+          "form": [],
+          "plannable": true
+        }
+      ],
+      "related": [
+        {
+          "name": "holders",
+          "title": "Holders",
+          "path": "/v1/accounts/{id}/holders",
+          "access": {
+            "role": "admin"
+          },
+          "many": true,
+          "columns": [
+            {
+              "key": "createdAt",
+              "title": "Created At",
+              "widget": "timestamp",
+              "priority": 0
+            }
+          ],
+          "sections": []
+        },
+        {
+          "name": "rotations",
+          "title": "Rotations",
+          "path": "/v1/accounts/{id}/rotations",
+          "access": {
+            "role": "admin"
+          },
+          "many": true,
+          "columns": [
+            {
+              "key": "id",
+              "title": "ID",
+              "widget": "text",
+              "priority": 0
+            },
+            {
+              "key": "status",
+              "title": "Status",
+              "widget": "select",
+              "priority": 1
+            },
+            {
+              "key": "step",
+              "title": "Step",
+              "widget": "select",
+              "priority": 2
+            },
+            {
+              "key": "startedAt",
+              "title": "Started At",
+              "widget": "timestamp",
+              "priority": 3
+            },
+            {
+              "key": "updatedAt",
+              "title": "Updated At",
+              "widget": "timestamp",
+              "priority": 4
+            }
+          ],
+          "sections": []
+        }
+      ],
       "status": {
         "field": "state",
         "severities": {
@@ -248,18 +488,20 @@
     "activities": {
       "version": 1,
       "resource": "activities",
+      "path": "/v1/activities",
       "label": "Activity",
       "plural": "Activities",
       "description": "Something waiting on a person: an action a blocked call raised, or a plan a dry run recorded.",
       "icon": "activities",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "overview",
+      "order": 3,
       "singleton": false,
       "primary": "id",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -343,6 +585,42 @@
           ]
         }
       ],
+      "forms": {
+        "patch": [
+          {
+            "key": "confirmation",
+            "title": "Confirmation",
+            "widget": "text",
+            "required": false,
+            "description": "Completing a plan: the phrase its `confirmation` asks for, when it is `typed`.",
+            "constraints": {}
+          },
+          {
+            "key": "state",
+            "title": "State",
+            "widget": "text",
+            "required": false,
+            "description": "Where a patch moves an activity.",
+            "constraints": {}
+          },
+          {
+            "key": "values",
+            "title": "Values",
+            "widget": "list",
+            "required": false,
+            "description": "Completing an action: the plain values it asks for, as `name=value`.",
+            "constraints": {}
+          },
+          {
+            "key": "secretValues",
+            "title": "Secret Values",
+            "widget": "secret",
+            "required": false,
+            "description": "Completing an action: the secret values it asks for, as `name=value`. Never returned or stored in a plan.",
+            "constraints": {}
+          }
+        ]
+      },
       "verbs": {
         "list": {
           "role": "any"
@@ -360,6 +638,8 @@
           "role": "any"
         }
       },
+      "actions": [],
+      "related": [],
       "status": {
         "field": "state",
         "severities": {
@@ -372,18 +652,20 @@
     "alerts": {
       "version": 1,
       "resource": "alerts",
+      "path": "/v1/alerts",
       "label": "Alert",
       "plural": "Alerts",
       "description": "An alert: something orca or an external source raised, until it is dismissed or suppressed.",
       "icon": "alerts",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "overview",
+      "order": 2,
       "singleton": false,
       "primary": "title",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -537,12 +819,30 @@
           },
           {
             "key": "userId",
-            "title": "User Id",
+            "title": "User ID",
             "widget": "text",
             "required": false,
             "constraints": {
               "format": "uuid"
             }
+          }
+        ],
+        "patch": [
+          {
+            "key": "state",
+            "title": "State",
+            "widget": "text",
+            "required": false,
+            "description": "Lifecycle state.",
+            "constraints": {}
+          },
+          {
+            "key": "remediate",
+            "title": "Remediate",
+            "widget": "toggle",
+            "required": false,
+            "description": "Plan the alert's automatic remediation; apply the returned plan with `activities.patch`.",
+            "constraints": {}
           }
         ]
       },
@@ -566,6 +866,8 @@
           "role": "admin"
         }
       },
+      "actions": [],
+      "related": [],
       "status": {
         "field": "severity",
         "severities": {
@@ -579,18 +881,20 @@
     "approvals": {
       "version": 1,
       "resource": "approvals",
+      "path": "/v1/approvals",
       "label": "Approval",
       "plural": "Approvals",
       "description": "A request to run a high-risk action, decided by someone other than its requester.",
       "icon": "approvals",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "overview",
+      "order": 4,
       "singleton": false,
       "primary": "id",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -617,6 +921,23 @@
           ]
         }
       ],
+      "forms": {
+        "patch": [
+          {
+            "key": "decision",
+            "title": "Decision",
+            "widget": "select",
+            "required": false,
+            "description": "The decision a patch records.",
+            "constraints": {
+              "options": [
+                "approve",
+                "deny"
+              ]
+            }
+          }
+        ]
+      },
       "verbs": {
         "list": {
           "role": "any"
@@ -636,6 +957,8 @@
           "role": "any"
         }
       },
+      "actions": [],
+      "related": [],
       "status": {
         "field": "state",
         "severities": {
@@ -650,18 +973,20 @@
     "areas": {
       "version": 1,
       "resource": "areas",
+      "path": "/v1/areas",
       "label": "Area",
       "plural": "Areas",
       "description": "A home, a floor or a room, linked to the area it is in by `parentId`. Writing one applies it through every registered area provider.",
       "icon": "areas",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "home",
+      "order": 2,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -731,6 +1056,39 @@
             "description": "The parent's name; an empty value removes it.",
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "parent",
+            "title": "Parent",
+            "widget": "text",
+            "required": false,
+            "description": "The parent's name; an empty value removes it.",
+            "constraints": {}
+          },
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": false,
+            "description": "A new name; areas inside it follow it.",
+            "constraints": {}
+          },
+          {
+            "key": "kind",
+            "title": "Kind",
+            "widget": "select",
+            "required": false,
+            "description": "Where an area sits in a home: the home, a floor of it, or a room on a floor.",
+            "constraints": {
+              "options": [
+                "home",
+                "floor",
+                "room",
+                "unknown"
+              ]
+            }
+          }
         ]
       },
       "verbs": {
@@ -755,23 +1113,27 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "automations": {
       "version": 1,
       "resource": "automations",
+      "path": "/v1/automations",
       "label": "Automation",
       "plural": "Automations",
       "description": "An automation kept by an automation provider. Writing one applies it through every registered automation provider.",
       "icon": "automations",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "home",
+      "order": 3,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -858,6 +1220,55 @@
             "description": "The definition in the provider's own format.",
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "definition",
+            "title": "Definition",
+            "widget": "text",
+            "required": false,
+            "description": "The definition in the provider's own format.",
+            "constraints": {}
+          },
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": false,
+            "description": "A new name.",
+            "constraints": {}
+          },
+          {
+            "key": "description",
+            "title": "Description",
+            "widget": "text",
+            "required": false,
+            "description": "The description; an empty value removes it.",
+            "constraints": {}
+          },
+          {
+            "key": "enabled",
+            "title": "Enabled",
+            "widget": "toggle",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "mode",
+            "title": "Mode",
+            "widget": "select",
+            "required": false,
+            "description": "What an automation does when it triggers while a run is still going.",
+            "constraints": {
+              "options": [
+                "single",
+                "restart",
+                "queued",
+                "parallel",
+                "unknown"
+              ]
+            }
+          }
         ]
       },
       "verbs": {
@@ -882,23 +1293,27 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "backups": {
       "version": 1,
       "resource": "backups",
+      "path": "/v1/backups",
       "label": "Backup",
       "plural": "Backups",
       "description": "A backup job: one instance of one backup kind, the targets it is written to, and its last result.",
       "icon": "backups",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "storage",
+      "order": 4,
       "singleton": false,
       "primary": "title",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -953,23 +1368,79 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [
+        {
+          "name": "restore",
+          "title": "Restore",
+          "description": "Which backup to restore.",
+          "path": "/v1/backups/{id}/restore",
+          "access": {
+            "role": "super-admin",
+            "stepUp": true
+          },
+          "form": [
+            {
+              "key": "backupId",
+              "title": "Backup ID",
+              "widget": "text",
+              "required": false,
+              "description": "The backup id from `runs`; the newest when omitted.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "run",
+          "title": "Run",
+          "path": "/v1/backups/{id}/run",
+          "access": {
+            "role": "admin"
+          },
+          "form": [],
+          "plannable": true
+        }
+      ],
+      "related": [
+        {
+          "name": "runs",
+          "title": "Runs",
+          "description": "A produced, listable backup — the unit a restore selects by date.\n\nCarries the identity a caller needs to *list* a kind's backups and *pick one by date*, which the `backup.*` tool surface returns. Timestamps are Unix **milliseconds** ([[time-values-in-milliseconds]]).",
+          "path": "/v1/backups/{id}/runs",
+          "access": {
+            "role": "admin"
+          },
+          "many": true,
+          "columns": [
+            {
+              "key": "id",
+              "title": "ID",
+              "widget": "text",
+              "priority": 0
+            }
+          ],
+          "sections": []
+        }
+      ]
     },
     "certs": {
       "version": 1,
       "resource": "certs",
+      "path": "/v1/certs",
       "label": "Cert",
       "plural": "Certs",
       "description": "A certificate in this host's PKI directory. Keys are never returned, only their path.",
       "icon": "certs",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "network",
+      "order": 4,
       "singleton": false,
       "primary": "id",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -1011,7 +1482,7 @@
           },
           {
             "key": "pluginId",
-            "title": "Plugin Id",
+            "title": "Plugin ID",
             "widget": "text",
             "required": false,
             "description": "The plugin to issue for; `plugin` needs it.",
@@ -1040,23 +1511,27 @@
         "watch": {
           "role": "admin"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "ci-runners": {
       "version": 1,
       "resource": "ci-runners",
-      "label": "Ci Runner",
-      "plural": "Ci Runners",
+      "path": "/v1/ci-runners",
+      "label": "CI Runner",
+      "plural": "CI Runners",
       "description": "An act_runner declared as a rootless Podman workload. Jobs run in a nested rootless Podman inside the container; the host socket is never mounted and the cache lives on one declared path under a budget that the disk guard prunes.",
       "icon": "ci-runners",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "operations",
+      "order": 3,
       "singleton": false,
       "primary": "id",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         }
@@ -1091,6 +1566,86 @@
           ]
         }
       ],
+      "forms": {
+        "upsert": [
+          {
+            "key": "id",
+            "title": "ID",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "host",
+            "title": "Host",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "image",
+            "title": "Image",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "runAs",
+            "title": "Run As",
+            "widget": "text",
+            "required": true,
+            "description": "Unprivileged host account that owns the rootless Podman store.",
+            "constraints": {}
+          },
+          {
+            "key": "cacheRoot",
+            "title": "Cache Root",
+            "widget": "text",
+            "required": true,
+            "description": "Absolute cache path, bind-mounted as the runner's cache and work root.",
+            "constraints": {}
+          },
+          {
+            "key": "cacheBudgetGb",
+            "title": "Cache Budget Gb",
+            "widget": "number",
+            "required": true,
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "labels",
+            "title": "Labels",
+            "widget": "list",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "extraMounts",
+            "title": "Extra Mounts",
+            "widget": "list",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "privileged",
+            "title": "Privileged",
+            "widget": "toggle",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "rootJustification",
+            "title": "Root Justification",
+            "widget": "text",
+            "required": false,
+            "description": "Required when `runAs` is root; names why root is unavoidable.",
+            "constraints": {}
+          }
+        ]
+      },
       "verbs": {
         "list": {
           "role": "any"
@@ -1107,20 +1662,72 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [
+        {
+          "name": "migrate",
+          "title": "Migrate",
+          "path": "/v1/ci-runners/{id}/migrate",
+          "access": {
+            "role": "admin"
+          },
+          "form": [],
+          "plannable": true
+        }
+      ],
+      "related": []
     },
     "dev": {
       "version": 1,
       "resource": "dev",
+      "path": "/v1/dev",
       "label": "Dev",
       "plural": "Devs",
       "description": "The isolated dev overlay on this system: a daemon built from a working checkout on its own home and port, beside the untouched prod daemon.",
       "icon": "dev",
-      "group": "general",
+      "nav": false,
+      "group": "operations",
       "order": 4294967295,
       "singleton": true,
       "primary": "id",
-      "columns": [],
+      "columns": [
+        {
+          "key": "running",
+          "title": "Running",
+          "widget": "toggle",
+          "priority": 0
+        },
+        {
+          "key": "checkout",
+          "title": "Checkout",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "devHome",
+          "title": "Dev Home",
+          "widget": "text",
+          "priority": 2
+        },
+        {
+          "key": "httpPort",
+          "title": "Http Port",
+          "widget": "number",
+          "priority": 3
+        },
+        {
+          "key": "pid",
+          "title": "Pid",
+          "widget": "number",
+          "priority": 4
+        },
+        {
+          "key": "gitRev",
+          "title": "Git Rev",
+          "widget": "text",
+          "priority": 5
+        }
+      ],
       "sections": [
         {
           "name": "summary",
@@ -1136,6 +1743,42 @@
           ]
         }
       ],
+      "forms": {
+        "patch": [
+          {
+            "key": "enabled",
+            "title": "Enabled",
+            "widget": "toggle",
+            "required": false,
+            "description": "`true` brings the overlay up from `path`; `false` stops it.",
+            "constraints": {}
+          },
+          {
+            "key": "path",
+            "title": "Path",
+            "widget": "text",
+            "required": false,
+            "description": "The working-checkout repo root; the git toplevel of the daemon's cwd when omitted.",
+            "constraints": {}
+          },
+          {
+            "key": "purge",
+            "title": "Purge",
+            "widget": "toggle",
+            "required": false,
+            "description": "With `enabled: false`, also remove the dev home.",
+            "constraints": {}
+          },
+          {
+            "key": "sync",
+            "title": "Sync",
+            "widget": "toggle",
+            "required": false,
+            "description": "`git pull --ff-only` the cloned dev repo.",
+            "constraints": {}
+          }
+        ]
+      },
       "verbs": {
         "get": {
           "role": "super-admin"
@@ -1143,23 +1786,27 @@
         "patch": {
           "role": "super-admin"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "devices": {
       "version": 1,
       "resource": "devices",
+      "path": "/v1/devices",
       "label": "Device",
       "plural": "Devices",
       "description": "A physical or network device, merged across every provider that reports it by its stable identities.",
       "icon": "devices",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "home",
+      "order": 1,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -1214,6 +1861,18 @@
           ]
         }
       ],
+      "forms": {
+        "patch": [
+          {
+            "key": "claimedBy",
+            "title": "Claimed By",
+            "widget": "text",
+            "required": false,
+            "description": "The id of the user who owns the device; an empty value releases it.",
+            "constraints": {}
+          }
+        ]
+      },
       "verbs": {
         "list": {
           "role": "any"
@@ -1230,20 +1889,37 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "disk-guard": {
       "version": 1,
       "resource": "disk-guard",
+      "path": "/v1/disk-guard",
       "label": "Disk Guard",
       "plural": "Disk Guards",
       "description": "The disk guard settings in effect on this system: free-space thresholds, cleanup, log rotation and the CI cache roots, budget and prune.",
       "icon": "disk-guard",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "operations",
+      "order": 5,
       "singleton": true,
       "primary": "id",
-      "columns": [],
+      "columns": [
+        {
+          "key": "scope",
+          "title": "Scope",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "warning",
+          "title": "Warning",
+          "widget": "text",
+          "priority": 1
+        }
+      ],
       "sections": [
         {
           "name": "summary",
@@ -1261,6 +1937,241 @@
           ]
         }
       ],
+      "forms": {
+        "upsert": [
+          {
+            "key": "scope",
+            "title": "Scope",
+            "widget": "text",
+            "required": false,
+            "description": "`fleet`, `class:<name>` or `member:<id>`; the most specific scope's row applies whole. Defaults to this member.",
+            "constraints": {}
+          },
+          {
+            "key": "warnFreePct",
+            "title": "Warn Free Pct",
+            "widget": "number",
+            "required": false,
+            "description": "Warn when a volume has less than this percent free. Default 15.",
+            "constraints": {
+              "minimum": 0.0,
+              "maximum": 255.0,
+              "format": "uint8"
+            }
+          },
+          {
+            "key": "warnFreeGb",
+            "title": "Warn Free Gb",
+            "widget": "number",
+            "required": false,
+            "description": "Warn when a volume has less than this many GB free. Default 30.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "critFreePct",
+            "title": "Crit Free Pct",
+            "widget": "number",
+            "required": false,
+            "description": "Critical when a volume has less than this percent free. Default 5.",
+            "constraints": {
+              "minimum": 0.0,
+              "maximum": 255.0,
+              "format": "uint8"
+            }
+          },
+          {
+            "key": "critFreeGb",
+            "title": "Crit Free Gb",
+            "widget": "number",
+            "required": false,
+            "description": "Critical when a volume has less than this many GB free. Default 10.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "devRoots",
+            "title": "Dev Roots",
+            "widget": "list",
+            "required": false,
+            "description": "Directories searched for Rust `target/` dirs and git worktrees. Default `~/code`. Each must lie strictly inside the home directory.",
+            "constraints": {}
+          },
+          {
+            "key": "idleDays",
+            "title": "Idle Days",
+            "widget": "number",
+            "required": false,
+            "description": "A `target/` build untouched this many days is removable. Default 7.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "ciCache",
+            "title": "CI Cache",
+            "widget": "text",
+            "required": false,
+            "description": "CI slot cache root. Default `~/Library/Caches/orca-ci` on macOS, `~/.cache/orca-ci` elsewhere.",
+            "constraints": {}
+          },
+          {
+            "key": "ciCacheRoots",
+            "title": "CI Cache Roots",
+            "widget": "list",
+            "required": false,
+            "description": "Extra CI slot cache roots, absolute paths that may lie outside the home directory (e.g. a runner's dedicated cache volume). Used by the `ci-cache` class only; system directories are refused.",
+            "constraints": {}
+          },
+          {
+            "key": "ciCacheBudgetGb",
+            "title": "CI Cache Budget Gb",
+            "widget": "number",
+            "required": false,
+            "description": "Size budget of the CI slot cache in GB; slots beyond it go oldest first. Default 40.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "sccacheDir",
+            "title": "Sccache Dir",
+            "widget": "text",
+            "required": false,
+            "description": "sccache directory. Default sccache's own per-OS location.",
+            "constraints": {}
+          },
+          {
+            "key": "sccacheBudgetGb",
+            "title": "Sccache Budget Gb",
+            "widget": "number",
+            "required": false,
+            "description": "sccache is trimmed oldest first down to this many GB. Default 20.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "autoCleanup",
+            "title": "Auto Cleanup",
+            "widget": "toggle",
+            "required": false,
+            "description": "Apply the safe cleanup classes on its own when a volume turns critical. Default false: the cleanup is offered and an operator approves it.",
+            "constraints": {}
+          },
+          {
+            "key": "ciCacheAutoPrune",
+            "title": "CI Cache Auto Prune",
+            "widget": "toggle",
+            "required": false,
+            "description": "Prune the `ci-cache` class to its budget every hour, skipping locked slots, and notify what it freed. Default false.",
+            "constraints": {}
+          },
+          {
+            "key": "containerLogMaxMb",
+            "title": "Container Log Max Mb",
+            "widget": "number",
+            "required": false,
+            "description": "A container log larger than this many MB is truncated in place. Default 200.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "logMaxSizeMb",
+            "title": "Log Max Size Mb",
+            "widget": "number",
+            "required": false,
+            "description": "Engine and logrotate rotation size in MB. Default 50.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "logMaxFiles",
+            "title": "Log Max Files",
+            "widget": "number",
+            "required": false,
+            "description": "Rotated log files kept. Default 3.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "journalMaxMb",
+            "title": "Journal Max Mb",
+            "widget": "number",
+            "required": false,
+            "description": "journald SystemMaxUse and vacuum target in MB. Default 1024.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "unrotatedMinMb",
+            "title": "Unrotated Min Mb",
+            "widget": "number",
+            "required": false,
+            "description": "A `/var/log` file no logrotate rule covers is reported above this many MB. Default 100.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "appLogMaxMb",
+            "title": "App Log Max Mb",
+            "widget": "number",
+            "required": false,
+            "description": "A plugin-declared app log location larger than this many MB is reported. Default 1024.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "actCacheMaxAgeHours",
+            "title": "Act Cache Max Age Hours",
+            "widget": "number",
+            "required": false,
+            "description": "act_runner cache entries older than this many hours are pruned. Default 24.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "fillHorizonHours",
+            "title": "Fill Horizon Hours",
+            "widget": "number",
+            "required": false,
+            "description": "Flag a volume whose growth rate fills it within this many hours. Default 24.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint64"
+            }
+          },
+          {
+            "key": "autoLogRepair",
+            "title": "Auto Log Repair",
+            "widget": "toggle",
+            "required": false,
+            "description": "Apply the non-disruptive log repairs on their own (truncate, engine defaults, journald cap and vacuum, logrotate, act cache, idle runner restart). Default false: repairs are planned and an operator approves them. Engine restarts and container recreates always ask.",
+            "constraints": {}
+          }
+        ]
+      },
       "verbs": {
         "get": {
           "role": "any"
@@ -1268,23 +2179,27 @@
         "upsert": {
           "role": "admin"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "hardening-policies": {
       "version": 1,
       "resource": "hardening-policies",
+      "path": "/v1/hardening-policies",
       "label": "Hardening Policy",
       "plural": "Hardening Policies",
       "description": "A container hardening policy for the fleet, a class of systems or one member; the narrowest scope wins.",
       "icon": "hardening-policies",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "operations",
+      "order": 4,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -1332,6 +2247,38 @@
           ]
         }
       ],
+      "forms": {
+        "upsert": [
+          {
+            "key": "level",
+            "title": "Level",
+            "widget": "select",
+            "required": true,
+            "constraints": {
+              "options": [
+                "fleet",
+                "class",
+                "member"
+              ]
+            }
+          },
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": false,
+            "description": "The class or member name; absent for `fleet`.",
+            "constraints": {}
+          },
+          {
+            "key": "policy",
+            "title": "Policy",
+            "widget": "object",
+            "required": true,
+            "constraints": {}
+          }
+        ]
+      },
       "verbs": {
         "list": {
           "role": "admin"
@@ -1348,23 +2295,27 @@
         "watch": {
           "role": "admin"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "instances": {
       "version": 1,
       "resource": "instances",
+      "path": "/v1/instances",
       "label": "Instance",
       "plural": "Instances",
       "description": "One configured instance of a plugin's service: its config, checked against the schema the plugin declares, and its secrets as references.",
       "icon": "instances",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "systems",
+      "order": 3,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -1452,6 +2403,36 @@
             "required": false,
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "enabled",
+            "title": "Enabled",
+            "widget": "toggle",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "config",
+            "title": "Config",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "secrets",
+            "title": "Secrets",
+            "widget": "object",
+            "required": false,
+            "constraints": {}
+          }
         ]
       },
       "verbs": {
@@ -1476,23 +2457,27 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "meshes": {
       "version": 1,
       "resource": "meshes",
+      "path": "/v1/meshes",
       "label": "Mesh",
       "plural": "Meshes",
       "description": "This mesh or a mesh linked to it. Each keeps its own CA, roster, raft group and admins; a link only carries scoped, signed grants each way.",
       "icon": "meshes",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "access",
+      "order": 6,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -1553,6 +2538,24 @@
             "description": "A one-time token from the other mesh's `meshes/{id}/invite`.",
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "granted",
+            "title": "Granted",
+            "widget": "list",
+            "required": false,
+            "description": "Repeatable `verb:resource`, e.g. `read:workloads`.",
+            "constraints": {}
+          },
+          {
+            "key": "approve",
+            "title": "Approve",
+            "widget": "toggle",
+            "required": false,
+            "description": "`true` approves the link and signs this mesh's grant; read-only scopes when `granted` is absent.",
+            "constraints": {}
+          }
         ]
       },
       "verbs": {
@@ -1582,6 +2585,65 @@
           "role": "any"
         }
       },
+      "actions": [
+        {
+          "name": "invite",
+          "title": "Invite",
+          "description": "Routes the other mesh dials to reach this mesh's federation endpoint.",
+          "path": "/v1/meshes/{id}/invite",
+          "access": {
+            "role": "admin",
+            "stepUp": true
+          },
+          "form": [
+            {
+              "key": "routes",
+              "title": "Routes",
+              "widget": "list",
+              "required": false,
+              "constraints": {}
+            },
+            {
+              "key": "expectedCaFp",
+              "title": "Expected CA Fp",
+              "widget": "text",
+              "required": false,
+              "description": "The other mesh's CA fingerprint, from its `meshes` link code. The invite opens only to that CA.",
+              "constraints": {}
+            },
+            {
+              "key": "revoke",
+              "title": "Revoke",
+              "widget": "text",
+              "required": false,
+              "description": "Revoke the unredeemed invite with this nonce instead of making one.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        }
+      ],
+      "related": [
+        {
+          "name": "grants",
+          "title": "Grants",
+          "description": "A scoped grant on a link: who granted it, to whom, and what.",
+          "path": "/v1/meshes/{id}/grants",
+          "access": {
+            "role": "admin"
+          },
+          "many": true,
+          "columns": [
+            {
+              "key": "issuedAt",
+              "title": "Issued At",
+              "widget": "timestamp",
+              "priority": 0
+            }
+          ],
+          "sections": []
+        }
+      ],
       "status": {
         "field": "state",
         "severities": {
@@ -1596,18 +2658,20 @@
     "models": {
       "version": 1,
       "resource": "models",
+      "path": "/v1/models",
       "label": "Model",
       "plural": "Models",
       "description": "A model orca can talk to: where it runs, the provider's model name, and whether it is the default.",
       "icon": "models",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "systems",
+      "order": 4,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -1710,10 +2774,66 @@
           },
           {
             "key": "apiKey",
-            "title": "Api Key",
+            "title": "API Key",
             "widget": "secret",
             "required": false,
             "description": "The API key. Write-only: it is never returned.",
+            "constraints": {}
+          }
+        ],
+        "patch": [
+          {
+            "key": "apiKey",
+            "title": "API Key",
+            "widget": "secret",
+            "required": false,
+            "description": "A new API key; an empty value removes the stored key. Write-only: it is never returned.",
+            "constraints": {}
+          },
+          {
+            "key": "provider",
+            "title": "Provider",
+            "widget": "select",
+            "required": false,
+            "description": "Where a model runs.",
+            "constraints": {
+              "options": [
+                "backend",
+                "lmstudio",
+                "ollama",
+                "agent-host",
+                "unknown"
+              ]
+            }
+          },
+          {
+            "key": "endpoint",
+            "title": "Endpoint",
+            "widget": "text",
+            "required": false,
+            "description": "The endpoint; an empty value removes it.",
+            "constraints": {}
+          },
+          {
+            "key": "modelName",
+            "title": "Model Name",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "isDefault",
+            "title": "Is Default",
+            "widget": "toggle",
+            "required": false,
+            "description": "Make this the default; the previous default is cleared.",
+            "constraints": {}
+          },
+          {
+            "key": "enabled",
+            "title": "Enabled",
+            "widget": "toggle",
+            "required": false,
             "constraints": {}
           }
         ]
@@ -1740,23 +2860,27 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "mounts": {
       "version": 1,
       "resource": "mounts",
+      "path": "/v1/mounts",
       "label": "Mount",
       "plural": "Mounts",
       "description": "A mount: a share placed at a target path on a system. Desired is what is declared; observed is what the owning system last saw.",
       "icon": "mounts",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "storage",
+      "order": 2,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -1811,7 +2935,7 @@
           },
           {
             "key": "shareId",
-            "title": "Share Id",
+            "title": "Share ID",
             "widget": "text",
             "required": true,
             "constraints": {}
@@ -1854,6 +2978,45 @@
             "description": "Allow a second mount at a target the system already mounts.",
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "remountPolicy",
+            "title": "Remount Policy",
+            "widget": "object",
+            "required": false,
+            "description": "The typed per-mount remount policy — the whole engine's behaviour axis in one serde object, replacing the opaque `remount_policy` string.",
+            "constraints": {}
+          },
+          {
+            "key": "shareId",
+            "title": "Share ID",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "target",
+            "title": "Target",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "guest",
+            "title": "Guest",
+            "widget": "text",
+            "required": false,
+            "description": "An empty value removes it.",
+            "constraints": {}
+          },
+          {
+            "key": "enabled",
+            "title": "Enabled",
+            "widget": "toggle",
+            "required": false,
+            "constraints": {}
+          }
         ]
       },
       "verbs": {
@@ -1878,23 +3041,38 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [
+        {
+          "name": "remount",
+          "title": "Remount",
+          "path": "/v1/mounts/{id}/remount",
+          "access": {
+            "role": "admin"
+          },
+          "form": [],
+          "plannable": true
+        }
+      ],
+      "related": []
     },
     "networks": {
       "version": 1,
       "resource": "networks",
+      "path": "/v1/networks",
       "label": "Network",
       "plural": "Networks",
       "description": "A network: its VLAN, its subnet and its Wi-Fi. Writing one applies it through every registered network provider, and each provider decides where it lands.",
       "icon": "networks",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "network",
+      "order": 2,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -1943,7 +3121,7 @@
           },
           {
             "key": "vlan",
-            "title": "Vlan",
+            "title": "VLAN",
             "widget": "number",
             "required": false,
             "description": "The VLAN tag, 1 to 4094; 0 removes the tag.",
@@ -1967,6 +3145,44 @@
             "widget": "object",
             "required": false,
             "description": "The Wi-Fi broadcast onto a network.",
+            "constraints": {}
+          }
+        ],
+        "patch": [
+          {
+            "key": "wifi",
+            "title": "Wifi",
+            "widget": "object",
+            "required": false,
+            "description": "The Wi-Fi broadcast onto a network.",
+            "constraints": {}
+          },
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": false,
+            "description": "A new name; rules that use the network follow it.",
+            "constraints": {}
+          },
+          {
+            "key": "vlan",
+            "title": "VLAN",
+            "widget": "number",
+            "required": false,
+            "description": "The VLAN tag, 1 to 4094; 0 removes the tag.",
+            "constraints": {
+              "minimum": 0.0,
+              "maximum": 65535.0,
+              "format": "uint16"
+            }
+          },
+          {
+            "key": "subnet",
+            "title": "Subnet",
+            "widget": "text",
+            "required": false,
+            "description": "The subnet in CIDR form; an empty value removes it.",
             "constraints": {}
           }
         ]
@@ -1993,23 +3209,27 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "plugins": {
       "version": 1,
       "resource": "plugins",
+      "path": "/v1/plugins",
       "label": "Plugin",
       "plural": "Plugins",
       "description": "A plugin: its catalog entry joined with what is installed and loaded on this system.",
       "icon": "plugins",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "operations",
+      "order": 1,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -2069,6 +3289,40 @@
             "description": "`catalog`: the entry name. `manifest`: the manifest's path, or its TOML text.",
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "settings",
+            "title": "Settings",
+            "widget": "text",
+            "required": false,
+            "description": "Opaque JSON passthrough wrapper for genuinely free-form upstream payloads (e.g. Home Assistant entity dumps, Proxmox cluster listings, MCP structuredContent). Using `Value` here is intentional — the upstream schema is not owned by orca.",
+            "constraints": {}
+          },
+          {
+            "key": "enabled",
+            "title": "Enabled",
+            "widget": "toggle",
+            "required": false,
+            "description": "Offer or withhold the plugin's tools.",
+            "constraints": {}
+          },
+          {
+            "key": "pin",
+            "title": "Pin",
+            "widget": "text",
+            "required": false,
+            "description": "Hold fleet updates at this version; an empty value releases the hold.",
+            "constraints": {}
+          },
+          {
+            "key": "version",
+            "title": "Version",
+            "widget": "text",
+            "required": false,
+            "description": "Update the plugin on this system to this version now.",
+            "constraints": {}
+          }
         ]
       },
       "verbs": {
@@ -2093,23 +3347,124 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [
+        {
+          "name": "updates",
+          "title": "Updates",
+          "path": "/v1/plugins/{id}/updates",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "system",
+              "title": "System",
+              "widget": "text",
+              "required": false,
+              "description": "System to update the plugin on. Omit for this system.",
+              "constraints": {
+                "format": "uuid"
+              }
+            },
+            {
+              "key": "allSystems",
+              "title": "All Systems",
+              "widget": "toggle",
+              "required": false,
+              "description": "Update plugins on every system; each resolves its own versions.",
+              "constraints": {}
+            },
+            {
+              "key": "version",
+              "title": "Version",
+              "widget": "text",
+              "required": false,
+              "description": "Explicit version/tag to move to (e.g. `0.1.1-rc.2`). Omit for the newest release on the resolved channel (same semantics as an install).",
+              "constraints": {}
+            },
+            {
+              "key": "prereleases",
+              "title": "Prereleases",
+              "widget": "select",
+              "required": false,
+              "description": "Include pre-release (`-rc`) tags when resolving the newest version. Off by default (stable only).",
+              "constraints": {
+                "options": [
+                  "exclude",
+                  "include"
+                ]
+              }
+            },
+            {
+              "key": "unsigned",
+              "title": "Unsigned",
+              "widget": "select",
+              "required": false,
+              "description": "Accept a release published without a `.minisig` signature. Development builds only.",
+              "constraints": {
+                "options": [
+                  "refuse",
+                  "allow"
+                ]
+              }
+            },
+            {
+              "key": "expectedDigests",
+              "title": "Expected Digests",
+              "widget": "list",
+              "required": false,
+              "description": "The sha256 digests `version` was verified with on the rollout controller. When set, the downloaded plugin must match one of them.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        }
+      ],
+      "related": [
+        {
+          "name": "files",
+          "title": "Files",
+          "description": "A plugin release asset fetched by the holder. `asset_b64` is base64-STANDARD of the raw executable; callers MUST re-verify `sha256` after decode before installing.",
+          "path": "/v1/plugins/{id}/files",
+          "access": {
+            "role": "admin"
+          },
+          "many": false,
+          "columns": [],
+          "sections": [
+            {
+              "name": "summary",
+              "title": "Summary",
+              "fields": [
+                "asset_b64",
+                "size",
+                "sha256",
+                "version",
+                "minisig"
+              ]
+            }
+          ]
+        }
+      ]
     },
     "profiles": {
       "version": 1,
       "resource": "profiles",
+      "path": "/v1/profiles",
       "label": "Profile",
       "plural": "Profiles",
       "description": "A profile you own or were given access to: its name and your access. The active one is set with `PATCH /v1/sessions/current`.",
       "icon": "profiles",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "access",
+      "order": 2,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -2156,6 +3511,22 @@
             "required": false,
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "description",
+            "title": "Description",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          }
         ]
       },
       "verbs": {
@@ -2180,23 +3551,27 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "releases": {
       "version": 1,
       "resource": "releases",
+      "path": "/v1/releases",
       "label": "Release",
       "plural": "Releases",
       "description": "One release of a repository on a registered release host.",
       "icon": "releases",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "operations",
+      "order": 2,
       "singleton": false,
       "primary": "id",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -2221,6 +3596,52 @@
           ]
         }
       ],
+      "forms": {
+        "patch": [
+          {
+            "key": "host",
+            "title": "Host",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "repoUrl",
+            "title": "Repo URL",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "tag",
+            "title": "Tag",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "state",
+            "title": "State",
+            "widget": "select",
+            "required": false,
+            "description": "The stage a patch moves a release to.",
+            "constraints": {
+              "options": [
+                "prerelease",
+                "stable"
+              ]
+            }
+          },
+          {
+            "key": "approvalId",
+            "title": "Approval ID",
+            "widget": "text",
+            "required": false,
+            "description": "The granted approval for this host, repository and tag; `stable` is refused without one.",
+            "constraints": {}
+          }
+        ]
+      },
       "verbs": {
         "list": {
           "role": "any"
@@ -2237,23 +3658,27 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "routes": {
       "version": 1,
       "resource": "routes",
+      "path": "/v1/routes",
       "label": "Route",
       "plural": "Routes",
       "description": "The names a workload is published under and the LAN address they point at. Writing one publishes its DNS records, proxy entries and port forwards through every registered realizer.",
       "icon": "routes",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "network",
+      "order": 1,
       "singleton": false,
       "primary": "id",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         }
@@ -2334,6 +3759,44 @@
             "description": "How the proxy reaches the workload: the scheme and port of its LAN address.",
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "proxy",
+            "title": "Proxy",
+            "widget": "object",
+            "required": false,
+            "description": "How the proxy reaches the workload: the scheme and port of its LAN address.",
+            "constraints": {}
+          },
+          {
+            "key": "fqdn",
+            "title": "Fqdn",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "lan",
+            "title": "Lan",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "tailnet",
+            "title": "Tailnet",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "public",
+            "title": "Public",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          }
         ]
       },
       "verbs": {
@@ -2358,23 +3821,27 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "rules": {
       "version": 1,
       "resource": "rules",
+      "path": "/v1/rules",
       "label": "Rule",
       "plural": "Rules",
       "description": "A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides.",
       "icon": "rules",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "network",
+      "order": 3,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -2480,6 +3947,48 @@
             "description": "The destination ports, comma-separated; an empty list means every port.",
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "ports",
+            "title": "Ports",
+            "widget": "list",
+            "required": false,
+            "description": "The destination ports, comma-separated; an empty list means every port.",
+            "constraints": {}
+          },
+          {
+            "key": "kind",
+            "title": "Kind",
+            "widget": "select",
+            "required": false,
+            "description": "What a rule does with the traffic it matches.",
+            "constraints": {
+              "options": [
+                "allow",
+                "deny",
+                "nat-in",
+                "nat-out",
+                "unknown"
+              ]
+            }
+          },
+          {
+            "key": "from",
+            "title": "From",
+            "widget": "object",
+            "required": false,
+            "description": "One side of a rule, by name: a workload, a network, or the internet.",
+            "constraints": {}
+          },
+          {
+            "key": "to",
+            "title": "To",
+            "widget": "object",
+            "required": false,
+            "description": "One side of a rule, by name: a workload, a network, or the internet.",
+            "constraints": {}
+          }
         ]
       },
       "verbs": {
@@ -2504,23 +4013,27 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "secret-holders": {
       "version": 1,
       "resource": "secret-holders",
+      "path": "/v1/secret-holders",
       "label": "Secret Holder",
       "plural": "Secret Holders",
       "description": "A system declared to hold one vault's read-only token. Only a system whose hardening audit attests it isolated may hold one; every other system forwards its reads of that vault to a holder.",
       "icon": "secret-holders",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "access",
+      "order": 5,
       "singleton": false,
       "primary": "id",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         }
@@ -2558,7 +4071,7 @@
           },
           {
             "key": "systemId",
-            "title": "System Id",
+            "title": "System ID",
             "widget": "text",
             "required": true,
             "constraints": {}
@@ -2583,23 +4096,27 @@
         "watch": {
           "role": "super-admin"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "secrets": {
       "version": 1,
       "resource": "secrets",
+      "path": "/v1/secrets",
       "label": "Secret",
       "plural": "Secrets",
       "description": "A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal.",
       "icon": "secrets",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "access",
+      "order": 4,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -2691,6 +4208,93 @@
             "description": "Who may read the value.",
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "grants",
+            "title": "Grants",
+            "widget": "list",
+            "required": false,
+            "description": "Every grant the secret should have; replaces the current grants.",
+            "constraints": {}
+          },
+          {
+            "key": "source",
+            "title": "Source",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "path",
+            "title": "Path",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "value",
+            "title": "Value",
+            "widget": "secret",
+            "required": false,
+            "description": "A new value, written through the source; set only by a PATCH of one secret, never a bulk patch. Write-only: it is never returned.",
+            "constraints": {}
+          },
+          {
+            "key": "description",
+            "title": "Description",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          }
+        ],
+        "upsert": [
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "source",
+            "title": "Source",
+            "widget": "text",
+            "required": false,
+            "description": "The source holding the value; `inline` when omitted.",
+            "constraints": {}
+          },
+          {
+            "key": "path",
+            "title": "Path",
+            "widget": "text",
+            "required": false,
+            "description": "The value's path in its source; required for every source but `inline`.",
+            "constraints": {}
+          },
+          {
+            "key": "value",
+            "title": "Value",
+            "widget": "secret",
+            "required": false,
+            "description": "The value of an `inline` secret. Write-only: it is never returned.",
+            "constraints": {}
+          },
+          {
+            "key": "description",
+            "title": "Description",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "grants",
+            "title": "Grants",
+            "widget": "list",
+            "required": false,
+            "description": "Who may read the value.",
+            "constraints": {}
+          }
         ]
       },
       "verbs": {
@@ -2719,16 +4323,40 @@
         "watch": {
           "role": "admin"
         }
-      }
+      },
+      "actions": [
+        {
+          "name": "reveals",
+          "title": "Reveals",
+          "description": "Why the value is being read; recorded with the reveal.",
+          "path": "/v1/secrets/{id}/reveals",
+          "access": {
+            "role": "super-admin"
+          },
+          "form": [
+            {
+              "key": "reason",
+              "title": "Reason",
+              "widget": "text",
+              "required": true,
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        }
+      ],
+      "related": []
     },
     "sessions": {
       "version": 1,
       "resource": "sessions",
+      "path": "/v1/sessions",
       "label": "Session",
       "plural": "Sessions",
       "description": "A signed-in session: who it is, how it was signed in and when it expires. It is addressed as `current`.",
       "icon": "sessions",
-      "group": "general",
+      "nav": false,
+      "group": "operations",
       "order": 4294967295,
       "singleton": false,
       "primary": "id",
@@ -2964,6 +4592,30 @@
             "description": "The `pollSecret` an approval start returned; waiting on its `code` needs it.",
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "theme",
+            "title": "Theme",
+            "widget": "select",
+            "required": false,
+            "description": "The caller's colour scheme: `system` follows the device.",
+            "constraints": {
+              "options": [
+                "system",
+                "light",
+                "dark"
+              ]
+            }
+          },
+          {
+            "key": "profile",
+            "title": "Profile",
+            "widget": "text",
+            "required": false,
+            "description": "The profile to make active, by id.",
+            "constraints": {}
+          }
         ]
       },
       "verbs": {
@@ -2982,17 +4634,132 @@
         "delete": {
           "role": "any"
         }
-      }
+      },
+      "actions": [
+        {
+          "name": "password",
+          "title": "Password",
+          "description": "The current password and the new one.",
+          "path": "/v1/sessions/{id}/password",
+          "access": {
+            "role": "any"
+          },
+          "form": [
+            {
+              "key": "currentPassword",
+              "title": "Current Password",
+              "widget": "secret",
+              "required": true,
+              "description": "Write-only: it is never returned.",
+              "constraints": {}
+            },
+            {
+              "key": "newPassword",
+              "title": "New Password",
+              "widget": "secret",
+              "required": true,
+              "description": "At least 8 characters. Write-only: it is never returned.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "second_factor",
+          "title": "Second Factor",
+          "description": "A second-factor proof by `method`: a `code` for `totp` and `recovery_code`, or a passkey `phase` with, on `finish`, `ceremony` and `credential`.",
+          "path": "/v1/sessions/{id}/second_factor",
+          "access": {
+            "role": "any"
+          },
+          "form": [
+            {
+              "key": "method",
+              "title": "Method",
+              "widget": "select",
+              "required": true,
+              "description": "How a second factor is proven. `totp` takes an authenticator code; `recovery_code` spends one recovery code; `passkey` runs a passkey ceremony, which also counts as a step-up.",
+              "constraints": {
+                "options": [
+                  "totp",
+                  "recovery_code",
+                  "passkey"
+                ]
+              }
+            },
+            {
+              "key": "code",
+              "title": "Code",
+              "widget": "secret",
+              "required": false,
+              "description": "A TOTP or recovery code. Write-only: it is never returned.",
+              "constraints": {}
+            },
+            {
+              "key": "phase",
+              "title": "Phase",
+              "widget": "select",
+              "required": false,
+              "description": "`begin` returns the options for the browser; `finish` takes its reply.",
+              "constraints": {
+                "options": [
+                  "begin",
+                  "finish"
+                ]
+              }
+            },
+            {
+              "key": "ceremony",
+              "title": "Ceremony",
+              "widget": "text",
+              "required": false,
+              "constraints": {}
+            },
+            {
+              "key": "credential",
+              "title": "Credential",
+              "widget": "object",
+              "required": false,
+              "description": "The browser's reply to `navigator.credentials.create` or `get`, as `PublicKeyCredential.toJSON()`.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "step_up",
+          "title": "Step Up",
+          "description": "The caller's password, proven again.",
+          "path": "/v1/sessions/{id}/step_up",
+          "access": {
+            "role": "any"
+          },
+          "form": [
+            {
+              "key": "password",
+              "title": "Password",
+              "widget": "secret",
+              "required": true,
+              "description": "Write-only: it is never returned.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        }
+      ],
+      "related": []
     },
     "settings": {
       "version": 1,
       "resource": "settings",
-      "label": "Setting",
+      "path": "/v1/settings",
+      "label": "Settings",
       "plural": "Settings",
       "description": "The global settings of this mesh, one document. A system or workload can override `timezone` or `channel` on its own record.",
       "icon": "settings",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "operations",
+      "order": 6,
       "singleton": true,
       "primary": "id",
       "columns": [
@@ -3059,6 +4826,110 @@
           ]
         }
       ],
+      "forms": {
+        "patch": [
+          {
+            "key": "timezone",
+            "title": "Timezone",
+            "widget": "text",
+            "required": false,
+            "description": "IANA timezone, e.g. `America/Chicago`.",
+            "constraints": {}
+          },
+          {
+            "key": "channel",
+            "title": "Channel",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "releaseSources",
+            "title": "Release Sources",
+            "widget": "list",
+            "required": false,
+            "description": "The full ordered list of release sources, each `gitea[=URL]` or `github[=URL]`; replaces the current list.",
+            "constraints": {}
+          },
+          {
+            "key": "autoUpdate",
+            "title": "Auto Update",
+            "widget": "toggle",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "configRepo",
+            "title": "Config Repo",
+            "widget": "object",
+            "required": false,
+            "description": "The config repo to reconcile to. Setting it needs `super-admin` and a caller on this system.",
+            "constraints": {}
+          },
+          {
+            "key": "allowedRefs",
+            "title": "Allowed Refs",
+            "widget": "object",
+            "required": false,
+            "description": "Allowed ref prefixes per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system.",
+            "constraints": {}
+          },
+          {
+            "key": "vaultPolicies",
+            "title": "Vault Policies",
+            "widget": "object",
+            "required": false,
+            "description": "Vault policies per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system.",
+            "constraints": {}
+          },
+          {
+            "key": "trustedProxies",
+            "title": "Trusted Proxies",
+            "widget": "text",
+            "required": false,
+            "description": "Proxy addresses or CIDR ranges, comma-separated, each no wider than /8 (IPv4) or /32 (IPv6); replaces the list. Needs `admin`.",
+            "constraints": {}
+          },
+          {
+            "key": "allowPublicProxies",
+            "title": "Allow Public Proxies",
+            "widget": "toggle",
+            "required": false,
+            "description": "Allow a trusted proxy outside private, loopback or link-local space.",
+            "constraints": {}
+          },
+          {
+            "key": "secondFactorPolicy",
+            "title": "Second Factor Policy",
+            "widget": "select",
+            "required": false,
+            "description": "Who must hold a second factor. A covered user with a factor enrolled needs a fresh second factor on every step-up; a covered user without one is asked to enroll.",
+            "constraints": {
+              "options": [
+                "optional",
+                "required_for_admins",
+                "required_for_all"
+              ]
+            }
+          },
+          {
+            "key": "webauthnRpId",
+            "title": "Webauthn Rp ID",
+            "widget": "text",
+            "required": false,
+            "description": "The WebAuthn relying party id; empty clears it. Needs `super-admin`.",
+            "constraints": {}
+          },
+          {
+            "key": "webauthnOrigin",
+            "title": "Webauthn Origin",
+            "widget": "text",
+            "required": false,
+            "description": "Comma-separated WebAuthn origins, each https (or http on loopback) under the relying party id; empty clears it. Needs `super-admin`.",
+            "constraints": {}
+          }
+        ]
+      },
       "verbs": {
         "get": {
           "role": "any"
@@ -3066,23 +4937,27 @@
         "patch": {
           "role": "admin"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "shares": {
       "version": 1,
       "resource": "shares",
+      "path": "/v1/shares",
       "label": "Share",
       "plural": "Shares",
       "description": "A share: what it serves, how it is reached, where it is mounted, whether it is exported to the fleet and the replication that gates its failover.",
       "icon": "shares",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "storage",
+      "order": 1,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -3214,6 +5089,93 @@
             "description": "The row's home mesh; this mesh when absent.",
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "mesh",
+            "title": "Mesh",
+            "widget": "text",
+            "required": false,
+            "description": "The row's home mesh; this mesh when absent.",
+            "constraints": {}
+          },
+          {
+            "key": "backend",
+            "title": "Backend",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "fstype",
+            "title": "Fstype",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "options",
+            "title": "Options",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "credential",
+            "title": "Credential",
+            "widget": "secret",
+            "required": false,
+            "description": "A new credential; an empty value removes it. Write-only: it is never returned.",
+            "constraints": {}
+          },
+          {
+            "key": "replication",
+            "title": "Replication",
+            "widget": "text",
+            "required": false,
+            "description": "The replication id; an empty value removes it.",
+            "constraints": {}
+          },
+          {
+            "key": "syncTargets",
+            "title": "Sync Targets",
+            "widget": "list",
+            "required": false,
+            "description": "Replaces the sync targets.",
+            "constraints": {}
+          },
+          {
+            "key": "exported",
+            "title": "Exported",
+            "widget": "toggle",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "routes",
+            "title": "Routes",
+            "widget": "list",
+            "required": false,
+            "description": "Replaces the routes. A route turned off is drained: this system's placements are released.",
+            "constraints": {}
+          },
+          {
+            "key": "enabled",
+            "title": "Enabled",
+            "widget": "toggle",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "repair",
+            "title": "Repair",
+            "widget": "text",
+            "required": false,
+            "description": "Repair permission drift on each route path served here, using the mode and owner sibling shares carry. A token already run changes nothing.",
+            "constraints": {
+              "format": "uuid"
+            }
+          }
         ]
       },
       "verbs": {
@@ -3238,20 +5200,43 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "signup": {
       "version": 1,
       "resource": "signup",
+      "path": "/v1/signup",
       "label": "Signup",
       "plural": "Signups",
       "description": "Whether a sign-up is open to this caller, and why.",
       "icon": "signup",
-      "group": "general",
+      "nav": false,
+      "group": "operations",
       "order": 4294967295,
       "singleton": true,
       "primary": "id",
-      "columns": [],
+      "columns": [
+        {
+          "key": "allowed",
+          "title": "Allowed",
+          "widget": "toggle",
+          "priority": 0
+        },
+        {
+          "key": "reason",
+          "title": "Reason",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "inviter",
+          "title": "Inviter",
+          "widget": "text",
+          "priority": 2
+        }
+      ],
       "sections": [
         {
           "name": "summary",
@@ -3267,23 +5252,27 @@
         "get": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "storage": {
       "version": 1,
       "resource": "storage",
+      "path": "/v1/storage",
       "label": "Storage",
-      "plural": "Storages",
+      "plural": "Storage",
       "description": "A storage provider: a registered backend, what it can do, and the capacity and usage of its volumes as last observed.",
       "icon": "storage",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "storage",
+      "order": 3,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -3340,23 +5329,27 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "systems": {
       "version": 1,
       "resource": "systems",
+      "path": "/v1/systems",
       "label": "System",
       "plural": "Systems",
       "description": "An orca system in this mesh, answered from the mesh cache: identity, version, update state, health and routes.",
       "icon": "systems",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "systems",
+      "order": 1,
       "singleton": false,
       "primary": "label",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -3531,6 +5524,84 @@
             "description": "The row's home mesh; this mesh when absent.",
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "mesh",
+            "title": "Mesh",
+            "widget": "text",
+            "required": false,
+            "description": "The row's home mesh; this mesh when absent.",
+            "constraints": {}
+          },
+          {
+            "key": "tier",
+            "title": "Tier",
+            "widget": "select",
+            "required": false,
+            "description": "Whether a system holds mesh trust: a `secure` member signs grants and rotates the mesh CA.",
+            "constraints": {
+              "options": [
+                "secure",
+                "insecure"
+              ]
+            }
+          },
+          {
+            "key": "remediation",
+            "title": "Remediation",
+            "widget": "text",
+            "required": false,
+            "description": "Whether orca's self-healing controllers may act automatically on this host.\n\nVariants order from most to least autonomous. `Default` is `Notify` (via `#[default]`, so the derived impl satisfies the workspace `derivable_impls` lint rather than a hand-written `impl Default`).",
+            "constraints": {}
+          },
+          {
+            "key": "power",
+            "title": "Power",
+            "widget": "object",
+            "required": false,
+            "description": "This system's power policy: idle sleep and wake-on-LAN. It layers over the mesh-wide policy.",
+            "constraints": {}
+          },
+          {
+            "key": "mdns",
+            "title": "Mdns",
+            "widget": "toggle",
+            "required": false,
+            "description": "Whether this system advertises a mesh id and fingerprint over mDNS. Off unless set; applies on restart.",
+            "constraints": {}
+          },
+          {
+            "key": "meshRoutes",
+            "title": "Mesh Routes",
+            "widget": "list",
+            "required": false,
+            "description": "The ids of the routes the mesh port binds, from `transport.dialable_routes`, e.g. `tailscale_v4:100.64.0.9`.",
+            "constraints": {}
+          },
+          {
+            "key": "leafLifetimeHours",
+            "title": "Leaf Lifetime Hours",
+            "widget": "number",
+            "required": false,
+            "description": "Mesh-wide lifetime of node certificates in hours, 1 to 48 (default 12). Signed by a CA holder and replicated, so it runs on a secure member.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint32"
+            }
+          },
+          {
+            "key": "maxOfflineDays",
+            "title": "Max Offline Days",
+            "widget": "number",
+            "required": false,
+            "description": "Mesh-wide days a system may stay offline and still re-enrol on its own, 1 to 365 (default 90). Runs on a secure member.",
+            "constraints": {
+              "minimum": 0.0,
+              "maximum": 65535.0,
+              "format": "uint16"
+            }
+          }
         ]
       },
       "verbs": {
@@ -3556,6 +5627,1406 @@
           "role": "any"
         }
       },
+      "actions": [
+        {
+          "name": "accept",
+          "title": "Accept",
+          "description": "Complete an out-of-band offer by its code.",
+          "path": "/v1/systems/{id}/accept",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "code",
+              "title": "Code",
+              "widget": "text",
+              "required": true,
+              "description": "The 6-character pairing code printed on the inviter.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "arm",
+          "title": "Arm",
+          "description": "Arm wake-on-LAN for magic packets only.",
+          "path": "/v1/systems/{id}/arm",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "iface",
+              "title": "Iface",
+              "widget": "text",
+              "required": false,
+              "description": "Only this interface; every wired interface when omitted.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "cancel_offer",
+          "title": "Cancel Offer",
+          "description": "Clear stuck outbound offers to a joiner.",
+          "path": "/v1/systems/{id}/cancel_offer",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "addr",
+              "title": "Addr",
+              "widget": "text",
+              "required": false,
+              "description": "The joiner's address; the id picks one when several share it.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "cron",
+          "title": "Cron",
+          "path": "/v1/systems/{id}/cron",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "user",
+              "title": "User",
+              "widget": "text",
+              "required": false,
+              "description": "Login name whose crontab to edit.",
+              "constraints": {}
+            },
+            {
+              "key": "action",
+              "title": "Action",
+              "widget": "text",
+              "required": false,
+              "description": "Edit to make: `enable`, `disable`, `add` or `remove`.",
+              "constraints": {}
+            },
+            {
+              "key": "line",
+              "title": "Line",
+              "widget": "number",
+              "required": false,
+              "description": "`enable`/`disable`/`remove`: select the job on this 1-based line.",
+              "constraints": {
+                "minimum": 0.0,
+                "format": "uint"
+              }
+            },
+            {
+              "key": "command",
+              "title": "Command",
+              "widget": "text",
+              "required": false,
+              "description": "`enable`/`disable`/`remove`: select the job whose command is exactly this. `add`: the command to run.",
+              "constraints": {}
+            },
+            {
+              "key": "schedule",
+              "title": "Schedule",
+              "widget": "text",
+              "required": false,
+              "description": "`add`: five time fields or an `@keyword`.",
+              "constraints": {}
+            },
+            {
+              "key": "marker",
+              "title": "Marker",
+              "widget": "text",
+              "required": false,
+              "description": "`disable`: comment line written above the disabled job.",
+              "constraints": {}
+            },
+            {
+              "key": "expectedCurrent",
+              "title": "Expected Current",
+              "widget": "text",
+              "required": false,
+              "description": "hash from `systems/{id}/crontab` or a `dryRun` edit; the edit is refused if the live crontab no longer matches it.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "crontab",
+          "title": "Crontab",
+          "path": "/v1/systems/{id}/crontab",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "user",
+              "title": "User",
+              "widget": "text",
+              "required": false,
+              "description": "Login name whose crontab to read.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "forget",
+          "title": "Forget",
+          "path": "/v1/systems/{id}/forget",
+          "access": {
+            "role": "admin"
+          },
+          "form": [],
+          "plannable": true
+        },
+        {
+          "name": "forget_asleep",
+          "title": "Forget Asleep",
+          "path": "/v1/systems/{id}/forget_asleep",
+          "access": {
+            "role": "admin"
+          },
+          "form": [],
+          "plannable": true
+        },
+        {
+          "name": "grant",
+          "title": "Grant",
+          "description": "Accept a mesh-CA-signed promotion grant.",
+          "path": "/v1/systems/{id}/grant",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "grant",
+              "title": "Grant",
+              "widget": "object",
+              "required": false,
+              "description": "Single-use promotion grant signed by the mesh CA over `<target>:<issued_at>:<expires_at>:<nonce>`.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "init",
+          "title": "Init",
+          "path": "/v1/systems/{id}/init",
+          "access": {
+            "role": "super-admin"
+          },
+          "form": [],
+          "plannable": true
+        },
+        {
+          "name": "join_token",
+          "title": "Join Token",
+          "path": "/v1/systems/{id}/join_token",
+          "access": {
+            "role": "admin"
+          },
+          "form": [],
+          "plannable": true
+        },
+        {
+          "name": "migrate-runtime",
+          "title": "Migrate Runtime",
+          "description": "The rootful engine to migrate off; planned with `dryRun: true`, applied per host only on approval.",
+          "path": "/v1/systems/{id}/migrate-runtime",
+          "access": {
+            "role": "super-admin",
+            "stepUp": true
+          },
+          "form": [
+            {
+              "key": "runtime",
+              "title": "Runtime",
+              "widget": "text",
+              "required": true,
+              "description": "Docker Engine / Moby (CLI today, Engine API later).",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "pin",
+          "title": "Pin",
+          "description": "Hold a system at one version, or release it.",
+          "path": "/v1/systems/{id}/pin",
+          "access": {
+            "role": "super-admin"
+          },
+          "form": [
+            {
+              "key": "version",
+              "title": "Version",
+              "widget": "text",
+              "required": false,
+              "description": "The version to hold the system at; omit to clear the pin.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "recover",
+          "title": "Recover",
+          "path": "/v1/systems/{id}/recover",
+          "access": {
+            "role": "admin"
+          },
+          "form": [],
+          "plannable": true
+        },
+        {
+          "name": "rejoin",
+          "title": "Rejoin",
+          "description": "Rejoin a mesh through a CA holder.",
+          "path": "/v1/systems/{id}/rejoin",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "addr",
+              "title": "Addr",
+              "widget": "text",
+              "required": true,
+              "description": "The CA holder that issued `token`.",
+              "constraints": {}
+            },
+            {
+              "key": "token",
+              "title": "Token",
+              "widget": "text",
+              "required": true,
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "release",
+          "title": "Release",
+          "description": "Args for [`system_fetch_release_asset`].",
+          "path": "/v1/systems/{id}/release",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "version",
+              "title": "Version",
+              "widget": "text",
+              "required": false,
+              "description": "Release tag to fetch, with or without `v` prefix (e.g. `0.0.6-rc.15` or `v0.0.6-rc.15`). Optional — when omitted the holder resolves the channel's latest tag using its own GitHub token.",
+              "constraints": {}
+            },
+            {
+              "key": "target",
+              "title": "Target",
+              "widget": "text",
+              "required": true,
+              "description": "Rust target triple of the requester (e.g. `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`). The holder may be on a different arch, so the caller MUST specify the asset they need.",
+              "constraints": {}
+            },
+            {
+              "key": "channel",
+              "title": "Channel",
+              "widget": "text",
+              "required": false,
+              "description": "Channel the requester wants the latest of (`stable` | `rc`). Required when `version` is omitted; ignored when `version` is present.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "repair",
+          "title": "Repair",
+          "description": "Repair one thing on a system; `dryRun` returns the plan.",
+          "path": "/v1/systems/{id}/repair",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "reason",
+              "title": "Reason",
+              "widget": "text",
+              "required": true,
+              "description": "Why the repair runs; kept in the audit log.",
+              "constraints": {}
+            },
+            {
+              "key": "kind",
+              "title": "Kind",
+              "widget": "text",
+              "required": false,
+              "description": "The sudoers drop-in and, on a workstation, the power grants.",
+              "constraints": {}
+            },
+            {
+              "key": "serviceUser",
+              "title": "Service User",
+              "widget": "text",
+              "required": false,
+              "description": "`privilege`: the service user; defaults to the one the sudoers drop-in names.",
+              "constraints": {}
+            },
+            {
+              "key": "classes",
+              "title": "Classes",
+              "widget": "list",
+              "required": false,
+              "description": "Which classes to plan; repeatable. Empty means every class except `worktrees`, which is planned only when named.",
+              "constraints": {}
+            },
+            {
+              "key": "items",
+              "title": "Items",
+              "widget": "list",
+              "required": false,
+              "description": "The exact items a dry run pinned. The plan fills these in and `activities.patch` replays them; without items the verb only plans.",
+              "constraints": {}
+            },
+            {
+              "key": "actions",
+              "title": "Actions",
+              "widget": "list",
+              "required": false,
+              "description": "The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; `activities.patch` replays them.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "repin",
+          "title": "Repin",
+          "description": "Move the identity pin of `subject` to a new key; only `subject` itself may call it.",
+          "path": "/v1/systems/{id}/repin",
+          "access": {
+            "role": "super-admin"
+          },
+          "form": [
+            {
+              "key": "subject",
+              "title": "Subject",
+              "widget": "text",
+              "required": true,
+              "constraints": {
+                "format": "uuid"
+              }
+            },
+            {
+              "key": "identityFp",
+              "title": "Identity Fp",
+              "widget": "text",
+              "required": true,
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "require_bound",
+          "title": "Require Bound",
+          "path": "/v1/systems/{id}/require_bound",
+          "access": {
+            "role": "admin"
+          },
+          "form": [],
+          "plannable": true
+        },
+        {
+          "name": "restart",
+          "title": "Restart",
+          "description": "Restart a service this system's init system manages.",
+          "path": "/v1/systems/{id}/restart",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "service",
+              "title": "Service",
+              "widget": "text",
+              "required": true,
+              "description": "The service as the init system spells it, e.g. `act_runner`.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "revoke",
+          "title": "Revoke",
+          "description": "Revoke every mesh certificate issued to `subject`; runs on a CA holder.",
+          "path": "/v1/systems/{id}/revoke",
+          "access": {
+            "role": "super-admin"
+          },
+          "form": [
+            {
+              "key": "subject",
+              "title": "Subject",
+              "widget": "text",
+              "required": true,
+              "constraints": {
+                "format": "uuid"
+              }
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "roll",
+          "title": "Roll",
+          "description": "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n  - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `host_actions: [clear_dev_source]`\n  - system identity: `hostname`, `fqdn`\n  - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n  - OS package upgrade: `host_actions: [os_packages]`",
+          "path": "/v1/systems/{id}/roll",
+          "access": {
+            "role": "super-admin"
+          },
+          "form": [
+            {
+              "key": "self_only",
+              "title": "Self Only",
+              "widget": "toggle",
+              "required": false,
+              "description": "Act on THIS system only: never fan out, never forward. Internal — it is how the fan-out drives each of its legs, how the mesh liveness probe asks one system about itself, and the terminal spelling an id-addressed call is forwarded as. Because the hop carries it, a forwarded update cannot bounce onward, so no resolution loop is possible.",
+              "constraints": {}
+            },
+            {
+              "key": "scope",
+              "title": "Scope",
+              "widget": "text",
+              "required": false,
+              "description": "Transitional: `--scope` is gone. It was a caller-chosen mode standing in for addressing — omit `--id` for every system, pass one for a single system (#647). Rejected rather than ignored, because these args carry no `deny_unknown_fields`: a stale client sending `{\"scope\":\"host\"}` would otherwise be silently promoted from \"just me\" to \"the whole fleet\".",
+              "constraints": {}
+            },
+            {
+              "key": "fleet_options",
+              "title": "Fleet Options",
+              "widget": "list",
+              "required": false,
+              "description": "Fleet scope only: roll modifiers. Repeat the flag to combine them.",
+              "constraints": {}
+            },
+            {
+              "key": "channel",
+              "title": "Channel",
+              "widget": "text",
+              "required": false,
+              "description": "Switch update channel: stable | beta. On change, applies latest on the new channel. (For local hot-reload dev builds use `orca dev enable` — that is a separate mechanism, not an update channel.)",
+              "constraints": {}
+            },
+            {
+              "key": "version",
+              "title": "Version",
+              "widget": "text",
+              "required": false,
+              "description": "Apply a specific version (semver, leading `v` optional) as a one-shot — it does not pin, and never blocks a later update to latest. Omit to update to the channel latest. A daemon never updates itself; updates come from an operator, or from the rollout controller under the meerkat policy.",
+              "constraints": {}
+            },
+            {
+              "key": "expected_digests",
+              "title": "Expected Digests",
+              "widget": "list",
+              "required": false,
+              "description": "The sha256 digests `version` was verified with on the rollout controller. When set, the downloaded binary must match one of them, on the direct and the delegated fetch alike, and `version` is required.",
+              "constraints": {}
+            },
+            {
+              "key": "dry_run_leg",
+              "title": "Dry Run Leg",
+              "widget": "toggle",
+              "required": false,
+              "description": "Set by a controller that previews its legs with `dryRun`. A direct call (`self_only` unset) applies unless `dryRun`; a `self_only` leg applies only when this (or `version`) is set and `dryRun` is not, so a bare `self_only` probe never applies.",
+              "constraints": {}
+            },
+            {
+              "key": "dev_source",
+              "title": "Dev Source",
+              "widget": "text",
+              "required": false,
+              "description": "Set the dev-source URL (orca fetches binaries from there instead of GitHub).",
+              "constraints": {}
+            },
+            {
+              "key": "release_source",
+              "title": "Release Source",
+              "widget": "text",
+              "required": false,
+              "description": "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `systems.update.create` to roll.",
+              "constraints": {}
+            },
+            {
+              "key": "plugin_signatures",
+              "title": "Plugin Signatures",
+              "widget": "text",
+              "required": false,
+              "description": "Set the fleet plugin signature policy: `enforce` refuses a plugin release published without a `.minisig`; `warn` (the default) installs it with a warning, untrusted for privileged ops. A signature that does not verify is refused under both.",
+              "constraints": {}
+            },
+            {
+              "key": "versions_page",
+              "title": "Versions Page",
+              "widget": "number",
+              "required": false,
+              "description": "Zero-based page of the version list to return in `available_versions`. The list is channel-scoped and ordered most-recent-first; page 0 is the newest `versions_per_page` releases. `versions_total` reports the full count so callers can drive a pager. Omit → page 0.",
+              "constraints": {
+                "minimum": 0.0,
+                "format": "uint"
+              }
+            },
+            {
+              "key": "versions_per_page",
+              "title": "Versions Per Page",
+              "widget": "number",
+              "required": false,
+              "description": "Page size for the version list (default 20, capped at 100 — the GitHub listing window). Omit → 20.",
+              "constraints": {
+                "minimum": 0.0,
+                "format": "uint"
+              }
+            },
+            {
+              "key": "view",
+              "title": "View",
+              "widget": "text",
+              "required": false,
+              "description": "Narrowed response views for `systems.update.create`.",
+              "constraints": {}
+            },
+            {
+              "key": "hostname",
+              "title": "Hostname",
+              "widget": "text",
+              "required": false,
+              "description": "Change this host's OS hostname. Also updates `host.display_name` setting.",
+              "constraints": {}
+            },
+            {
+              "key": "fqdn",
+              "title": "Fqdn",
+              "widget": "text",
+              "required": false,
+              "description": "Set the host's FQDN setting (no DNS write — UI/peer-display only).",
+              "constraints": {}
+            },
+            {
+              "key": "local_login",
+              "title": "Local Login",
+              "widget": "toggle",
+              "required": false,
+              "description": "Toggle local (loopback) operator login on THIS host. `true` (default when unset) accepts `orca sessions create`/MCP/REST login over loopback; `false` refuses it so only browser/remote signin remains. Per-instance security control — disabling it on a host with no browser signin path can lock you out, so re-enable requires an existing session.",
+              "constraints": {}
+            },
+            {
+              "key": "lan_v4",
+              "title": "Lan V4",
+              "widget": "text",
+              "required": false,
+              "description": "Manual LAN IPv4 override.",
+              "constraints": {}
+            },
+            {
+              "key": "lan_v6",
+              "title": "Lan V6",
+              "widget": "text",
+              "required": false,
+              "description": "Manual LAN IPv6 override.",
+              "constraints": {}
+            },
+            {
+              "key": "tailscale_v4",
+              "title": "Tailscale V4",
+              "widget": "text",
+              "required": false,
+              "description": "Manual Tailscale IPv4 override.",
+              "constraints": {}
+            },
+            {
+              "key": "tailscale_v6",
+              "title": "Tailscale V6",
+              "widget": "text",
+              "required": false,
+              "description": "Manual Tailscale IPv6 override.",
+              "constraints": {}
+            },
+            {
+              "key": "host_actions",
+              "title": "Host Actions",
+              "widget": "list",
+              "required": false,
+              "description": "THIS-system maintenance actions to run. Repeat the flag to combine them.",
+              "constraints": {}
+            },
+            {
+              "key": "daemon",
+              "title": "Daemon",
+              "widget": "text",
+              "required": false,
+              "description": "Daemon action: \"stop\" (SIGTERM), \"park\" (SIGUSR1, release port), or \"reclaim\" (SIGUSR2, take port back).",
+              "constraints": {}
+            },
+            {
+              "key": "component",
+              "title": "Component",
+              "widget": "text",
+              "required": false,
+              "description": "What a system update changes.",
+              "constraints": {}
+            },
+            {
+              "key": "web_path",
+              "title": "Web Path",
+              "widget": "text",
+              "required": false,
+              "description": "`component=web`: the exact route path to give an owner, e.g. `/`.",
+              "constraints": {}
+            },
+            {
+              "key": "web_owner",
+              "title": "Web Owner",
+              "widget": "text",
+              "required": false,
+              "description": "`component=web`: the provider to serve `webPath`.",
+              "constraints": {}
+            },
+            {
+              "key": "action",
+              "title": "Action",
+              "widget": "text",
+              "required": false,
+              "description": "Discrete `systems.update.create` actions. `None` (the default) runs the binary/host update flow.",
+              "constraints": {}
+            },
+            {
+              "key": "name",
+              "title": "Name",
+              "widget": "text",
+              "required": false,
+              "description": "Capability provider name for `enable_cap` / `disable_cap` / `recheck_cap` (e.g. `docker`, `proxmox`).",
+              "constraints": {}
+            },
+            {
+              "key": "reason",
+              "title": "Reason",
+              "widget": "text",
+              "required": false,
+              "description": "Operator-visible reason for `disable_cap`.",
+              "constraints": {}
+            },
+            {
+              "key": "peer",
+              "title": "Peer",
+              "widget": "text",
+              "required": false,
+              "description": "Peer id to scope this knob to. Omit to write the global default. The CLI long is `--retention-peer` to avoid colliding with the global `--peer` mesh-dispatch flag (#455); the serde/MCP field stays `peer`.",
+              "constraints": {}
+            },
+            {
+              "key": "days",
+              "title": "Days",
+              "widget": "number",
+              "required": false,
+              "description": "Age cap in days. Pass to set, omit to leave unchanged.",
+              "constraints": {
+                "format": "double"
+              }
+            },
+            {
+              "key": "maxMb",
+              "title": "Max Mb",
+              "widget": "number",
+              "required": false,
+              "description": "Size cap in megabytes. Pass to set, omit to leave unchanged.",
+              "constraints": {
+                "format": "double"
+              }
+            },
+            {
+              "key": "maxRows",
+              "title": "Max Rows",
+              "widget": "number",
+              "required": false,
+              "description": "Row count cap. Pass to set, omit to leave unchanged.",
+              "constraints": {
+                "format": "int64"
+              }
+            },
+            {
+              "key": "schedulerRunsPerJob",
+              "title": "Scheduler Runs Per Job",
+              "widget": "number",
+              "required": false,
+              "description": "Instance-global: rows kept per job in `scheduler_runs`. Only valid on the global view (omit `peer`); must be positive. Omit to leave unchanged.",
+              "constraints": {
+                "format": "int64"
+              }
+            },
+            {
+              "key": "sessionEventsDays",
+              "title": "Session Events Days",
+              "widget": "number",
+              "required": false,
+              "description": "Instance-global: `session_events` retention window in days. Only valid on the global view (omit `peer`). Omit to leave unchanged.",
+              "constraints": {
+                "format": "int64"
+              }
+            },
+            {
+              "key": "unset",
+              "title": "Unset",
+              "widget": "toggle",
+              "required": false,
+              "description": "When true, REMOVE any override and fall back to the global / built-in default. Mutually exclusive with the value args.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "rotate_ca",
+          "title": "Rotate CA",
+          "description": "Rotate the mesh CA on a secure member. The old CA stays trusted for the overlap while every member renews onto the new one.",
+          "path": "/v1/systems/{id}/rotate_ca",
+          "access": {
+            "role": "super-admin",
+            "stepUp": true,
+            "secondFactor": true
+          },
+          "form": [
+            {
+              "key": "reason",
+              "title": "Reason",
+              "widget": "text",
+              "required": true,
+              "description": "Why the CA is rotated; kept in the audit log.",
+              "constraints": {}
+            },
+            {
+              "key": "overlapDays",
+              "title": "Overlap Days",
+              "widget": "number",
+              "required": false,
+              "description": "Days the old CA stays trusted, 1 to 90 (default 30).",
+              "constraints": {
+                "minimum": 0.0,
+                "maximum": 255.0,
+                "format": "uint8"
+              }
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "rotate_identity",
+          "title": "Rotate Identity",
+          "description": "Replace this system's identity key; every member re-pins it before the old key is dropped.",
+          "path": "/v1/systems/{id}/rotate_identity",
+          "access": {
+            "role": "super-admin",
+            "stepUp": true,
+            "secondFactor": true
+          },
+          "form": [
+            {
+              "key": "reason",
+              "title": "Reason",
+              "widget": "text",
+              "required": true,
+              "description": "Why the identity key is rotated; kept in the audit log.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "run_schedule",
+          "title": "Run Schedule",
+          "description": "Run one schedule now, out of band.",
+          "path": "/v1/systems/{id}/run_schedule",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "name",
+              "title": "Name",
+              "widget": "text",
+              "required": true,
+              "description": "The schedule's name, from `systems/{id}/schedules`.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "sleep",
+          "title": "Sleep",
+          "description": "Suspend a system after telling every member.",
+          "path": "/v1/systems/{id}/sleep",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "force",
+              "title": "Force",
+              "widget": "toggle",
+              "required": true,
+              "description": "Sleep even when no member could wake this system.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "unpin",
+          "title": "Unpin",
+          "path": "/v1/systems/{id}/unpin",
+          "access": {
+            "role": "admin"
+          },
+          "form": [],
+          "plannable": true
+        },
+        {
+          "name": "update",
+          "title": "Update",
+          "description": "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n  - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `host_actions: [clear_dev_source]`\n  - system identity: `hostname`, `fqdn`\n  - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n  - OS package upgrade: `host_actions: [os_packages]`",
+          "path": "/v1/systems/{id}/update",
+          "access": {
+            "role": "super-admin"
+          },
+          "form": [
+            {
+              "key": "self_only",
+              "title": "Self Only",
+              "widget": "toggle",
+              "required": false,
+              "description": "Act on THIS system only: never fan out, never forward. Internal — it is how the fan-out drives each of its legs, how the mesh liveness probe asks one system about itself, and the terminal spelling an id-addressed call is forwarded as. Because the hop carries it, a forwarded update cannot bounce onward, so no resolution loop is possible.",
+              "constraints": {}
+            },
+            {
+              "key": "scope",
+              "title": "Scope",
+              "widget": "text",
+              "required": false,
+              "description": "Transitional: `--scope` is gone. It was a caller-chosen mode standing in for addressing — omit `--id` for every system, pass one for a single system (#647). Rejected rather than ignored, because these args carry no `deny_unknown_fields`: a stale client sending `{\"scope\":\"host\"}` would otherwise be silently promoted from \"just me\" to \"the whole fleet\".",
+              "constraints": {}
+            },
+            {
+              "key": "fleet_options",
+              "title": "Fleet Options",
+              "widget": "list",
+              "required": false,
+              "description": "Fleet scope only: roll modifiers. Repeat the flag to combine them.",
+              "constraints": {}
+            },
+            {
+              "key": "channel",
+              "title": "Channel",
+              "widget": "text",
+              "required": false,
+              "description": "Switch update channel: stable | beta. On change, applies latest on the new channel. (For local hot-reload dev builds use `orca dev enable` — that is a separate mechanism, not an update channel.)",
+              "constraints": {}
+            },
+            {
+              "key": "version",
+              "title": "Version",
+              "widget": "text",
+              "required": false,
+              "description": "Apply a specific version (semver, leading `v` optional) as a one-shot — it does not pin, and never blocks a later update to latest. Omit to update to the channel latest. A daemon never updates itself; updates come from an operator, or from the rollout controller under the meerkat policy.",
+              "constraints": {}
+            },
+            {
+              "key": "expected_digests",
+              "title": "Expected Digests",
+              "widget": "list",
+              "required": false,
+              "description": "The sha256 digests `version` was verified with on the rollout controller. When set, the downloaded binary must match one of them, on the direct and the delegated fetch alike, and `version` is required.",
+              "constraints": {}
+            },
+            {
+              "key": "dry_run_leg",
+              "title": "Dry Run Leg",
+              "widget": "toggle",
+              "required": false,
+              "description": "Set by a controller that previews its legs with `dryRun`. A direct call (`self_only` unset) applies unless `dryRun`; a `self_only` leg applies only when this (or `version`) is set and `dryRun` is not, so a bare `self_only` probe never applies.",
+              "constraints": {}
+            },
+            {
+              "key": "dev_source",
+              "title": "Dev Source",
+              "widget": "text",
+              "required": false,
+              "description": "Set the dev-source URL (orca fetches binaries from there instead of GitHub).",
+              "constraints": {}
+            },
+            {
+              "key": "release_source",
+              "title": "Release Source",
+              "widget": "text",
+              "required": false,
+              "description": "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `systems.update.create` to roll.",
+              "constraints": {}
+            },
+            {
+              "key": "plugin_signatures",
+              "title": "Plugin Signatures",
+              "widget": "text",
+              "required": false,
+              "description": "Set the fleet plugin signature policy: `enforce` refuses a plugin release published without a `.minisig`; `warn` (the default) installs it with a warning, untrusted for privileged ops. A signature that does not verify is refused under both.",
+              "constraints": {}
+            },
+            {
+              "key": "versions_page",
+              "title": "Versions Page",
+              "widget": "number",
+              "required": false,
+              "description": "Zero-based page of the version list to return in `available_versions`. The list is channel-scoped and ordered most-recent-first; page 0 is the newest `versions_per_page` releases. `versions_total` reports the full count so callers can drive a pager. Omit → page 0.",
+              "constraints": {
+                "minimum": 0.0,
+                "format": "uint"
+              }
+            },
+            {
+              "key": "versions_per_page",
+              "title": "Versions Per Page",
+              "widget": "number",
+              "required": false,
+              "description": "Page size for the version list (default 20, capped at 100 — the GitHub listing window). Omit → 20.",
+              "constraints": {
+                "minimum": 0.0,
+                "format": "uint"
+              }
+            },
+            {
+              "key": "view",
+              "title": "View",
+              "widget": "text",
+              "required": false,
+              "description": "Narrowed response views for `systems.update.create`.",
+              "constraints": {}
+            },
+            {
+              "key": "hostname",
+              "title": "Hostname",
+              "widget": "text",
+              "required": false,
+              "description": "Change this host's OS hostname. Also updates `host.display_name` setting.",
+              "constraints": {}
+            },
+            {
+              "key": "fqdn",
+              "title": "Fqdn",
+              "widget": "text",
+              "required": false,
+              "description": "Set the host's FQDN setting (no DNS write — UI/peer-display only).",
+              "constraints": {}
+            },
+            {
+              "key": "local_login",
+              "title": "Local Login",
+              "widget": "toggle",
+              "required": false,
+              "description": "Toggle local (loopback) operator login on THIS host. `true` (default when unset) accepts `orca sessions create`/MCP/REST login over loopback; `false` refuses it so only browser/remote signin remains. Per-instance security control — disabling it on a host with no browser signin path can lock you out, so re-enable requires an existing session.",
+              "constraints": {}
+            },
+            {
+              "key": "lan_v4",
+              "title": "Lan V4",
+              "widget": "text",
+              "required": false,
+              "description": "Manual LAN IPv4 override.",
+              "constraints": {}
+            },
+            {
+              "key": "lan_v6",
+              "title": "Lan V6",
+              "widget": "text",
+              "required": false,
+              "description": "Manual LAN IPv6 override.",
+              "constraints": {}
+            },
+            {
+              "key": "tailscale_v4",
+              "title": "Tailscale V4",
+              "widget": "text",
+              "required": false,
+              "description": "Manual Tailscale IPv4 override.",
+              "constraints": {}
+            },
+            {
+              "key": "tailscale_v6",
+              "title": "Tailscale V6",
+              "widget": "text",
+              "required": false,
+              "description": "Manual Tailscale IPv6 override.",
+              "constraints": {}
+            },
+            {
+              "key": "host_actions",
+              "title": "Host Actions",
+              "widget": "list",
+              "required": false,
+              "description": "THIS-system maintenance actions to run. Repeat the flag to combine them.",
+              "constraints": {}
+            },
+            {
+              "key": "daemon",
+              "title": "Daemon",
+              "widget": "text",
+              "required": false,
+              "description": "Daemon action: \"stop\" (SIGTERM), \"park\" (SIGUSR1, release port), or \"reclaim\" (SIGUSR2, take port back).",
+              "constraints": {}
+            },
+            {
+              "key": "component",
+              "title": "Component",
+              "widget": "text",
+              "required": false,
+              "description": "What a system update changes.",
+              "constraints": {}
+            },
+            {
+              "key": "web_path",
+              "title": "Web Path",
+              "widget": "text",
+              "required": false,
+              "description": "`component=web`: the exact route path to give an owner, e.g. `/`.",
+              "constraints": {}
+            },
+            {
+              "key": "web_owner",
+              "title": "Web Owner",
+              "widget": "text",
+              "required": false,
+              "description": "`component=web`: the provider to serve `webPath`.",
+              "constraints": {}
+            },
+            {
+              "key": "action",
+              "title": "Action",
+              "widget": "text",
+              "required": false,
+              "description": "Discrete `systems.update.create` actions. `None` (the default) runs the binary/host update flow.",
+              "constraints": {}
+            },
+            {
+              "key": "name",
+              "title": "Name",
+              "widget": "text",
+              "required": false,
+              "description": "Capability provider name for `enable_cap` / `disable_cap` / `recheck_cap` (e.g. `docker`, `proxmox`).",
+              "constraints": {}
+            },
+            {
+              "key": "reason",
+              "title": "Reason",
+              "widget": "text",
+              "required": false,
+              "description": "Operator-visible reason for `disable_cap`.",
+              "constraints": {}
+            },
+            {
+              "key": "peer",
+              "title": "Peer",
+              "widget": "text",
+              "required": false,
+              "description": "Peer id to scope this knob to. Omit to write the global default. The CLI long is `--retention-peer` to avoid colliding with the global `--peer` mesh-dispatch flag (#455); the serde/MCP field stays `peer`.",
+              "constraints": {}
+            },
+            {
+              "key": "days",
+              "title": "Days",
+              "widget": "number",
+              "required": false,
+              "description": "Age cap in days. Pass to set, omit to leave unchanged.",
+              "constraints": {
+                "format": "double"
+              }
+            },
+            {
+              "key": "maxMb",
+              "title": "Max Mb",
+              "widget": "number",
+              "required": false,
+              "description": "Size cap in megabytes. Pass to set, omit to leave unchanged.",
+              "constraints": {
+                "format": "double"
+              }
+            },
+            {
+              "key": "maxRows",
+              "title": "Max Rows",
+              "widget": "number",
+              "required": false,
+              "description": "Row count cap. Pass to set, omit to leave unchanged.",
+              "constraints": {
+                "format": "int64"
+              }
+            },
+            {
+              "key": "schedulerRunsPerJob",
+              "title": "Scheduler Runs Per Job",
+              "widget": "number",
+              "required": false,
+              "description": "Instance-global: rows kept per job in `scheduler_runs`. Only valid on the global view (omit `peer`); must be positive. Omit to leave unchanged.",
+              "constraints": {
+                "format": "int64"
+              }
+            },
+            {
+              "key": "sessionEventsDays",
+              "title": "Session Events Days",
+              "widget": "number",
+              "required": false,
+              "description": "Instance-global: `session_events` retention window in days. Only valid on the global view (omit `peer`). Omit to leave unchanged.",
+              "constraints": {
+                "format": "int64"
+              }
+            },
+            {
+              "key": "unset",
+              "title": "Unset",
+              "widget": "toggle",
+              "required": false,
+              "description": "When true, REMOVE any override and fall back to the global / built-in default. Mutually exclusive with the value args.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "wake",
+          "title": "Wake",
+          "path": "/v1/systems/{id}/wake",
+          "access": {
+            "role": "admin"
+          },
+          "form": [],
+          "plannable": true
+        }
+      ],
+      "related": [
+        {
+          "name": "discovered",
+          "title": "Discovered",
+          "path": "/v1/systems/{id}/discovered",
+          "access": {
+            "role": "any"
+          },
+          "many": true,
+          "columns": [
+            {
+              "key": "id",
+              "title": "ID",
+              "widget": "text",
+              "priority": 0
+            },
+            {
+              "key": "hostname",
+              "title": "Hostname",
+              "widget": "text",
+              "priority": 1
+            }
+          ],
+          "sections": []
+        },
+        {
+          "name": "offers",
+          "title": "Offers",
+          "path": "/v1/systems/{id}/offers",
+          "access": {
+            "role": "any"
+          },
+          "many": true,
+          "columns": [
+            {
+              "key": "offer_id",
+              "title": "Offer ID",
+              "widget": "text",
+              "priority": 0
+            },
+            {
+              "key": "direction",
+              "title": "Direction",
+              "widget": "text",
+              "priority": 1
+            },
+            {
+              "key": "peer_pubkey_fp",
+              "title": "Peer Pubkey Fp",
+              "widget": "text",
+              "priority": 2
+            },
+            {
+              "key": "peer_hostname",
+              "title": "Peer Hostname",
+              "widget": "text",
+              "priority": 3
+            },
+            {
+              "key": "peer_addr",
+              "title": "Peer Addr",
+              "widget": "text",
+              "priority": 4
+            },
+            {
+              "key": "peer_port",
+              "title": "Peer Port",
+              "widget": "number",
+              "priority": 5
+            }
+          ],
+          "sections": []
+        },
+        {
+          "name": "power",
+          "title": "Power",
+          "description": "A system's power: wake-on-LAN modes, its policy and what it can inspect.",
+          "path": "/v1/systems/{id}/power",
+          "access": {
+            "role": "read"
+          },
+          "many": true,
+          "columns": [
+            {
+              "key": "supported",
+              "title": "Supported",
+              "widget": "toggle",
+              "priority": 0
+            },
+            {
+              "key": "wolUnreadableReason",
+              "title": "Wol Unreadable Reason",
+              "widget": "text",
+              "priority": 1
+            }
+          ],
+          "sections": []
+        },
+        {
+          "name": "roster",
+          "title": "Roster",
+          "description": "A joined member as the answering system holds it. The answering system's own row carries its `mesh` identity.",
+          "path": "/v1/systems/{id}/roster",
+          "access": {
+            "role": "any"
+          },
+          "many": true,
+          "columns": [
+            {
+              "key": "id",
+              "title": "ID",
+              "widget": "text",
+              "priority": 0
+            },
+            {
+              "key": "hostname",
+              "title": "Hostname",
+              "widget": "text",
+              "priority": 1
+            },
+            {
+              "key": "last_seen_at",
+              "title": "Last Seen At",
+              "widget": "timestamp",
+              "priority": 2
+            },
+            {
+              "key": "update_checked_at",
+              "title": "Update Checked At",
+              "widget": "timestamp",
+              "priority": 3
+            }
+          ],
+          "sections": []
+        },
+        {
+          "name": "schedules",
+          "title": "Schedules",
+          "description": "A job this system runs on a cron schedule, with its next and last run.",
+          "path": "/v1/systems/{id}/schedules",
+          "access": {
+            "role": "admin"
+          },
+          "many": true,
+          "columns": [
+            {
+              "key": "name",
+              "title": "Name",
+              "widget": "text",
+              "priority": 0
+            }
+          ],
+          "sections": []
+        },
+        {
+          "name": "status",
+          "title": "Status",
+          "description": "Untagged so the default `view=summary` serializes as a bare `SystemStatusReport` — preserving every existing wire decoder (the mesh `peer_detail` cache decodes `SystemStatusReport` straight from a `{}` call).",
+          "path": "/v1/systems/{id}/status",
+          "access": {
+            "role": "any"
+          },
+          "many": true,
+          "columns": [
+            {
+              "key": "version",
+              "title": "Version",
+              "widget": "text",
+              "priority": 0
+            },
+            {
+              "key": "target",
+              "title": "Target",
+              "widget": "text",
+              "priority": 1
+            },
+            {
+              "key": "frontend",
+              "title": "Frontend",
+              "widget": "text",
+              "priority": 2
+            },
+            {
+              "key": "mode",
+              "title": "Mode",
+              "widget": "text",
+              "priority": 3
+            },
+            {
+              "key": "channel",
+              "title": "Channel",
+              "widget": "text",
+              "priority": 4
+            },
+            {
+              "key": "pinned_to",
+              "title": "Pinned To",
+              "widget": "text",
+              "priority": 5
+            }
+          ],
+          "sections": []
+        }
+      ],
       "status": {
         "field": "state",
         "severities": {
@@ -3570,18 +7041,20 @@
     "titles": {
       "version": 1,
       "resource": "titles",
+      "path": "/v1/titles",
       "label": "Title",
       "plural": "Titles",
       "description": "A title: one work across every media backend, with what each holds, serves and wants of it.",
       "icon": "titles",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "media",
+      "order": 1,
       "singleton": false,
       "primary": "title",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -3740,6 +7213,94 @@
             "description": "The row's home mesh; this mesh when absent.",
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "mesh",
+            "title": "Mesh",
+            "widget": "text",
+            "required": false,
+            "description": "The row's home mesh; this mesh when absent.",
+            "constraints": {}
+          },
+          {
+            "key": "wanted",
+            "title": "Wanted",
+            "widget": "toggle",
+            "required": false,
+            "description": "`true` asks every acquirer to want the title, `false` stops wanting it; held copies are kept.",
+            "constraints": {}
+          },
+          {
+            "key": "prefer",
+            "title": "Prefer",
+            "widget": "list",
+            "required": false,
+            "description": "With `wanted: true`: preferred quality or format.",
+            "constraints": {}
+          },
+          {
+            "key": "reject",
+            "title": "Reject",
+            "widget": "list",
+            "required": false,
+            "description": "With `wanted: true`: a quality or format never to grab.",
+            "constraints": {}
+          },
+          {
+            "key": "rescan",
+            "title": "Rescan",
+            "widget": "text",
+            "required": false,
+            "description": "Tell every server to re-read the title. A token already run changes nothing.",
+            "constraints": {
+              "format": "uuid"
+            }
+          },
+          {
+            "key": "search",
+            "title": "Search",
+            "widget": "text",
+            "required": false,
+            "description": "Search every acquirer for the title now. A token already run changes nothing.",
+            "constraints": {
+              "format": "uuid"
+            }
+          },
+          {
+            "key": "import",
+            "title": "Import",
+            "widget": "text",
+            "required": false,
+            "description": "Import the title's completed downloads. A token already run changes nothing.",
+            "constraints": {
+              "format": "uuid"
+            }
+          },
+          {
+            "key": "blocklist",
+            "title": "Blocklist",
+            "widget": "text",
+            "required": false,
+            "description": "The acquirer-local id of a bad release never to grab again; a search follows.",
+            "constraints": {}
+          },
+          {
+            "key": "metadata",
+            "title": "Metadata",
+            "widget": "list",
+            "required": false,
+            "description": "Metadata to set, e.g. `--field series_index=2`; each server maps the keys onto its own fields.",
+            "constraints": {}
+          },
+          {
+            "key": "collections",
+            "title": "Collections",
+            "widget": "list",
+            "required": false,
+            "description": "The collections that hold the title, by name; it joins the end of each new one and leaves the rest. A name no server holds is created.",
+            "constraints": {}
+          }
         ]
       },
       "verbs": {
@@ -3764,23 +7325,27 @@
         "watch": {
           "role": "any"
         }
-      }
+      },
+      "actions": [],
+      "related": []
     },
     "topology": {
       "version": 1,
       "resource": "topology",
+      "path": "/v1/topology",
       "label": "Topology",
-      "plural": "Topologies",
+      "plural": "Topology",
       "description": "One node of the fleet graph: systems, workloads of every kind, routes, networks, devices, shares and service endpoints, joined from the mesh cache with their edges, status and finding counts.",
       "icon": "topology",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "overview",
+      "order": 1,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -3850,6 +7415,8 @@
           "role": "any"
         }
       },
+      "actions": [],
+      "related": [],
       "status": {
         "field": "status",
         "severities": {
@@ -3863,18 +7430,20 @@
     "users": {
       "version": 1,
       "resource": "users",
+      "path": "/v1/users",
       "label": "User",
       "plural": "Users",
       "description": "A person who signs in to orca: their role, state, tokens and profiles. An invite is a user in the `invited` state.",
       "icon": "users",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "access",
+      "order": 1,
       "singleton": false,
       "primary": "id",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -4046,6 +7615,64 @@
             "description": "Sign up with this invite token instead of a password; needs no caller.",
             "constraints": {}
           }
+        ],
+        "patch": [
+          {
+            "key": "profiles",
+            "title": "Profiles",
+            "widget": "list",
+            "required": false,
+            "description": "Every profile the user is given access to; replaces the current grants. Owned profiles are untouched.",
+            "constraints": {}
+          },
+          {
+            "key": "role",
+            "title": "Role",
+            "widget": "select",
+            "required": false,
+            "constraints": {
+              "options": [
+                "any",
+                "read",
+                "read-only",
+                "member",
+                "user",
+                "admin",
+                "super-admin"
+              ]
+            }
+          },
+          {
+            "key": "state",
+            "title": "State",
+            "widget": "select",
+            "required": false,
+            "description": "Where a user is: invited and not signed up yet, active, or disabled.",
+            "constraints": {
+              "options": [
+                "invited",
+                "active",
+                "disabled",
+                "unknown"
+              ]
+            }
+          },
+          {
+            "key": "email",
+            "title": "Email",
+            "widget": "text",
+            "required": false,
+            "description": "The email; an empty value removes it.",
+            "constraints": {}
+          },
+          {
+            "key": "tokens",
+            "title": "Tokens",
+            "widget": "list",
+            "required": false,
+            "description": "Every token the user keeps, by id; the tokens left out are revoked.",
+            "constraints": {}
+          }
         ]
       },
       "verbs": {
@@ -4074,6 +7701,340 @@
           "role": "admin"
         }
       },
+      "actions": [
+        {
+          "name": "bootstrap",
+          "title": "Bootstrap",
+          "description": "A sign-up: the first user with the one-time bootstrap token, an invite redemption, or an open public sign-up.",
+          "path": "/v1/users/{id}/bootstrap",
+          "access": {
+            "role": "any"
+          },
+          "form": [
+            {
+              "key": "token",
+              "title": "Token",
+              "widget": "secret",
+              "required": false,
+              "description": "The token from `<state>/bootstrap-token`; required while no user exists.",
+              "constraints": {}
+            },
+            {
+              "key": "username",
+              "title": "Username",
+              "widget": "text",
+              "required": true,
+              "constraints": {}
+            },
+            {
+              "key": "password",
+              "title": "Password",
+              "widget": "secret",
+              "required": false,
+              "description": "Required unless redeeming an invite.",
+              "constraints": {}
+            },
+            {
+              "key": "email",
+              "title": "Email",
+              "widget": "text",
+              "required": false,
+              "constraints": {}
+            },
+            {
+              "key": "invite",
+              "title": "Invite",
+              "widget": "secret",
+              "required": false,
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "credentials",
+          "title": "Credentials",
+          "description": "Which of your app logins, and what to do with its credential.",
+          "path": "/v1/users/{id}/credentials",
+          "access": {
+            "role": "any",
+            "stepUp": true,
+            "secondFactor": true
+          },
+          "form": [
+            {
+              "key": "accountId",
+              "title": "Account ID",
+              "widget": "text",
+              "required": true,
+              "constraints": {
+                "format": "uuid"
+              }
+            },
+            {
+              "key": "action",
+              "title": "Action",
+              "widget": "select",
+              "required": true,
+              "description": "`reveal` returns the value; `rotate` stores, applies and verifies a new one and returns it once.",
+              "constraints": {
+                "options": [
+                  "reveal",
+                  "rotate"
+                ]
+              }
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "passkeys",
+          "title": "Passkeys",
+          "description": "Register a passkey (`begin`, then `finish` with the browser's reply) or delete one.",
+          "path": "/v1/users/{id}/passkeys",
+          "access": {
+            "role": "any",
+            "stepUp": true
+          },
+          "form": [
+            {
+              "key": "action",
+              "title": "Action",
+              "widget": "select",
+              "required": true,
+              "description": "`register` adds a passkey in two phases; `delete` removes one; a `suspect` passkey is deleted and registered again.",
+              "constraints": {
+                "options": [
+                  "register",
+                  "delete"
+                ]
+              }
+            },
+            {
+              "key": "phase",
+              "title": "Phase",
+              "widget": "select",
+              "required": false,
+              "description": "`begin` returns the options for the browser; `finish` takes its reply.",
+              "constraints": {
+                "options": [
+                  "begin",
+                  "finish"
+                ]
+              }
+            },
+            {
+              "key": "name",
+              "title": "Name",
+              "widget": "text",
+              "required": false,
+              "description": "At most 64 characters; `register` `begin` only.",
+              "constraints": {}
+            },
+            {
+              "key": "ceremony",
+              "title": "Ceremony",
+              "widget": "text",
+              "required": false,
+              "description": "The ceremony `begin` returned; `finish` only.",
+              "constraints": {}
+            },
+            {
+              "key": "credential",
+              "title": "Credential",
+              "widget": "object",
+              "required": false,
+              "description": "The browser's reply to `navigator.credentials.create` or `get`, as `PublicKeyCredential.toJSON()`.",
+              "constraints": {}
+            },
+            {
+              "key": "passkeyId",
+              "title": "Passkey ID",
+              "widget": "text",
+              "required": false,
+              "description": "The passkey to delete.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "password",
+          "title": "Password",
+          "description": "A new password for the user.",
+          "path": "/v1/users/{id}/password",
+          "access": {
+            "role": "super-admin",
+            "stepUp": true,
+            "secondFactor": true
+          },
+          "form": [
+            {
+              "key": "password",
+              "title": "Password",
+              "widget": "secret",
+              "required": true,
+              "description": "At least 8 characters. Write-only: it is never returned.",
+              "constraints": {}
+            },
+            {
+              "key": "revokeSessions",
+              "title": "Revoke Sessions",
+              "widget": "toggle",
+              "required": false,
+              "description": "Revoke every session the user holds. Defaults to true.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "recovery_codes",
+          "title": "Recovery Codes",
+          "path": "/v1/users/{id}/recovery_codes",
+          "access": {
+            "role": "any",
+            "stepUp": true
+          },
+          "form": [],
+          "plannable": true
+        },
+        {
+          "name": "second_factor",
+          "title": "Second Factor",
+          "description": "What to do with your TOTP second factor.",
+          "path": "/v1/users/{id}/second_factor",
+          "access": {
+            "role": "any",
+            "stepUp": true
+          },
+          "form": [
+            {
+              "key": "action",
+              "title": "Action",
+              "widget": "select",
+              "required": true,
+              "description": "`enroll` starts a TOTP enrollment and returns its secret once; `confirm` finishes it with a code; `delete` removes it, with a code.",
+              "constraints": {
+                "options": [
+                  "enroll",
+                  "confirm",
+                  "delete"
+                ]
+              }
+            },
+            {
+              "key": "code",
+              "title": "Code",
+              "widget": "secret",
+              "required": false,
+              "description": "A current code from the authenticator; `confirm` and `delete` need it.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "tokens",
+          "title": "Tokens",
+          "description": "A new API token for the user.",
+          "path": "/v1/users/{id}/tokens",
+          "access": {
+            "role": "admin",
+            "stepUp": true,
+            "secondFactor": true
+          },
+          "form": [
+            {
+              "key": "name",
+              "title": "Name",
+              "widget": "text",
+              "required": true,
+              "description": "A label unique on this host, e.g. `ci-runner`.",
+              "constraints": {}
+            },
+            {
+              "key": "role",
+              "title": "Role",
+              "widget": "select",
+              "required": true,
+              "description": "`super-admin`, `admin` or `read`; never above the user's role.",
+              "constraints": {
+                "options": [
+                  "any",
+                  "read",
+                  "read-only",
+                  "member",
+                  "user",
+                  "admin",
+                  "super-admin"
+                ]
+              }
+            },
+            {
+              "key": "expiresInDays",
+              "title": "Expires In Days",
+              "widget": "number",
+              "required": false,
+              "description": "Days until it expires; it never expires when omitted.",
+              "constraints": {
+                "minimum": 0.0,
+                "format": "uint32"
+              }
+            },
+            {
+              "key": "canMutate",
+              "title": "Can Mutate",
+              "widget": "toggle",
+              "required": false,
+              "description": "Let a `read` token run data writes.",
+              "constraints": {}
+            },
+            {
+              "key": "reason",
+              "title": "Reason",
+              "widget": "text",
+              "required": true,
+              "description": "Why the token is minted; recorded in the audit log.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        }
+      ],
+      "related": [
+        {
+          "name": "passkeys",
+          "title": "Passkeys",
+          "description": "A passkey of the user's.",
+          "path": "/v1/users/{id}/passkeys",
+          "access": {
+            "role": "any"
+          },
+          "many": true,
+          "columns": [
+            {
+              "key": "id",
+              "title": "ID",
+              "widget": "text",
+              "priority": 0
+            },
+            {
+              "key": "name",
+              "title": "Name",
+              "widget": "text",
+              "priority": 1
+            },
+            {
+              "key": "createdAt",
+              "title": "Created At",
+              "widget": "text",
+              "priority": 2
+            }
+          ],
+          "sections": []
+        }
+      ],
       "status": {
         "field": "state",
         "severities": {
@@ -4087,18 +8048,20 @@
     "workloads": {
       "version": 1,
       "resource": "workloads",
+      "path": "/v1/workloads",
       "label": "Workload",
       "plural": "Workloads",
       "description": "Anything orca runs or uses, in one tree linked by `parent`: machines, guests, containers, cloud and external services.",
       "icon": "workloads",
-      "group": "general",
-      "order": 4294967295,
+      "nav": true,
+      "group": "systems",
+      "order": 2,
       "singleton": false,
       "primary": "name",
       "columns": [
         {
           "key": "id",
-          "title": "Id",
+          "title": "ID",
           "widget": "text",
           "priority": 0
         },
@@ -4222,6 +8185,291 @@
           "role": "any"
         }
       },
+      "actions": [
+        {
+          "name": "devices",
+          "title": "Devices",
+          "description": "Bind a host device into an LXC guest.",
+          "path": "/v1/workloads/{id}/devices",
+          "access": {
+            "role": "admin",
+            "stepUp": true
+          },
+          "form": [
+            {
+              "key": "reason",
+              "title": "Reason",
+              "widget": "text",
+              "required": true,
+              "description": "Why the device is bound; kept in the audit log.",
+              "constraints": {}
+            },
+            {
+              "key": "devPath",
+              "title": "Dev Path",
+              "widget": "text",
+              "required": true,
+              "description": "The host device; it must be on the passthrough allowlist.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "exec",
+          "title": "Exec",
+          "description": "Run an allowlisted command inside a guest.",
+          "path": "/v1/workloads/{id}/exec",
+          "access": {
+            "role": "admin",
+            "stepUp": true
+          },
+          "form": [
+            {
+              "key": "reason",
+              "title": "Reason",
+              "widget": "text",
+              "required": true,
+              "description": "Why the command runs; kept in the audit log.",
+              "constraints": {}
+            },
+            {
+              "key": "argv",
+              "title": "Argv",
+              "widget": "list",
+              "required": true,
+              "description": "Command and args; `argv[0]` must be on the lxc-exec allowlist.",
+              "constraints": {}
+            },
+            {
+              "key": "timeoutMs",
+              "title": "Timeout Ms",
+              "widget": "number",
+              "required": false,
+              "constraints": {
+                "minimum": 0.0,
+                "format": "uint64"
+              }
+            },
+            {
+              "key": "scope",
+              "title": "Scope",
+              "widget": "text",
+              "required": false,
+              "description": "PVE endpoint the guest lives in; only a VM needs it.",
+              "constraints": {}
+            },
+            {
+              "key": "node",
+              "title": "Node",
+              "widget": "text",
+              "required": false,
+              "description": "PVE node; for an LXC the orca member of that name runs it.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "files",
+          "title": "Files",
+          "description": "Write a file into a guest.",
+          "path": "/v1/workloads/{id}/files",
+          "access": {
+            "role": "admin",
+            "stepUp": true
+          },
+          "form": [
+            {
+              "key": "reason",
+              "title": "Reason",
+              "widget": "text",
+              "required": true,
+              "description": "Why the file is written; kept in the audit log.",
+              "constraints": {}
+            },
+            {
+              "key": "path",
+              "title": "Path",
+              "widget": "text",
+              "required": true,
+              "description": "Absolute destination path inside the guest.",
+              "constraints": {}
+            },
+            {
+              "key": "contents",
+              "title": "Contents",
+              "widget": "text",
+              "required": true,
+              "constraints": {}
+            },
+            {
+              "key": "mode",
+              "title": "Mode",
+              "widget": "text",
+              "required": false,
+              "description": "POSIX mode as octal, e.g. `0640`.",
+              "constraints": {}
+            },
+            {
+              "key": "owner",
+              "title": "Owner",
+              "widget": "text",
+              "required": false,
+              "description": "`user` or `user:group`.",
+              "constraints": {}
+            },
+            {
+              "key": "scope",
+              "title": "Scope",
+              "widget": "text",
+              "required": false,
+              "constraints": {}
+            },
+            {
+              "key": "node",
+              "title": "Node",
+              "widget": "text",
+              "required": false,
+              "constraints": {}
+            },
+            {
+              "key": "allowUnparseable",
+              "title": "Allow Unparseable",
+              "widget": "toggle",
+              "required": true,
+              "description": "Push bytes that do not parse as the path's format; logged at WARN.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "harden",
+          "title": "Harden",
+          "description": "One hardening change to a workload; planned with `dryRun: true`, applied only on approval.",
+          "path": "/v1/workloads/{id}/harden",
+          "access": {
+            "role": "super-admin",
+            "stepUp": true
+          },
+          "form": [
+            {
+              "key": "change",
+              "title": "Change",
+              "widget": "select",
+              "required": true,
+              "description": "One hardening change a runtime adapter applies to a workload or its engine.",
+              "constraints": {
+                "options": [
+                  "convert-to-rootless-podman",
+                  "drop-socket-mount",
+                  "drop-privileged",
+                  "drop-host-network",
+                  "drop-host-pid",
+                  "set-non-root-user",
+                  "drop-capability",
+                  "make-mount-read-only",
+                  "stop-root-daemon"
+                ]
+              }
+            },
+            {
+              "key": "target",
+              "title": "Target",
+              "widget": "text",
+              "required": false,
+              "description": "The socket, capability or mount source the change applies to.",
+              "constraints": {}
+            },
+            {
+              "key": "sourcePath",
+              "title": "Source Path",
+              "widget": "text",
+              "required": false,
+              "description": "The compose file or quadlet the workload is declared in.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "packages",
+          "title": "Packages",
+          "description": "Read a guest's OS release and package databases.",
+          "path": "/v1/workloads/{id}/packages",
+          "access": {
+            "role": "admin",
+            "stepUp": true
+          },
+          "form": [
+            {
+              "key": "reason",
+              "title": "Reason",
+              "widget": "text",
+              "required": true,
+              "description": "Why the guest is read; kept in the audit log.",
+              "constraints": {}
+            },
+            {
+              "key": "scope",
+              "title": "Scope",
+              "widget": "text",
+              "required": false,
+              "constraints": {}
+            },
+            {
+              "key": "node",
+              "title": "Node",
+              "widget": "text",
+              "required": false,
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        },
+        {
+          "name": "reconcile",
+          "title": "Reconcile",
+          "description": "Reconcile this system's containers.",
+          "path": "/v1/workloads/{id}/reconcile",
+          "access": {
+            "role": "admin"
+          },
+          "form": [
+            {
+              "key": "runtime",
+              "title": "Runtime",
+              "widget": "text",
+              "required": false,
+              "description": "Only this runtime: `docker`, `lxc`, `podman` or `nspawn`.",
+              "constraints": {}
+            }
+          ],
+          "plannable": true
+        }
+      ],
+      "related": [
+        {
+          "name": "logs",
+          "title": "Logs",
+          "description": "One log line of a workload, newest first.",
+          "path": "/v1/workloads/{id}/logs",
+          "access": {
+            "role": "admin"
+          },
+          "many": true,
+          "columns": [
+            {
+              "key": "at",
+              "title": "At",
+              "widget": "timestamp",
+              "priority": 0
+            }
+          ],
+          "sections": []
+        }
+      ],
       "status": {
         "field": "state",
         "severities": {

@@ -32,6 +32,9 @@
       "type": "object",
       "properties": {
         "name": {
+          "$ref": "#/$defs/NavGroupKey"
+        },
+        "title": {
           "type": "string"
         },
         "resources": {
@@ -43,7 +46,21 @@
       },
       "required": [
         "name",
+        "title",
         "resources"
+      ]
+    },
+    "NavGroupKey": {
+      "type": "string",
+      "enum": [
+        "overview",
+        "systems",
+        "network",
+        "storage",
+        "home",
+        "media",
+        "access",
+        "operations"
       ]
     },
     "ResourceView": {
@@ -55,6 +72,9 @@
           "minimum": 0
         },
         "resource": {
+          "type": "string"
+        },
+        "path": {
           "type": "string"
         },
         "label": {
@@ -75,8 +95,11 @@
             "null"
           ]
         },
+        "nav": {
+          "type": "boolean"
+        },
         "group": {
-          "type": "string"
+          "$ref": "#/$defs/NavGroupKey"
         },
         "order": {
           "type": "integer",
@@ -191,6 +214,18 @@
           },
           "additionalProperties": false
         },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ViewAction"
+          }
+        },
+        "related": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ViewRelated"
+          }
+        },
         "status": {
           "anyOf": [
             {
@@ -205,15 +240,19 @@
       "required": [
         "version",
         "resource",
+        "path",
         "label",
         "plural",
+        "nav",
         "group",
         "order",
         "singleton",
         "primary",
         "columns",
         "sections",
-        "verbs"
+        "verbs",
+        "actions",
+        "related"
       ]
     },
     "ViewColumn": {
@@ -393,6 +432,93 @@
       },
       "required": [
         "role"
+      ]
+    },
+    "ViewAction": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "access": {
+          "$ref": "#/$defs/VerbAccess"
+        },
+        "form": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ViewField"
+          }
+        },
+        "plannable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "title",
+        "path",
+        "access",
+        "form",
+        "plannable"
+      ]
+    },
+    "ViewRelated": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "access": {
+          "$ref": "#/$defs/VerbAccess"
+        },
+        "many": {
+          "type": "boolean"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ViewColumn"
+          }
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ViewSection"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "title",
+        "path",
+        "access",
+        "many",
+        "columns",
+        "sections"
       ]
     },
     "StatusMapping": {

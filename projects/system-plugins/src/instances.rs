@@ -47,6 +47,7 @@ pub type InstanceSecrets = BTreeMap<String, SecretRefDecl>;
     filter(name = InstanceFilter, description = "Which instances a list returns."),
     sort(name = InstanceSortKey, description = "What an instance list is ordered by."),
     resource = "instances",
+    view(group = Systems, order = 3),
     verbs(list, get, create, patch, delete),
 )]
 pub struct Instance {

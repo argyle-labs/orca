@@ -10,6 +10,7 @@ use utils::BoxFuture;
     filter(name = SecretHolderFilter, description = "Which secret holders a list returns."),
     sort(name = SecretHolderSortKey, description = "What a list of secret holders is ordered by."),
     resource = "secret-holders",
+    view(group = Access, order = 5),
     verbs(list, get, create(step_up), delete(step_up)),
 )]
 pub struct SecretHolderView {

@@ -30,6 +30,7 @@ pub enum CertKind {
     filter(name = CertFilter, description = "Which certificates a list returns."),
     sort(name = CertSortKey, description = "What a certificate list is ordered by."),
     resource = "certs",
+    view(group = Network, order = 4),
     verbs(list, get, create),
 )]
 pub struct OrcaCert {

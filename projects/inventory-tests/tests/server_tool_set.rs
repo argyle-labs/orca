@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use contract::view::{UNORDERED, ViewVerb};
 use orca_server as _;
 use tool_registry::resource::{RestRoute, rest_routes};
 
@@ -51,4 +52,42 @@ fn every_resource_has_at_most_one_own_route_per_method() {
         repeated.is_empty(),
         "own routes repeating a resource's method: {repeated:?}"
     );
+}
+
+#[test]
+fn every_core_resource_declares_its_nav_place_or_stays_out_of_nav() {
+    let document = tool_registry::views::views(&dispatch::v1::document());
+    assert!(!document.views.is_empty());
+    let undeclared: Vec<&str> = document
+        .views
+        .values()
+        .filter(|view| view.nav && view.order == UNORDERED)
+        .map(|view| view.resource.as_str())
+        .collect();
+    assert!(
+        undeclared.is_empty(),
+        "add `view(group = ..., order = ...)` or `view(nav = false)` to the type of: {undeclared:?}"
+    );
+}
+
+#[test]
+fn every_list_a_client_draws_has_columns() {
+    let document = tool_registry::views::views(&dispatch::v1::document());
+    let listed = document
+        .views
+        .values()
+        .filter(|view| view.verbs.contains_key(&ViewVerb::List))
+        .map(|view| (view.path.as_str(), &view.columns));
+    let related = document
+        .views
+        .values()
+        .flat_map(|view| &view.related)
+        .filter(|related| related.many)
+        .map(|related| (related.path.as_str(), &related.columns));
+    let empty: Vec<&str> = listed
+        .chain(related)
+        .filter(|(_, columns)| columns.is_empty())
+        .map(|(path, _)| path)
+        .collect();
+    assert!(empty.is_empty(), "lists with no columns: {empty:?}");
 }

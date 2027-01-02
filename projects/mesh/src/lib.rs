@@ -741,6 +741,7 @@ pub enum SystemState {
     filter(name = SystemFilter, description = "Which systems a list returns."),
     sort(name = SystemSortKey, description = "What a system list is ordered by."),
     resource = "systems",
+    view(group = Systems, order = 1),
     delete_options = systems::SystemRemoval,
     federated,
     verbs(list, get, create, patch, delete, watch),

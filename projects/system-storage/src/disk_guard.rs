@@ -418,6 +418,7 @@ pub fn upsert(
 #[orca::object(
     description = "The disk guard settings in effect on this system: free-space thresholds, cleanup, log rotation and the CI cache roots, budget and prune.",
     resource = "disk-guard",
+    view(group = Operations, order = 5),
     singleton,
     verbs(get, upsert)
 )]

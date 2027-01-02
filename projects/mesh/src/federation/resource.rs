@@ -35,6 +35,7 @@ pub enum LinkHealth {
     filter(name = MeshFilterArgs, description = "Which meshes a list returns."),
     sort(name = MeshSortKey, description = "What a mesh list is ordered by."),
     resource = "meshes",
+    view(group = Access, order = 6),
     verbs(list, get, create(step_up), patch(step_up), delete(step_up), watch),
     sublist(grants = GrantView),
     sub(invite = MeshInvite),

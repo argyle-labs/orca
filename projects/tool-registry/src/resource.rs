@@ -38,11 +38,23 @@ pub struct PatchArgs<K: clap::Args, C: clap::Args> {
     pub changes: C,
 }
 
-#[orca_macros::object(
-    args,
-    description = "The arguments of a POST to a sub-resource: which row, and the body to record under it."
+fn describe_by_body<B: JsonSchema>(args: &mut Schema) {
+    args.remove("description");
+    let body = B::json_schema(&mut SchemaGenerator::default());
+    let has_fields = body
+        .get("properties")
+        .and_then(JsonSchemaDoc::as_object)
+        .is_some_and(|fields| !fields.is_empty());
+    if has_fields && let Some(description) = body.get("description") {
+        args.insert("description".to_owned(), description.clone());
+    }
+}
+
+#[orca_macros::object(args)]
+#[schemars(
+    rename = "PostArgs_for_{K}_and_{B}",
+    transform = describe_by_body::<B>
 )]
-#[schemars(rename = "PostArgs_for_{K}_and_{B}")]
 pub struct PostArgs<K: clap::Args, B: clap::Args> {
     #[command(flatten)]
     #[orca(flatten)]
@@ -1033,7 +1045,7 @@ fn route_schemas<T: ResourceTool>(generator: &mut SchemaGenerator) -> (Schema, S
     )
 }
 
-const ID_FIELD: &str = "id";
+pub(crate) const ID_FIELD: &str = "id";
 
 pub const WATCH_FIELD: &str = "watch";
 
@@ -3058,6 +3070,17 @@ mod tests {
 
     fn flashes_route() -> Option<&'static RestRoute> {
         rest_routes().find(|r| r.path == "/v1/lamp/{id}/flashes")
+    }
+
+    #[test]
+    fn a_post_is_described_by_its_body_and_never_by_its_key() {
+        let flash = schemars::schema_for!(PostArgs<LampKey, LampFlashBody>);
+        assert_eq!(
+            flash.get("description"),
+            Some(&"Why a lamp is flashed.".into())
+        );
+        let bare = schemars::schema_for!(PostArgs<LampKey, Singleton>);
+        assert_eq!(bare.get("description"), None);
     }
 
     #[test]
