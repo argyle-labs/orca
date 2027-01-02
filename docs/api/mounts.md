@@ -359,7 +359,7 @@ Outcome of a [`StorageBackend::recover_stale`] sweep: a stale-mount health-probe
 
 ### `RemountPolicy`
 
-The typed per-mount remount policy — the whole engine's behaviour axis in one serde object, replacing the opaque `remount_policy` string.
+How this mount is moved to another source or remounted when its storage fails or changes.
 
 | Field | Type | Required | Description |
 |---|---|---|---|

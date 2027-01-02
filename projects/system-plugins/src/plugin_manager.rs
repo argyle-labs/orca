@@ -1539,7 +1539,10 @@ async fn activate_candidate(
     })
 }
 
-#[orca::object(args)]
+#[orca::object(
+    args,
+    description = "Update this plugin to its newest release, or to the version you choose."
+)]
 #[orca(default)]
 pub struct PluginUpdateArgs {
     #[orca(optional)]
@@ -1936,7 +1939,7 @@ pub struct PluginFileRequest {
     aliases = camel,
     default,
     verbatim,
-    description = "A plugin release asset fetched by the holder. `asset_b64` is base64-STANDARD of the raw executable; callers MUST re-verify `sha256` after decode before installing.",
+    description = "A downloadable plugin release with its size, checksum and signature.",
 )]
 pub struct PluginAsset {
     pub asset_b64: String,

@@ -1989,7 +1989,7 @@ The system fields to set; every omitted field is left as it is.
 
 ### `SystemDetailOutput`
 
-Untagged so the default `view=summary` serializes as a bare `SystemStatusReport` — preserving every existing wire decoder (the mesh `peer_detail` cache decodes `SystemStatusReport` straight from a `{}` call).
+What this system is running and how it is doing now.
 
 | Field | Type | Required | Description |
 |---|---|---|---|

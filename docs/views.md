@@ -44,14 +44,14 @@ related data.
 | `nav` | `true`; a view with `false` is in `views` but not in `nav` |
 | `group` | `operations` |
 | `order` | unordered: after the ordered resources, sorted by label |
-| `primary` | first of `name`, `title`, `label`, `hostname`, `id` the item has |
-| `columns` | `id`, primary, status field, enum fields, timestamps (at most 6); when the item has none of these, its scalar fields |
+| `primary` | first of `name`, display name, `label`, `title`, `hostname`, `username`, `domain`, `host`, `target`, `repository` the item has; otherwise `id` |
+| `columns` | 3 to 6 fields, in the order under [Columns](#columns) |
 | `sections` | Summary (scalars), one per object/list field, Timestamps |
 | `forms` | the body fields of `create`, `patch` and `upsert`, with `required` and constraints |
 | `verbs` | each declared method, plus `watch`, with its required role, step-up and second factor |
 | `actions` | one per POST sub-resource route, sorted by name |
 | `related` | one per GET sub-resource route, sorted by name |
-| `status` | the first enum field named `status`, `state`, `health`, `phase` or `severity`, each value mapped to a severity |
+| `status` | the first enum field named `status`, `state`, `health`, `phase` or `severity`, each value mapped to a severity; otherwise an enum inside an object named `health`, `status` or `observed` |
 
 Titles write known initialisms in capitals: `rotate_ca` is "Rotate CA". The
 list is `INITIALISMS` in `projects/contract/src/view.rs`.
@@ -81,9 +81,38 @@ An action's `description` is the one its request body type declares, and a
 related entry's is its response item's. An action whose body has no fields,
 and an item type with no description, leave it out.
 
-When an item is an untagged union, its fallback columns are the scalar
-fields every variant has, or the first variant's when they share none.
-Secret fields are never columns in the fallback.
+## Columns
+
+Columns run primary, status, other enums, names of referenced resources,
+booleans, remaining scalars, timestamps. They leave out:
+
+- `id`, unless it is the primary;
+- an id whose name is beside it: `shareName` stands for `shareId`;
+- secrets, lists, objects, long text such as `description`, and integer row
+  revisions.
+
+An item with fewer than three takes enums, then scalars, from one level
+inside its objects. A column `key`, and the status `field`, is then a dotted
+path such as `health.state`.
+
+When an item is an untagged union, its columns come from the fields every
+variant has, or from the first variant's when they share none.
+
+## Nested fields
+
+A form field and a section's detail describe what they hold:
+
+- `fields` are the properties of an object, or of each item when a list
+  holds objects. Nesting stops at three levels, or when a type repeats; a
+  field at the limit keeps its `widget` and has no `fields`.
+- `item`, on form fields, is the widget of a scalar list's items. Their enum
+  options are in `constraints.options`.
+- `reference` is the resource whose id the field holds: the one its
+  `x-orca-ref` names, or for `<x>Id` and `<x>_id` the one resource whose
+  singular name is `<x>`. It is absent when nothing matches. Columns carry it
+  too.
+
+An object that is a tagged union shows its first variant's fields.
 
 ## Navigation groups
 

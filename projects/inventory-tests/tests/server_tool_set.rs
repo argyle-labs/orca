@@ -91,3 +91,18 @@ fn every_list_a_client_draws_has_columns() {
         .collect();
     assert!(empty.is_empty(), "lists with no columns: {empty:?}");
 }
+
+const SHORT_LISTS: [(&str, &str); 0] = [];
+
+#[test]
+fn every_nav_list_has_three_columns_or_says_why_not() {
+    let document = tool_registry::views::views(&dispatch::v1::document());
+    let short: Vec<&str> = document
+        .views
+        .values()
+        .filter(|view| view.nav && !view.singleton && view.columns.len() < 3)
+        .map(|view| view.resource.as_str())
+        .collect();
+    let explained: Vec<&str> = SHORT_LISTS.iter().map(|(resource, _)| *resource).collect();
+    assert_eq!(short, explained, "each short list needs its reason");
+}

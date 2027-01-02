@@ -271,6 +271,12 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -305,7 +311,7 @@
         "fields": {
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/ViewDetail"
           }
         }
       },
@@ -313,6 +319,37 @@
         "name",
         "title",
         "fields"
+      ]
+    },
+    "ViewDetail": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "widget": {
+          "$ref": "#/$defs/FieldWidget"
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ViewDetail"
+          }
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "widget"
       ]
     },
     "ViewField": {
@@ -338,6 +375,28 @@
         },
         "constraints": {
           "$ref": "#/$defs/FieldConstraints"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ViewField"
+          }
+        },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldWidget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

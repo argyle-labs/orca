@@ -330,10 +330,7 @@ pub struct BackupRef {
     pub checksum: Option<String>,
 }
 
-#[orca_macros::object(
-    eq,
-    description = "A produced, listable backup — the unit a restore selects by date.\n\nCarries the identity a caller needs to *list* a kind's backups and *pick one by date*, which the `backup.*` tool surface returns. Timestamps are Unix **milliseconds** ([[time-values-in-milliseconds]])."
-)]
+#[orca_macros::object(eq, description = "A finished backup you can restore from.")]
 pub struct BackupRecord {
     #[orca(
         description = "Stable, sortable id for this backup: the compact UTC stamp (`YYYYMMDD-HHMMSS`). Unique within a `(kind, instance)` and the value a restore selects with. Sorting ids lexically sorts them chronologically."

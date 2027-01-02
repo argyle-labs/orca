@@ -6,9 +6,9 @@ use crate::roles::satisfies;
 pub const VIEW_EXTENSION: &str = "x-orca-view";
 pub const VIEWS_SCHEMA_VERSION: u32 = 1;
 pub const UNORDERED: u32 = u32::MAX;
-const INITIALISMS: [&str; 15] = [
+const INITIALISMS: [&str; 25] = [
     "CI", "CA", "ID", "IP", "URL", "DNS", "VLAN", "TTL", "SSH", "TLS", "CPU", "GPU", "MAC", "API",
-    "UUID",
+    "UUID", "FP", "WOL", "UI", "OS", "NFS", "SMB", "LXC", "VM", "URI", "URLs",
 ];
 
 #[orca_macros::object(copy, eq, ord, rename_all = "kebab-case")]
@@ -94,7 +94,9 @@ impl Severity {
             | "updating" | "syncing" | "stale" | "draining" => Self::Warning,
             "failed" | "error" | "critical" | "down" | "offline" | "unhealthy" | "dead"
             | "crashed" | "unreachable" => Self::Critical,
-            "stopped" | "disabled" | "idle" | "info" | "created" | "queued" => Self::Info,
+            "stopped" | "disabled" | "idle" | "asleep" | "busy" | "info" | "created" | "queued" => {
+                Self::Info
+            }
             _ => Self::Unknown,
         }
     }
@@ -131,6 +133,12 @@ pub struct ViewField {
     #[orca(optional)]
     pub description: Option<String>,
     pub constraints: FieldConstraints,
+    #[orca(default, skip_if = "Vec::is_empty")]
+    pub fields: Vec<Self>,
+    #[orca(optional)]
+    pub item: Option<FieldWidget>,
+    #[orca(optional)]
+    pub reference: Option<String>,
 }
 
 #[orca_macros::object(eq)]
@@ -139,13 +147,26 @@ pub struct ViewColumn {
     pub title: String,
     pub widget: FieldWidget,
     pub priority: u32,
+    #[orca(optional)]
+    pub reference: Option<String>,
+}
+
+#[orca_macros::object(eq)]
+pub struct ViewDetail {
+    pub key: String,
+    pub title: String,
+    pub widget: FieldWidget,
+    #[orca(optional)]
+    pub reference: Option<String>,
+    #[orca(default, skip_if = "Vec::is_empty")]
+    pub fields: Vec<Self>,
 }
 
 #[orca_macros::object(eq)]
 pub struct ViewSection {
     pub name: String,
     pub title: String,
-    pub fields: Vec<String>,
+    pub fields: Vec<ViewDetail>,
 }
 
 #[orca_macros::object(eq)]
@@ -356,6 +377,16 @@ mod tests {
         assert_eq!(title_case("rotate_ca"), "Rotate CA");
         assert_eq!(title_case("consumerUnitId"), "Consumer Unit ID");
         assert_eq!(title_case("identity"), "Identity");
+        assert_eq!(title_case("peer_pubkey_fp"), "Peer Pubkey FP");
+        assert_eq!(title_case("wolReason"), "WOL Reason");
+        assert_eq!(title_case("repoUrls"), "Repo URLs");
+    }
+
+    #[test]
+    fn a_resting_system_is_information_not_a_problem() {
+        assert_eq!(Severity::of_status("asleep"), Severity::Info);
+        assert_eq!(Severity::of_status("busy"), Severity::Info);
+        assert_eq!(Severity::of_status("failed"), Severity::Critical);
     }
 
     #[test]
