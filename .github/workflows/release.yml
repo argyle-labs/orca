@@ -24,6 +24,8 @@ env:
 jobs:
   version:
     runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.images.outputs.images }}
     defaults:
       run:
         shell: bash
@@ -38,6 +40,12 @@ jobs:
           set -euo pipefail
           . scripts/release-lib.sh
           require_release_version "$TAG" "$MODE"
+      - name: List images
+        id: images
+        run: |
+          set -euo pipefail
+          images="$(scripts/images.sh list)"
+          echo "images=$images" >> "$GITHUB_OUTPUT"
 
   deps-image-build:
     needs: version
@@ -70,6 +78,7 @@ jobs:
           tag: ${{ steps.pick.outputs.tag }}
           extra-tags: ${{ steps.pick.outputs.seed-tag }}
           file: .github/ci-deps/Dockerfile
+          build-cache: 'false'
           build-args: |
             BASE=${{ steps.pick.outputs.base }}
             COOK=release-cook
@@ -267,8 +276,81 @@ jobs:
         with:
           tag: ${{ env.TAG }}
 
+  images:
+    needs: [version, build-x86_64-linux-musl]
+    if: >-
+      ${{ !cancelled()
+      && needs.version.result == 'success'
+      && needs.build-x86_64-linux-musl.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.version.outputs.images) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Release tag
+        id: rel
+        uses: argyle-labs/.github/.github/actions/release-tag@main
+        with:
+          tag: ${{ env.TAG }}
+      - name: Registry login
+        uses: argyle-labs/.github/.github/actions/registry-login@main
+        with:
+          registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
+          registry-http: ${{ vars.CI_REGISTRY_HTTP || 'false' }}
+          username: ${{ secrets.CI_REGISTRY_USER }}
+          password: ${{ secrets.CI_REGISTRY_TOKEN }}
+      - name: Download the musl binary
+        uses: actions/download-artifact@v4
+        with:
+          name: build-x86_64-unknown-linux-musl
+          path: release-binary
+      - name: Build and check
+        uses: ./.github/actions/build-image
+        with:
+          name: ${{ matrix.image.name }}
+          binary: release-binary/${{ matrix.image.binary }}
+          version: ${{ steps.rel.outputs.version }}
+      - name: Push
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.image.image }}
+          REPO: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/${{ matrix.image.image }}
+          VERSION: ${{ steps.rel.outputs.version }}
+          PRERELEASE: ${{ steps.rel.outputs.prerelease }}
+          TOKEN: ${{ github.token }}
+          API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tags=("$VERSION")
+          if [ "$PRERELEASE" != true ]; then
+            newest="$(curl -fsS -H "Authorization: token $TOKEN" "$API/releases/latest" | jq -er .tag_name)"
+            [ "$newest" != "$TAG" ] || tags+=(latest)
+          fi
+          ref="$(<"dist-release/images/$IMAGE.ref")"
+          for tag in "${tags[@]}"; do
+            docker tag "$ref" "$REPO:$tag"
+            docker push "$REPO:$tag"
+            echo "Published $REPO:$tag" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Upload the rootfs
+        if: ${{ contains(matrix.image.outputs, 'rootfs') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rootfs-${{ matrix.image.image }}
+          path: dist-release/images/*.tar.zst*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove the local image
+        if: always()
+        shell: bash
+        run: cat dist-release/images/*.ref | xargs -r docker image rm || true
+
   publish:
-    needs: [package, package-macos-pkg]
+    needs: [package, package-macos-pkg, images]
     runs-on: ubuntu-latest
     steps:
       - name: Publish
@@ -319,7 +401,7 @@ jobs:
         working-directory: projects/eslint-config
         shell: bash
         env:
-          NPM_TOKEN: ${{ secrets.CI_REGISTRY_TOKEN }}
+          NPM_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.CI_REGISTRY_TOKEN }}
         run: |
           set -euo pipefail
           npm ci

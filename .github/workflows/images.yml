@@ -1,0 +1,79 @@
+---
+name: Images
+
+on:
+  pull_request:
+    paths:
+      - images/**
+      - scripts/images.sh
+      - .github/actions/build-image/**
+      - .github/workflows/images.yml
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  images-list:
+    runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.list.outputs.images }}
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: List images
+        id: list
+        shell: bash
+        run: |
+          set -euo pipefail
+          images="$(scripts/images.sh list)"
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+      - name: Latest release with binaries
+        id: release
+        shell: bash
+        env:
+          IMAGES: ${{ steps.list.outputs.images }}
+          TOKEN: ${{ github.token }}
+          API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$(curl -fsS -H "Authorization: token $TOKEN" "$API/releases?draft=false&limit=20" |
+            jq -er --argjson images "$IMAGES" \
+              '[.[] | select(($images | map(.binary)) - [.assets[].name] == [])][0].tag_name')"
+          echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
+
+  images-check:
+    needs: images-list
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.images-list.outputs.images) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Download the release binary
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          ASSET: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{
+            needs.images-list.outputs.tag }}/${{ matrix.image.binary }}
+          BINARY: release-binary/${{ matrix.image.binary }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --create-dirs -H "Authorization: token $TOKEN" \
+            -o "$BINARY" "$ASSET" -o "$BINARY.sha256" "$ASSET.sha256"
+      - name: Build and check
+        uses: ./.github/actions/build-image
+        with:
+          name: ${{ matrix.image.name }}
+          binary: release-binary/${{ matrix.image.binary }}
+          version: ${{ needs.images-list.outputs.tag }}
+      - name: Remove the local image
+        if: always()
+        shell: bash
+        run: cat dist-release/images/*.ref | xargs -r docker image rm || true
