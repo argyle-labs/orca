@@ -460,7 +460,7 @@ impl SubResource for MeshInit {
     }
 }
 
-fn found() -> Result<MeshFounding> {
+pub fn found() -> Result<MeshFounding> {
     let pki = crate::pki_dir();
     let founder = system::host_identity::machine_id().to_owned();
     pki::init_mesh_ca(&pki, &founder)?;

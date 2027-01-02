@@ -273,14 +273,20 @@ async fn apply(
     repo: Option<ConfigRepo>,
     actor: String,
 ) -> Result<Settings> {
-    db::pool::Db::process()
+    let db = db::pool::Db::process();
+    let sources = changes.release_sources.clone();
+    let next = db
         .tx_async(move |conn| {
             let next = load()?.with(&changes, repo.clone());
             validate_relying_party(&next)?;
             save(conn, &next, repo.as_ref(), &actor)?;
             Ok(next)
         })
-        .await
+        .await?;
+    if let Some(sources) = sources {
+        db.write_async(|_| release_source::set(sources)).await?;
+    }
+    Ok(next)
 }
 
 fn validate_relying_party(next: &Settings) -> Result<()> {
@@ -551,7 +557,6 @@ fn load() -> Result<Settings> {
 fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &str) -> Result<()> {
     settings::set(TIMEZONE, &json(&next.timezone))?;
     settings::set(CHANNEL, &json(&next.channel))?;
-    release_source::set(next.release_sources.clone())?;
     settings::set(AUTO_UPDATE, &json(&next.auto_update))?;
     next.allowed_refs
         .iter()
@@ -789,6 +794,26 @@ mod tests {
                 .unwrap();
             assert!(matches!(settings.channel, Channel::Beta));
             assert!(settings.auto_update);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_channel_patch_leaves_the_release_sources_row_unwritten() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let channel = SettingsChanges {
+                channel: Some(Channel::Beta),
+                ..SettingsChanges::default()
+            };
+            apply(channel, None, "a".to_owned())
+                .await
+                .expect("channel patch");
+            let rows = db::pool::Db::process()
+                .read_async(|conn| db::config_store::list(conn, Some("release_sources"), None))
+                .await
+                .unwrap();
+            assert!(rows.is_empty());
         })
         .await;
     }

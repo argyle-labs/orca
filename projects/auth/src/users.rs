@@ -516,6 +516,25 @@ fn unaddressable(username: &str) -> Finding {
     ))
 }
 
+fn signed_up(id: Id, user: identities::users::User) -> anyhow::Result<OrcaUser> {
+    Ok(OrcaUser {
+        id,
+        role: RoleName::parse(&user.role)?,
+        state: if user.disabled {
+            UserState::Disabled
+        } else {
+            UserState::Active
+        },
+        username: user.username,
+        email: user.email,
+        created_at: user.created_at,
+        tokens: Vec::new(),
+        profiles: Vec::new(),
+        invite: None,
+        provisioning: None,
+    })
+}
+
 fn all() -> anyhow::Result<Listed<OrcaUser>> {
     let tokens = crate::api_tokens::list()?;
     let mut users = Vec::new();
@@ -528,18 +547,7 @@ fn all() -> anyhow::Result<Listed<OrcaUser>> {
         users.push(OrcaUser {
             tokens: tokens_of(&tokens, &user.id)?,
             profiles: profiles_of(&user.id)?,
-            role: RoleName::parse(&user.role)?,
-            state: if user.disabled {
-                UserState::Disabled
-            } else {
-                UserState::Active
-            },
-            id,
-            username: user.username,
-            email: user.email,
-            created_at: user.created_at,
-            invite: None,
-            provisioning: None,
+            ..signed_up(id, user)?
         });
     }
     let now_ms = utils::time::now_millis_since_epoch();
@@ -633,136 +641,175 @@ fn invite(draft: UserDraft, caller: &CallerIdentity) -> anyhow::Result<OrcaUser>
     Ok(user)
 }
 
-fn sign_up(draft: &UserDraft) -> anyhow::Result<OrcaUser> {
-    sign_up_as(&utils::id::new(), draft, || Ok(draft.role))
+struct Account<'a> {
+    id: &'a str,
+    username: &'a str,
+    password_hash: String,
+    email: Option<&'a str>,
 }
 
-fn sign_up_as(
-    id: &str,
-    draft: &UserDraft,
-    role_of: impl FnOnce() -> anyhow::Result<RoleName>,
-) -> anyhow::Result<OrcaUser> {
-    let username = draft
-        .username
-        .as_deref()
-        .map(str::trim)
-        .filter(|u| identities::users::is_valid_username(u))
-        .ok_or_else(|| {
-            OrcaError::invalid_field(
-                "username",
-                "an active user needs a username of letters, digits, '.', '_' or '-'",
+impl<'a> Account<'a> {
+    fn checked(id: &'a str, draft: &'a UserDraft) -> anyhow::Result<Self> {
+        let username = draft
+            .username
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| identities::users::is_valid_username(u))
+            .ok_or_else(|| {
+                OrcaError::invalid_field(
+                    "username",
+                    "an active user needs a username of letters, digits, '.', '_' or '-'",
+                )
+            })?;
+        let password = draft
+            .password
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| {
+                OrcaError::invalid_field("password", "an active user needs a password")
+            })?;
+        Ok(Self {
+            id,
+            username,
+            email: draft
+                .email
+                .as_deref()
+                .map(written_email)
+                .transpose()?
+                .flatten(),
+            password_hash: crate::password::hash_password(password)?,
+        })
+    }
+
+    fn create(&self, role: RoleName) -> anyhow::Result<OrcaUser> {
+        let user = db::pool::Db::process().write(|conn| {
+            identities::users::insert_with_email(
+                conn,
+                &identities::users::NewUser {
+                    id: self.id,
+                    username: self.username,
+                    password_hash: &self.password_hash,
+                    role: role.as_str(),
+                    now: &utils::time::now_rfc3339(),
+                },
+                self.email,
             )
         })?;
-    let password = draft
-        .password
-        .as_deref()
-        .filter(|p| !p.is_empty())
-        .ok_or_else(|| OrcaError::invalid_field("password", "an active user needs a password"))?;
-    let hash = crate::password::hash_password(password)?;
-    let now = utils::time::now_rfc3339();
-    let email = draft
-        .email
-        .as_deref()
-        .map(str::trim)
-        .filter(|e| !e.is_empty());
-    db::table::in_transaction(|_| {
-        let role = role_of()?;
-        db::pool::Db::process().write(|tx| {
-            if identities::users::find_auth_by_username(tx, username)?.is_some() {
-                return Err(OrcaError::conflict(format!(
-                    "a user named `{username}` already exists"
-                ))
-                .into());
-            }
-            identities::users::insert(
-                tx,
-                &identities::users::NewUser {
-                    id,
-                    username,
-                    password_hash: &hash,
-                    role: role.as_str(),
-                    now: &now,
-                },
-            )?;
-            identities::users::set_email(tx, id, email, &now)
-        })?;
-        load(&id.parse()?)
-    })
+        signed_up(user.id.parse()?, user)
+    }
 }
 
-fn set_profiles(user_id: &str, grants: &[UserProfileGrant]) -> anyhow::Result<()> {
+fn sign_up(draft: &UserDraft) -> anyhow::Result<OrcaUser> {
+    Account::checked(&utils::id::new(), draft)?.create(draft.role)
+}
+
+struct ProfileShare<'a> {
+    profile_id: &'a str,
+    owner: String,
+    access: &'static str,
+}
+
+fn profile_shares(grants: &[UserProfileGrant]) -> anyhow::Result<Vec<ProfileShare<'_>>> {
+    grants
+        .iter()
+        .map(|grant| {
+            let access = match grant.access {
+                ProfileAccess::Collaborator => "collaborator",
+                ProfileAccess::Viewer => "viewer",
+                ProfileAccess::Owner | ProfileAccess::Unknown => {
+                    return Err(OrcaError::invalid_field(
+                        "profiles",
+                        "a profile grant is `collaborator` or `viewer`",
+                    ));
+                }
+            };
+            let profile_id = grant.profile_id.as_str();
+            let owner = namespace::profiles::get(profile_id)?
+                .ok_or_else(|| {
+                    OrcaError::invalid_field(
+                        "profiles",
+                        format!("no profile has the id `{profile_id}`"),
+                    )
+                })?
+                .owner_user_id;
+            Ok(ProfileShare {
+                profile_id,
+                owner,
+                access,
+            })
+        })
+        .collect()
+}
+
+fn set_profiles(user_id: &str, shares: &[ProfileShare<'_>]) -> anyhow::Result<()> {
     let current = namespace::profiles::list_for_user(user_id)?;
     for row in current.iter().filter(|row| row.owner_user_id != user_id) {
-        if !grants.iter().any(|g| g.profile_id.as_str() == row.id) {
+        if !shares.iter().any(|share| share.profile_id == row.id) {
             namespace::profiles::unshare(&row.id, user_id)?;
         }
     }
-    for grant in grants {
-        let access = match grant.access {
-            ProfileAccess::Collaborator => "collaborator",
-            ProfileAccess::Viewer => "viewer",
-            ProfileAccess::Owner | ProfileAccess::Unknown => {
-                return Err(OrcaError::invalid_field(
-                    "profiles",
-                    "a profile grant is `collaborator` or `viewer`",
-                ));
-            }
-        };
-        let owner = namespace::profiles::get(grant.profile_id.as_str())?
-            .ok_or_else(|| {
-                OrcaError::invalid_field(
-                    "profiles",
-                    format!("no profile has the id `{}`", grant.profile_id),
-                )
-            })?
-            .owner_user_id;
-        if owner != user_id {
-            namespace::profiles::share(grant.profile_id.as_str(), user_id, access)?;
-        }
+    for share in shares.iter().filter(|share| share.owner != user_id) {
+        namespace::profiles::share(share.profile_id, user_id, share.access)?;
     }
     Ok(())
+}
+
+fn row_edit(changes: &UserChanges) -> anyhow::Result<Option<identities::users::UserEdit<'_>>> {
+    let disabled = match changes.state {
+        Some(UserState::Active) => Some(false),
+        Some(UserState::Disabled) => Some(true),
+        Some(UserState::Invited | UserState::Unknown) => {
+            return Err(OrcaError::invalid_field(
+                "state",
+                "a user is set `active` or `disabled`",
+            ));
+        }
+        None => None,
+    };
+    let edit = identities::users::UserEdit {
+        role: changes.role.map(RoleName::as_str),
+        disabled,
+        email: changes.email.as_deref().map(written_email).transpose()?,
+    };
+    let edits = edit.role.is_some() || edit.disabled.is_some() || edit.email.is_some();
+    Ok(edits.then_some(edit))
+}
+
+fn written_email(email: &str) -> anyhow::Result<Option<&str>> {
+    let email = Some(email.trim()).filter(|e| !e.is_empty());
+    if !email.is_none_or(identities::users::is_plausible_email) {
+        return Err(OrcaError::invalid_field(
+            "email",
+            "not a plausible email address",
+        ));
+    }
+    Ok(email)
 }
 
 fn apply(user: &OrcaUser, changes: &UserChanges) -> anyhow::Result<()> {
     let id = user.id.as_str();
-    let now = utils::time::now_rfc3339();
-    db::pool::Db::process().write(|conn| {
-        if let Some(role) = changes.role {
-            identities::users::set_role(conn, id, role.as_str(), &now)
-                .map_err(|e| OrcaError::invalid_field("role", e.to_string()))?;
-        }
-        match changes.state {
-            Some(UserState::Active) => {
-                identities::users::set_disabled(conn, id, false, &now)?;
-            }
-            Some(UserState::Disabled) => {
-                identities::users::set_disabled(conn, id, true, &now)
-                    .map_err(|e| OrcaError::invalid_field("state", e.to_string()))?;
-            }
-            Some(UserState::Invited | UserState::Unknown) => {
-                return Err(OrcaError::invalid_field(
-                    "state",
-                    "a user is set `active` or `disabled`",
-                ));
-            }
-            None => {}
-        }
-        if let Some(email) = &changes.email {
-            let email = Some(email.trim()).filter(|e| !e.is_empty());
-            identities::users::set_email(conn, id, email, &now)
-                .map_err(|e| OrcaError::invalid_field("email", e.to_string()))?;
-        }
-        Ok(())
-    })?;
-    if let Some(keep) = &changes.tokens {
-        for token in user.tokens.iter().filter(|t| !keep.contains(&t.id)) {
-            crate::api_tokens::revoke(token.id.as_str())?;
-        }
+    let shares = changes
+        .profiles
+        .as_deref()
+        .map(profile_shares)
+        .transpose()?;
+    if let Some(edit) = row_edit(changes)? {
+        let field = if edit.role.is_some() { "role" } else { "state" };
+        db::pool::Db::process()
+            .write(|conn| identities::users::edit(conn, id, &edit, &utils::time::now_rfc3339()))
+            .map_err(|e| match e.downcast::<db::consistent::Unavailable>() {
+                Ok(unavailable) => unavailable.into(),
+                Err(e) => OrcaError::invalid_field(field, e.to_string()),
+            })?;
     }
-    if let Some(grants) = &changes.profiles {
-        set_profiles(id, grants)?;
-    }
-    Ok(())
+    db::table::in_transaction(|_| {
+        if let Some(keep) = &changes.tokens {
+            for token in user.tokens.iter().filter(|t| !keep.contains(&t.id)) {
+                crate::api_tokens::revoke(token.id.as_str())?;
+            }
+        }
+        shares.map_or(Ok(()), |shares| set_profiles(id, &shares))
+    })
 }
 
 fn public_signup_enabled() -> bool {
@@ -775,12 +822,6 @@ fn public_signup_enabled() -> bool {
 
 fn user_count() -> anyhow::Result<i64> {
     db::pool::Db::process().read(identities::users::count)
-}
-
-fn username_taken(username: &str) -> anyhow::Result<bool> {
-    Ok(db::pool::Db::process()
-        .read(|c| identities::users::find_auth_by_username(c, username))?
-        .is_some())
 }
 
 const BOOTSTRAP_REFUSED: &str = "the first user signs up with the bootstrap token the daemon wrote to `<state>/bootstrap-token`";
@@ -826,11 +867,13 @@ fn session_user(user: &OrcaUser) -> crate::signin::SessionUser<'_> {
     }
 }
 
-fn start_session_unless_signed_in(ctx: &ToolCtx, user: &OrcaUser) -> anyhow::Result<()> {
-    if caller_of(ctx).is_ok() {
-        return Ok(());
+fn start_session_unless_signed_in(ctx: &ToolCtx, user: &OrcaUser) {
+    if caller_of(ctx).is_err()
+        && let Err(e) =
+            crate::signin::start_web_session(ctx, session_user(user), insecure_signup(ctx))
+    {
+        tracing::warn!(user_id = %user.id.as_str(), "signed up without a session; the user signs in next: {e:#}");
     }
-    crate::signin::start_web_session(ctx, session_user(user), insecure_signup(ctx)).map(drop)
 }
 
 fn insecure_signup(ctx: &ToolCtx) -> bool {
@@ -871,7 +914,7 @@ async fn signup(
         if body.token.is_none() {
             open_signup()?;
         }
-        if username_taken(&username)? {
+        if crate::invites::username_taken(&username)? {
             return Err(OrcaError::conflict("username already taken").into());
         }
         let role = if body.token.is_some() {
@@ -890,39 +933,42 @@ async fn signup(
         username: Some(username),
         ..draft
     };
-    let value = match body.token {
-        Some(token) => {
-            let client = crate::signin::client_key(ctx);
-            let (id, path) = (id.clone(), db::db_path_override_snapshot());
-            let attempt = utils::task::blocking(
-                || "users bootstrap".to_owned(),
-                move || {
-                    let claim = || bootstrap(&id, &token, &draft);
-                    path.map_or_else(claim, |path| db::with_thread_db_path(&path, claim))
-                },
-            )
-            .await?;
-            if attempt.is_err() {
-                crate::signin::failure_counted(&crate::signin::INVITE_FAILURES, &client, ctx)?;
-            }
-            attempt?
+    let value = if let Some(token) = body.token {
+        let client = crate::signin::client_key(ctx);
+        let (id, path) = (id.clone(), db::db_path_override_snapshot());
+        let attempt = utils::task::blocking(
+            || "users bootstrap".to_owned(),
+            move || {
+                let claim = || bootstrap(&id, &token, &draft);
+                path.map_or_else(claim, |path| db::with_thread_db_path(&path, claim))
+            },
+        )
+        .await?;
+        if attempt.is_err() {
+            crate::signin::failure_counted(&crate::signin::INVITE_FAILURES, &client, ctx)?;
         }
-        None => sign_up_as(id.as_str(), &draft, || {
-            open_signup().map(|()| RoleName::Member)
-        })?,
+        attempt?
+    } else {
+        open_signup()?;
+        Account::checked(id.as_str(), &draft)?.create(RoleName::Member)?
     };
-    start_session_unless_signed_in(ctx, &value)?;
+    start_session_unless_signed_in(ctx, &value);
     tracing::info!(target: "audit", user_id = %value.id.as_str(), role = %value.role.as_str(), "user signed up");
     Ok(Mutation::Applied { value })
 }
 
-pub fn bootstrap(id: &Id, token: &str, draft: &UserDraft) -> anyhow::Result<OrcaUser> {
+fn bootstrap(id: &Id, token: &str, draft: &UserDraft) -> anyhow::Result<OrcaUser> {
     let now_ms = utils::time::now_millis_since_epoch();
-    let value = sign_up_as(id.as_str(), draft, || {
-        if user_count()? > 0 || !crate::bootstrap::claim(token, now_ms)? {
-            return Err(OrcaError::forbidden(BOOTSTRAP_REFUSED).into());
+    let account = Account::checked(id.as_str(), draft)?;
+    if !crate::bootstrap::claim(token, now_ms)? {
+        return Err(OrcaError::forbidden(BOOTSTRAP_REFUSED).into());
+    }
+    let created =
+        crate::bootstrap::make_store_ready().and_then(|()| account.create(RoleName::SuperAdmin));
+    let value = created.inspect_err(|_| {
+        if let Err(e) = crate::bootstrap::release(token) {
+            tracing::error!("no user was created and the bootstrap token was not released: {e:#}; restart orca for a new one");
         }
-        Ok(RoleName::SuperAdmin)
     })?;
     crate::bootstrap::forget_token_file();
     tracing::info!(target: "audit", user_id = %value.id.as_str(), "first user bootstrapped");
@@ -976,8 +1022,8 @@ async fn redeem_invite(
             email: redeemed.email.clone(),
         })
         .await;
-    let mut value = load(&redeemed.user.id.parse()?)?;
-    start_session_unless_signed_in(ctx, &value)?;
+    let mut value = signed_up(redeemed.user.id.parse()?, redeemed.user)?;
+    start_session_unless_signed_in(ctx, &value);
     let (identity, passkey_setup_url) = match identity {
         contract::identity_provision::ProvisionOutcome::NotAvailable => ("not_available", None),
         contract::identity_provision::ProvisionOutcome::Provisioned { setup_url } => {
@@ -1134,10 +1180,8 @@ impl Resource for OrcaUser {
                     planned_changes(key.id.as_str(), &changes),
                 ));
             }
-            let value = db::table::in_transaction(|_| {
-                apply(&current, &changes)?;
-                load(&key.id)
-            })?;
+            apply(&current, &changes)?;
+            let value = load(&key.id)?;
             tracing::info!(target: "audit", caller = %caller.username, user_id = %key.id.as_str(), "user patch");
             Ok(Mutation::Applied { value })
         })
@@ -1160,21 +1204,21 @@ impl Resource for OrcaUser {
                 ));
             }
             let id = key.id.as_str();
-            db::pool::Db::process().tx(|tx| {
+            db::pool::Db::process().write(|conn| {
                 if current.state == UserState::Invited {
                     return crate::invites::revoke(id, utils::time::now_millis_since_epoch())
                         .map(|_| ());
                 }
                 let last_super_admin = current.role == RoleName::SuperAdmin
                     && current.state == UserState::Active
-                    && identities::users::count_super_admins(tx)? <= 1;
+                    && identities::users::count_super_admins(conn)? <= 1;
                 if last_super_admin {
                     return Err(OrcaError::conflict(
                         "refusing to delete the last super-admin on this system",
                     )
                     .into());
                 }
-                identities::users::delete_by_id(tx, id).map(|_| ())
+                identities::users::delete_by_id(conn, id).map(|_| ())
             })?;
             tracing::info!(target: "audit", caller = %caller.username, user_id = %id, "user delete");
             Ok(Mutation::Applied { value: current })
@@ -1735,15 +1779,10 @@ mod tests {
         super::user_count().unwrap()
     }
 
-    fn delete_all_users() {
-        db::pool::Db::process()
-            .write(|c| {
-                for user in identities::users::list(c)? {
-                    identities::users::delete_by_id(c, &user.id)?;
-                }
-                Ok(())
-            })
-            .unwrap();
+    fn used_token() -> String {
+        let token = issued_token();
+        assert!(crate::bootstrap::claim(&token, 0).unwrap());
+        token
     }
 
     #[tokio::test]
@@ -1817,6 +1856,57 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(session_count(), 1);
+            assert!(crate::bootstrap::issue(0).unwrap().is_none());
+        })
+        .await;
+    }
+
+    fn sql(batch: &str) {
+        db::pool::Db::process()
+            .write(|c| Ok(c.execute_batch(batch)?))
+            .unwrap();
+    }
+
+    fn refuse_inserts(table: &str) {
+        sql(&format!(
+            "CREATE TRIGGER refuse_{table} BEFORE INSERT ON {table}
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_failed_first_signup_leaves_the_bootstrap_token_usable() {
+        with_db(|| async {
+            let token = issued_token();
+            refuse_inserts("users");
+            let err = claim_first(first(&token, "root"), &loopback_ctx())
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("user `root` was not written"), "{err}");
+            sql("DROP TRIGGER refuse_users");
+            let implausible = BootstrapDraft {
+                email: Some("nowhere".into()),
+                ..first(&token, "root")
+            };
+            claim_first(implausible, &loopback_ctx()).await.unwrap_err();
+            assert_eq!(user_count(), 0);
+            let root = claim_first(first(&token, "root"), &loopback_ctx())
+                .await
+                .unwrap();
+            assert_eq!(root.role, RoleName::SuperAdmin);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_created_user_is_reported_even_when_no_session_starts() {
+        with_db(|| async {
+            let token = issued_token();
+            refuse_inserts("sessions");
+            let ctx = loopback_ctx();
+            claim_first(first(&token, "root"), &ctx).await.unwrap();
+            assert_eq!((user_count(), session_count()), (1, 0));
         })
         .await;
     }
@@ -1824,14 +1914,7 @@ mod tests {
     #[tokio::test]
     async fn a_used_bootstrap_token_is_refused() {
         with_db(|| async {
-            let token = issued_token();
-            let root = claim_first(first(&token, "root"), &loopback_ctx())
-                .await
-                .unwrap();
-            assert_eq!(root.role, RoleName::SuperAdmin);
-            let reissued = crate::bootstrap::issue(0).unwrap();
-            assert!(reissued.is_none());
-            delete_all_users();
+            let token = used_token();
             let err = claim_first(first(&token, "again"), &loopback_ctx())
                 .await
                 .unwrap_err()
@@ -1845,11 +1928,7 @@ mod tests {
     #[tokio::test]
     async fn an_empty_mesh_with_a_used_token_gets_a_fresh_one() {
         with_db(|| async {
-            let token = issued_token();
-            claim_first(first(&token, "root"), &loopback_ctx())
-                .await
-                .unwrap();
-            delete_all_users();
+            let token = used_token();
             let fresh = crate::bootstrap::issue(1)
                 .unwrap()
                 .expect("a fresh token once no user exists");
@@ -1869,7 +1948,7 @@ mod tests {
         let path = tmp.path().join("users.db");
         let token = db::with_thread_db_path(&path, issued_token);
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
-        let signed_up: usize = (0..8)
+        let outcomes: Vec<Result<OrcaUser, String>> = (0..8)
             .map(|i| {
                 let (path, token, barrier) =
                     (path.clone(), token.clone(), std::sync::Arc::clone(&barrier));
@@ -1882,20 +1961,28 @@ mod tests {
                     runtime.block_on(db::with_db_path(path, async move {
                         claim_first(first(&token, &format!("root{i}")), &loopback_ctx())
                             .await
-                            .is_ok()
+                            .map_err(|e| format!("{e:#}"))
                     }))
                 })
             })
             .collect::<Vec<_>>()
             .into_iter()
-            .map(|t| usize::from(t.join().unwrap()))
-            .sum();
-        assert_eq!(signed_up, 1);
+            .map(|t| t.join().unwrap())
+            .collect();
+        let refusals: Vec<&String> = outcomes.iter().filter_map(|o| o.as_ref().err()).collect();
+        assert!(
+            refusals
+                .iter()
+                .all(|e| e.contains(BOOTSTRAP_REFUSED) || e.contains("too many signin attempts")),
+            "{refusals:#?}"
+        );
+        assert_eq!(outcomes.len() - refusals.len(), 1, "{refusals:#?}");
         let super_admins = db::with_thread_db_path(&path, || {
             db::pool::Db::process().read(identities::users::count_super_admins)
         })
         .unwrap();
         assert_eq!(super_admins, 1);
+        assert_eq!(db::with_thread_db_path(&path, session_count), 1);
     }
 
     #[tokio::test]

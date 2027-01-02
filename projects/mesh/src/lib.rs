@@ -2893,8 +2893,7 @@ pub(crate) async fn connect_mesh_tls(
     host: &str,
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
     let pki = pki_dir();
-    let bundle =
-        pki::load_mesh_client(&pki).context("load mesh client bundle (run `orca mesh init`)")?;
+    let bundle = pki::load_mesh_client(&pki).context("load mesh client bundle")?;
     let connector = TlsConnector::from(Arc::new(pki::mesh_tls::mesh_client_config(
         &bundle,
         &wire::mesh_frame::ALPN_PROTOCOLS,

@@ -72,7 +72,9 @@ boot.
 
 On first boot with no user, the daemon prints a one-time bootstrap token on
 stderr (the service journal). Sign up the first user with it through
-`users.bootstrap`; see [auth.md](auth.md#first-user).
+`POST /v1/users/{id}/bootstrap`. That also founds this host's mesh and starts its
+store, with no restart; see [auth.md](auth.md#first-user). To join an existing
+mesh instead, see [mesh.md](mesh.md).
 
 ### Push mode (hosts without GitHub reach)
 

@@ -13,7 +13,7 @@ leave, and the security model.
 
 | You want to | Run |
 |---|---|
-| Start a brand-new mesh (one-time, on the "first" host) | `orca mesh init` |
+| Start a brand-new mesh (one-time, on the "first" host) | Sign up the [first user](auth.md#first-user), or as a signed-in super admin `orca systems init create --id <this-id>` |
 | See what's on the network | `orca mesh discover` |
 | See incoming pairing offers on this host | `orca mesh pending` |
 | Accept an offer | `orca systems accept create --id <this-id> --code <6-char-code>` |
@@ -226,7 +226,7 @@ nonce with the mesh CA key; a bare "has key" reply is not enough. A grant must
 be relayed by the secure member that issued it. Rotating the mesh CA
 invalidates every grant still in flight, since grants are verified against the
 current CA cert; re-run `promote` after a rotation.
-`orca mesh init` makes the first host secure.
+Founding a mesh, by the first user's sign-up or `orca systems init create --id <id>`, makes that host secure.
 
 ## Leaving the mesh
 
@@ -505,7 +505,7 @@ resolve candidates for an operator; discovery never admits a peer.
 A mesh is identified by `mesh_id` and `mesh_fp` together, never by name. Two
 adverts with the same `mesh_id` but different `mesh_fp` are different meshes.
 
-* `orca mesh init` mints a UUIDv7 `mesh_id`; a joiner stores the id its
+* Founding a mesh mints a UUIDv7 `mesh_id`; a joiner stores the id its
   inviter sends.
 * A CA-key holder with no valid id derives one from the mesh CA (UUIDv7 from
   the CA's issue time, random bits from the CA fingerprint) and stores it.

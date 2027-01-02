@@ -219,7 +219,7 @@ fn write_retention_knob(local_host: &str, knob: &str, value: Option<String>) -> 
         noun: "host_status",
         name: knob,
     };
-    Db::process().tx(|c| {
+    Db::process().write(|c| {
         match value {
             Some(v) => {
                 db::config_store::set(c, local_host, key, &v, "system.retention.set")?;

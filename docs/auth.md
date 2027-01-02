@@ -81,9 +81,18 @@ cookie. It needs the bootstrap token, from loopback too.
 
 While no user exists, each daemon start issues a new one-time bootstrap token,
 prints it once on stderr (the service journal), and stores only its hash.
-Checking the token, spending it and creating the user happen in one
-transaction, so exactly one caller becomes the first user. A used token is
-refused. Restart the daemon to replace a lost token.
+Checking the token and spending it happen in one local transaction, so exactly
+one caller goes on to create the first user through the
+[consistent store](raft-store.md). If that write fails, the token is given
+back. A used token is refused. Restart the daemon to replace a lost token.
+
+On a system in no mesh, a valid token first founds a one-system mesh and starts
+the consistent store in the running daemon; nothing has to be restarted. A wrong
+or used token founds nothing. A system already in a mesh founds nothing. The
+daemon has to be running: it is what runs the store.
+
+A new user whose session cannot be started is still signed up: the reply has no
+session cookie and they sign in next.
 
 `GET /v1/signup` reports `bootstrap` while no user exists.
 

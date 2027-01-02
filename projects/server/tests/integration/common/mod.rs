@@ -102,13 +102,10 @@ fn mint_token_for(
         env.db_path.parent().is_some_and(std::path::Path::exists),
         "isolated env tempdir must exist before minting a token"
     );
-    let mut raw = [0u8; 16];
-    let unique = utils::id::new();
-    let seed = unique.as_bytes();
-    for (i, b) in raw.iter_mut().enumerate() {
-        *b = seed.get(i).copied().unwrap_or(0);
-    }
-    let plaintext = format!("orca_{}", hex_lower(&raw));
+    let plaintext = format!(
+        "orca_{}",
+        utils::hash::sha256_hex(utils::id::new().as_bytes())
+    );
     let hash = utils::hash::sha256_hex(plaintext.as_bytes());
     let id = utils::id::new();
     let now = utils::time::now_rfc3339();
@@ -140,14 +137,6 @@ fn mint_token_for(
 
 pub(crate) fn mint_admin_token(env: &IsolatedEnv) -> anyhow::Result<String> {
     mint_token(env, "admin")
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .concat()
 }
 
 pub(crate) struct RawRequest<'a> {

@@ -12,6 +12,7 @@ use utils::sync::LockExt as _;
 
 const FLEET_DOCUMENT: &str = "fleet.toml";
 const RECONCILE_EVERY: Duration = Duration::from_secs(30);
+const LED_WITHIN: Duration = Duration::from_secs(15);
 const NOT_RUNNING: &str = "orca is not running on this system; start it with `orca daemon`";
 
 static ENV: OnceLock<contract::config::OrcaEnv> = OnceLock::new();
@@ -206,34 +207,47 @@ async fn start_node(
     Ok(Arc::new(ConsistentStore::start(config, transport).await?))
 }
 
-pub(super) async fn start(pki_dir: &std::path::Path, env: &contract::config::OrcaEnv) {
+enum Running {
+    Node(Arc<ConsistentStore>),
+    OnAnotherSystem,
+}
+
+static RUNNING: tokio::sync::Mutex<Option<Running>> = tokio::sync::Mutex::const_new(None);
+
+pub(super) async fn start(
+    pki_dir: &std::path::Path,
+    env: &contract::config::OrcaEnv,
+) -> anyhow::Result<()> {
     if ENV.set(env.clone()).is_ok() {
         contract::resource::set_raft_voters(fleet_voters);
+    }
+    if !pki::mesh_ca_cert_path(pki_dir).exists() {
+        tracing::info!(
+            "[raft] no mesh yet: the consistent store starts when the first user is created or this system joins a mesh"
+        );
+        return Ok(());
+    }
+    let mut running = RUNNING.lock().await;
+    if running.is_some() {
+        return Ok(());
     }
     let policy = mesh_store();
     if let Some(voter) = roster()
         .ok()
         .and_then(|roster| excluded_here(&policy, &roster))
     {
-        match RaftTls::from_mesh_pki(pki_dir).and_then(|tls| {
-            let client = RaftClient::remote(&RaftTransport::Tls(tls), &voter.addr);
-            RemoteStore::new(client, NOT_RUNNING)
-        }) {
-            Ok(store) => install(Arc::new(store)),
-            Err(e) => tracing::warn!("[raft] excluded system has no store client: {e:#}"),
-        }
-        return;
+        let tls = RaftTls::from_mesh_pki(pki_dir)?;
+        let client = RaftClient::remote(&RaftTransport::Tls(tls), &voter.addr);
+        install(Arc::new(RemoteStore::new(client, NOT_RUNNING)?));
+        *running = Some(Running::OnAnotherSystem);
+        return Ok(());
     }
     let pending = Arc::new(Mutex::new(pre_raft_rows()));
-    let store = match start_node(pki_dir, format!("0.0.0.0:{}", raft_port())).await {
-        Ok(store) => store,
-        Err(e) => {
-            tracing::warn!("[raft] consistent store not started: {e:#}");
-            return;
-        }
-    };
+    let store = start_node(pki_dir, format!("0.0.0.0:{}", raft_port())).await?;
     store.set_reads(read_policy(&policy));
     install(Arc::<ConsistentStore>::clone(&store));
+    *running = Some(Running::Node(Arc::clone(&store)));
+    drop(running);
     drop(system::periodic::spawn(
         system::periodic::PeriodicSpec {
             name: "raft.membership.reconcile",
@@ -253,6 +267,25 @@ pub(super) async fn start(pki_dir: &std::path::Path, env: &contract::config::Orc
             }
         }),
     ));
+    Ok(())
+}
+
+pub(super) async fn start_for_first_user(
+    pki_dir: &std::path::Path,
+    env: &contract::config::OrcaEnv,
+) -> anyhow::Result<()> {
+    if !pki::mesh_ca_cert_path(pki_dir).exists() {
+        let founding = mesh::systems::found()?;
+        tracing::info!(mesh_id = %founding.mesh_id, "the first user's sign-up founded a mesh");
+    }
+    start(pki_dir, env).await?;
+    let store = match &*RUNNING.lock().await {
+        Some(Running::Node(store)) => Arc::clone(store),
+        Some(Running::OnAnotherSystem) | None => return Ok(()),
+    };
+    store
+        .wait_until_led(members_of(&mesh_store(), roster()?), LED_WITHIN)
+        .await
 }
 
 #[cfg(test)]
@@ -314,12 +347,7 @@ mod tests {
         let store = start_node(&pki_dir, "127.0.0.1:0".to_owned()).await?;
         let roster = vec![(own.to_owned(), MeshNode::new(store.addr(), own))];
         let members = members_of(&MeshStore::default(), roster);
-        let deadline = std::time::Instant::now() + Duration::from_mins(1);
-        while store.status().leader != Some(raft_store::node_id(own)) {
-            anyhow::ensure!(std::time::Instant::now() < deadline, "no leader");
-            drop(store.reconcile(members.clone()).await);
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        store.wait_until_led(members, LED_WITHIN).await?;
         install(Arc::<ConsistentStore>::clone(&store));
         let session = auth::sessions::insert("sess-e2e", "user-e2e", "t0", "t30")?;
         assert_eq!(

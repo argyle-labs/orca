@@ -8,6 +8,8 @@ Consistent tables: `sessions`, `user_passkeys`, `federation_links`, `federation_
 
 Every system runs one node on the mesh port + 1, on its own two-thread runtime, with its raft log in `<state dir>/raft`. The state machine applies commits to the consistent tables in the local orca database, so local reads, joins and triggers see them.
 
+A system in no mesh runs no node. Its [first user's sign-up](auth.md#first-user) founds a one-system mesh and starts the node in the running daemon.
+
 Membership follows the roster every 30 seconds, using `[mesh.store]` of `fleet.toml` ([`fleet-config/fleet.md`](fleet-config/fleet.md)); voters are also published through `contract::set_raft_voters`. Named voters vote, excluded systems run no node and reach a voter over the mesh, and every other system is a learner. With no voter named, the lowest node id votes alone. The lowest-id voter initializes an empty cluster. The leader adds new systems as learners, then changes the voter set, then removes learners that left the roster. A node id is the FNV-1a hash of the system id. Before a system joins, the leader dials it and requires its mesh server certificate to name that system and its node id to derive from it; a mismatched member is refused.
 
 A CLI process runs no node: it sends consistent writes and reads to the local daemon's node over mTLS. With no daemon, they fail with `Unavailable` telling the user to start orca.
@@ -20,6 +22,8 @@ A CLI process runs no node: it sends consistent writes and reads to the local da
 - `get_linearizable` first waits until the local state has applied the leader's read index.
 - `insert`, `upsert`, `update` (mutable columns only), `delete` and `compare_delete` return a `WriteOutcome`: `Applied`, `Conflict`, `Missing` or `Rejected`.
 - `db::consistent::transaction(|batch| ...)` commits several ops as one entry. A `Conflict` or `Rejected` op rolls back the whole entry.
+
+The state machine applies a write on its own connection to the orca database, so a write made inside a local transaction (`in_transaction`, `Db::tx`) would wait on its caller. It is refused: commit the local part first, and undo it if the write fails.
 
 Writes go to the leader. Without a quorum, or in a process that runs no node, a write fails closed with `Unavailable`, which maps to an `unavailable` error with remediation. Reads keep answering from the local state, so existing sessions and passkey sign-in verify offline.
 

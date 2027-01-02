@@ -1185,6 +1185,10 @@ fn prune_each(keeps: fn(&ConsistentTable) -> bool, op: &RowOp) -> Result<Vec<Wri
 }
 
 fn write(ops: Vec<TableOp>) -> Result<Vec<WriteOutcome>> {
+    anyhow::ensure!(
+        !crate::pool::transaction_is_open(),
+        "a consistent write cannot run inside a local transaction: the store applies it on another connection to the same database"
+    );
     Ok(consensus()?.write(ops)?)
 }
 
@@ -1521,7 +1525,7 @@ pub mod testing {
     impl Consensus for Solo {
         fn write(&self, ops: Vec<TableOp>) -> Result<Vec<WriteOutcome>, Unavailable> {
             let applied = Db::process()
-                .write(|conn| {
+                .tx(|conn| {
                     ops.iter().try_for_each(|op| self.0.validate(conn, op))?;
                     Ok(self.0.transact(conn, &ops)?)
                 })
@@ -1667,6 +1671,17 @@ mod tests {
         };
         assert_eq!(apply(unknown)?, WriteOutcome::Rejected);
         Ok(())
+    }
+
+    #[test]
+    fn a_consistent_write_inside_a_local_transaction_is_refused() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        crate::with_thread_db_path(&dir.path().join("orca.db"), || {
+            let refused = Db::process()
+                .tx(|_| Consistent::<Credential>::insert(&credential("ann", "laptop")).map(drop));
+            assert!(refused.is_err_and(|e| e.to_string().contains("inside a local transaction")));
+            Ok(())
+        })
     }
 
     fn credentials() -> Result<(Connection, ConsistentTables)> {
