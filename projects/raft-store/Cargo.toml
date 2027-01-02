@@ -16,6 +16,8 @@ path = "src/raft_node.rs"
 [dependencies]
 openraft = { version = "0.10", default-features = false, features = ["serde", "tokio-rt"] }
 anyhow = { workspace = true }
+contract = { workspace = true }
+db = { workspace = true, default-features = false }
 orca-macros = { workspace = true }
 futures-util = { workspace = true }
 pki = { workspace = true }
@@ -33,9 +35,11 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 contract = { workspace = true, features = ["in-process"] }
+db = { workspace = true, default-features = false, features = ["test-util"] }
 pki = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["process"] }
+utils = { workspace = true, features = ["test-scope"] }
 
 [lints]
 workspace = true

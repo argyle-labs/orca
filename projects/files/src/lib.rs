@@ -412,16 +412,14 @@ mod tests {
 
     fn register_root(dir: &Path) {
         db::set_thread_db_path(Some(&format!("{}.db", dir.display())));
-        let conn = db::open_default().unwrap();
-        docs::upsert_root(
-            &conn,
-            &docs::RootRow {
-                name: dir.file_name().unwrap().to_string_lossy().into_owned(),
-                path: dir.to_string_lossy().into_owned(),
-                description: None,
-                enabled: true,
-            },
-        )
+        docs::upsert_root(&docs::RootRow {
+            name: dir.file_name().unwrap().to_string_lossy().into_owned(),
+            path: dir.to_string_lossy().into_owned(),
+            description: None,
+            enabled: true,
+            created_at: String::new(),
+            uuidv7: None,
+        })
         .unwrap();
     }
 

@@ -30,14 +30,15 @@ impl MigrationPlan {
     }
 }
 
-fn reference(target: &TableSchema) -> String {
+fn reference(target: &TableSchema, cascade: bool) -> String {
     let keys: Vec<&str> = target
         .columns
         .iter()
-        .filter(|c| c.constraint == Some(Constraint::Key))
+        .filter(|c| matches!(c.constraint, Some(Constraint::Key | Constraint::Auto)))
         .map(|c| c.name)
         .collect();
-    format!("{}({})", target.name, keys.join(", "))
+    let on_delete = if cascade { " ON DELETE CASCADE" } else { "" };
+    format!("{}({}){on_delete}", target.name, keys.join(", "))
 }
 
 fn locked(column: &ColumnSchema) -> LockedColumn {
@@ -46,8 +47,11 @@ fn locked(column: &ColumnSchema) -> LockedColumn {
         kind: column.kind,
         nullable: column.nullable,
         constraint: column.constraint,
-        references: column.references.map(reference),
+        references: column
+            .references
+            .map(|target| reference(target, column.cascade)),
         default: column.default.map(str::to_owned),
+        check: column.check.map(|check| check.sql(column.name)),
     }
 }
 
@@ -87,6 +91,7 @@ impl From<&TableSchema> for TableDeclaration {
 }
 
 const IRREVERSIBLE: &str = "-- irreversible";
+pub const BACKED_UP_FIRST: &str = "orca:irreversible";
 
 pub fn plan(declared: &[TableDeclaration], lock: &Lock) -> Result<MigrationPlan> {
     let mut up = Vec::new();
@@ -112,6 +117,9 @@ pub fn plan(declared: &[TableDeclaration], lock: &Lock) -> Result<MigrationPlan>
         }
     }
     down.reverse();
+    if !irreversible.is_empty() {
+        up.insert(0, format!("-- {BACKED_UP_FIRST}\n"));
+    }
     let down = if irreversible.is_empty() {
         down.concat()
     } else {
@@ -156,6 +164,7 @@ impl Pair<'_> {
                 || (old.is_key() != self.new.is_key())
                 || old.references != self.new.references
                 || old.default != self.new.default
+                || old.check != self.new.check
         })
     }
 
@@ -294,6 +303,9 @@ fn column_def(column: &LockedColumn, inline_key: bool) -> String {
     let mut sql = format!("{} {}", column.name, column.kind.sql());
     if inline_key {
         sql.push_str(" PRIMARY KEY");
+        if column.constraint == Some(Constraint::Auto) {
+            sql.push_str(" AUTOINCREMENT");
+        }
     }
     if !column.nullable && !column.is_key() {
         sql.push_str(" NOT NULL");
@@ -305,6 +317,11 @@ fn column_def(column: &LockedColumn, inline_key: bool) -> String {
     if let Some(references) = &column.references {
         sql.push_str(" REFERENCES ");
         sql.push_str(references);
+    }
+    if let Some(check) = &column.check {
+        sql.push_str(" CHECK (");
+        sql.push_str(check);
+        sql.push(')');
     }
     sql
 }
@@ -368,6 +385,10 @@ fn create_table_only(name: &str, columns: &[LockedColumn]) -> String {
         lines.push(format!("PRIMARY KEY ({})", keys.join(", ")));
     }
     format!("CREATE TABLE {name} (\n    {}\n);\n", lines.join(",\n    "))
+}
+
+pub(crate) fn create_sql(schema: &TableSchema) -> String {
+    create_table(schema.name, &TableDeclaration::from(schema).table)
 }
 
 fn create_table(name: &str, table: &LockedTable) -> String {

@@ -10,6 +10,7 @@ name = "backup"
 path = "src/lib.rs"
 
 [dependencies]
+settings = { workspace = true }
 system-services = { workspace = true }
 system-storage = { workspace = true }
 system = { workspace = true }
@@ -23,7 +24,6 @@ utils = { workspace = true, features = ["reactor"] }
 pki = { workspace = true }
 db = { workspace = true, default-features = true }
 hosts = { workspace = true }
-rusqlite = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time"] }

@@ -18,7 +18,6 @@ contract = { workspace = true }
 utils = { workspace = true, features = ["sqlite"] }
 db = { workspace = true, default-features = true }
 anyhow = { workspace = true }
-rusqlite = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }

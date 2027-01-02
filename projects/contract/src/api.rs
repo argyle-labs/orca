@@ -247,20 +247,7 @@ pub enum HealthState {
     Unknown,
 }
 
-#[orca_macros::object(
-    description = "Something about a resource that needs attention, with its cause and the actions that resolve it."
-)]
-pub struct Finding {
-    pub id: String,
-    pub cause: String,
-    #[orca(default)]
-    pub remediation: Vec<Remediation>,
-    #[orca(
-        default,
-        description = "Dismissed by an operator; dismissing is a PATCH on the resource."
-    )]
-    pub dismissed: bool,
-}
+pub use crate::diagnostics::Finding;
 
 #[orca_macros::object(
     default,
@@ -270,6 +257,22 @@ pub struct Health {
     pub state: HealthState,
     #[orca(default)]
     pub findings: Vec<Finding>,
+}
+
+impl Health {
+    #[must_use]
+    pub fn of(findings: Vec<Finding>) -> Self {
+        use crate::diagnostics::Severity;
+        let has = |wanted: Severity| findings.iter().any(|f| f.severity == wanted);
+        let state = if has(Severity::Crit) {
+            HealthState::Down
+        } else if has(Severity::Warn) {
+            HealthState::Degraded
+        } else {
+            HealthState::Ok
+        };
+        Self { state, findings }
+    }
 }
 
 #[orca_macros::object(

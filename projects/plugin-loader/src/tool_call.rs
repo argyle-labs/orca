@@ -322,6 +322,7 @@ mod tests {
             username: "alice".into(),
             role: role.into(),
             can_mutate: false,
+            tool_domain: None,
         }));
         c.set_call_chain(chain.iter().map(ToString::to_string).collect());
         let tool_calls: Vec<String> = tool_calls.iter().map(ToString::to_string).collect();
@@ -424,6 +425,7 @@ mod tests {
             username: "alice".into(),
             role: "admin".into(),
             can_mutate: true,
+            tool_domain: None,
         }));
         c.register_service(contract::mesh_relay::RelayingPeer("peer-a".into()));
         if ca_proven {

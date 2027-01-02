@@ -1,35 +1,67 @@
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use anyhow::Result;
+use db::table::{Table, in_transaction};
 use rand::Rng;
-use rusqlite::{Connection, params};
 use utils::hash;
 
 const TOKEN_PREFIX: &str = "orca_boot_";
 const TOKEN_FILE: &str = "bootstrap-token";
+const ONLY: i64 = 1;
 
-pub fn issue(conn: &Connection, now_ms: i64) -> Result<Option<String>> {
-    if identities::users::count(conn)? > 0 {
+type MakeReady = Box<dyn Fn() -> Result<()> + Send + Sync>;
+
+static STORE_FOR_FIRST_USER: OnceLock<MakeReady> = OnceLock::new();
+
+pub fn make_store_ready_with(make_ready: impl Fn() -> Result<()> + Send + Sync + 'static) {
+    if STORE_FOR_FIRST_USER.set(Box::new(make_ready)).is_err() {
+        tracing::warn!("the store for the first user is already registered");
+    }
+}
+
+pub(crate) fn make_store_ready() -> Result<()> {
+    STORE_FOR_FIRST_USER
+        .get()
+        .map_or(Ok(()), |make_ready| make_ready())
+}
+
+#[orca::object(table = "bootstrap_token")]
+#[derive(Debug, Clone)]
+pub struct BootstrapToken {
+    #[orca(key)]
+    pub id: i64,
+    pub token_hash: String,
+    pub created_at: i64,
+    pub used_at: Option<i64>,
+}
+
+fn token_hash(token: &str) -> String {
+    hash::sha256_hex(token.as_bytes())
+}
+
+fn no_user_exists() -> Result<bool> {
+    Ok(db::pool::Db::process().read(identities::users::count)? == 0)
+}
+
+pub fn issue(now_ms: i64) -> Result<Option<String>> {
+    if !no_user_exists()? {
         return Ok(None);
     }
     let mut raw = [0u8; 32];
     rand::rng().fill_bytes(&mut raw);
     let token = format!("{TOKEN_PREFIX}{}", hash::hex_encode(&raw));
-    let stored = conn.execute(
-        "INSERT INTO bootstrap_token (id, token_hash, created_at) VALUES (1, ?1, ?2)
-         ON CONFLICT(id) DO UPDATE SET
-             token_hash = excluded.token_hash,
-             created_at = excluded.created_at,
-             used_at    = NULL",
-        params![hash::sha256_hex(token.as_bytes()), now_ms],
-    )?;
-    Ok((stored == 1).then_some(token))
+    Table::<BootstrapToken>::upsert(&BootstrapToken {
+        id: ONLY,
+        token_hash: token_hash(&token),
+        created_at: now_ms,
+        used_at: None,
+    })?;
+    Ok(Some(token))
 }
 
 pub fn issue_at_startup() -> Result<Option<PathBuf>> {
-    let Some(token) =
-        db::pool::Db::process().tx(|tx| issue(tx, utils::time::now_millis_since_epoch()))?
-    else {
+    let Some(token) = in_transaction(|_| issue(utils::time::now_millis_since_epoch()))? else {
         return Ok(None);
     };
     let path = token_file()?;
@@ -47,11 +79,37 @@ pub(crate) fn forget_token_file() {
     }
 }
 
-pub(crate) fn claim(conn: &Connection, token: &str, now_ms: i64) -> Result<bool> {
-    let claimed = conn.execute(
-        "UPDATE bootstrap_token SET used_at = ?1
-         WHERE id = 1 AND used_at IS NULL AND token_hash = ?2",
-        params![now_ms, hash::sha256_hex(token.as_bytes())],
-    )?;
-    Ok(claimed == 1)
+pub(crate) fn claim(token: &str, now_ms: i64) -> Result<bool> {
+    in_transaction(|tx| {
+        let open = no_user_exists()?
+            && tx
+                .get::<BootstrapToken, _>(&ONLY)?
+                .is_some_and(|row| row.used_at.is_none() && row.token_hash == token_hash(token));
+        if open {
+            tx.update::<BootstrapToken, _>(
+                &ONLY,
+                &BootstrapTokenChanges {
+                    used_at: Some(now_ms),
+                    ..BootstrapTokenChanges::default()
+                },
+            )?;
+        }
+        Ok(open)
+    })
+}
+
+pub(crate) fn release(token: &str) -> Result<()> {
+    in_transaction(|tx| {
+        if no_user_exists()?
+            && let Some(row) = tx
+                .get::<BootstrapToken, _>(&ONLY)?
+                .filter(|row| row.token_hash == token_hash(token))
+        {
+            tx.upsert(&BootstrapToken {
+                used_at: None,
+                ..row
+            })?;
+        }
+        Ok(())
+    })
 }

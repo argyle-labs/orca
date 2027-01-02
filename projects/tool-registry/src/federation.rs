@@ -312,9 +312,11 @@ pub fn call<R: Resource>(
                 serde_json::to_value(R::patch(args.key, args.changes, &ctx).await?)?
             }
             Method::Delete => {
-                serde_json::to_value(R::delete(serde_json::from_value(args)?, &ctx).await?)?
+                let args: crate::resource::DeleteArgs<R::Key, R::DeleteOptions> =
+                    serde_json::from_value(args)?;
+                serde_json::to_value(R::delete_with(args.key, args.options, &ctx).await?)?
             }
-            Method::List | Method::Get | Method::BulkPatch => {
+            Method::List | Method::Get | Method::BulkPatch | Method::Upsert => {
                 return Err(OrcaError::invalid(format!(
                     "{} {} does not go to a home mesh",
                     R::NAME,

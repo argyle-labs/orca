@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use contract::api::{Mutation, NoFilter, NoSortKey};
 use contract::plan::{ExecutionPlan, PlannedChange};
-use contract::resource::{NoStore, Resource, ResourceDecl, StdinField, SubResource};
+use contract::resource::{
+    Carry, FollowUp, NoStore, Resource, ResourceDecl, StdinField, SubResource,
+};
 use contract::roles::RoleName;
 use contract::transport::{CallerTransport, FreshFactors};
 use contract::{OrcaError, ToolCtx};
@@ -99,6 +101,52 @@ pub struct OrcaSession {
         description = "A `passkey` sign-in's `begin`: the ceremony to finish; the user fields are empty."
     )]
     pub challenge: Option<crate::passkeys::PasskeyChallenge>,
+    #[orca(
+        optional,
+        description = "A `host` sign-in's start: where to approve it and the code to match; the user fields are empty."
+    )]
+    pub approval: Option<crate::login_approval::LoginApprovalPrompt>,
+    #[orca(default, description = "Every role the caller's role satisfies.")]
+    pub roles: Vec<RoleName>,
+    #[orca(default, description = "The profiles the caller belongs to, by name.")]
+    pub groups: Vec<String>,
+    #[orca(
+        default,
+        description = "The operations this caller's role may call, per resource, as the endpoints enforce them."
+    )]
+    pub capabilities: Vec<tool_registry::capabilities::ResourceCapability>,
+    #[orca(default)]
+    pub fresh: SessionFreshness,
+    #[orca(default)]
+    pub theme: Theme,
+}
+
+#[orca::object(
+    copy,
+    eq,
+    default,
+    description = "Which fresh factors this session holds now; an operation marked `stepUp` or `secondFactor` needs the matching one."
+)]
+pub struct SessionFreshness {
+    #[orca(default)]
+    pub step_up: bool,
+    #[orca(default)]
+    pub second_factor: bool,
+}
+
+#[orca::object(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "The caller's colour scheme: `system` follows the device."
+)]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 #[orca::object(
@@ -129,7 +177,7 @@ pub struct SessionKey {
     args,
     no_debug,
     no_default,
-    description = "A sign-in. `web`, `client`, `native` and `host` take `username` and `password`; `client` adds `client`; `native` adds the PKCE request; `code` takes `code`, `codeVerifier` and `redirectUri`; `passkey` takes `phase`, and on `finish` `ceremony` and `credential`."
+    description = "A sign-in. `web`, `client`, `native` and `host` take `username` and `password`; `host` without them starts an approval in a signed-in browser (naming `approvalClient`) and returns `approval`, and `host` with that `code` and `pollSecret` waits for the answer; `client` adds `client`; `native` adds the PKCE request; `code` takes `code`, `codeVerifier` and `redirectUri`; `passkey` takes `phase`, and on `finish` `ceremony` and `credential`."
 )]
 pub struct SessionDraft {
     #[arg(long, value_enum)]
@@ -191,6 +239,19 @@ pub struct SessionDraft {
         description = "The browser's reply to `navigator.credentials.get`."
     )]
     pub credential: Option<crate::passkeys::PasskeyCredential>,
+    #[arg(long, value_enum)]
+    #[orca(
+        optional,
+        description = "The client starting a `host` sign-in by approval, shown on the approval page."
+    )]
+    pub approval_client: Option<crate::login_approval::LoginClient>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "The `pollSecret` an approval start returned; waiting on its `code` needs it."
+    )]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub poll_secret: Option<String>,
 }
 
 impl std::fmt::Debug for SessionDraft {
@@ -202,6 +263,7 @@ impl std::fmt::Debug for SessionDraft {
             .field("client", &self.client)
             .field("redirect_uri", &self.redirect_uri)
             .field("code", &"<redacted>")
+            .field("poll_secret", &"<redacted>")
             .field("code_verifier", &"<redacted>")
             .field("insecure_ok", &self.insecure_ok)
             .finish_non_exhaustive()
@@ -213,6 +275,9 @@ pub struct SessionChanges {
     #[arg(long)]
     #[orca(optional, description = "The profile to make active, by id.")]
     pub profile: Option<String>,
+    #[arg(long, value_enum)]
+    #[orca(optional)]
+    pub theme: Option<Theme>,
 }
 
 #[orca::object(
@@ -359,20 +424,13 @@ pub const fn insecure_transport(peer: std::net::SocketAddr, tls: bool) -> bool {
     !peer.ip().is_loopback() && !tls
 }
 
-fn insecure_logins_enabled(conn: &db::Conn) -> bool {
-    db::settings::get(conn, INSECURE_LOGIN_SETTING)
-        .ok()
-        .flatten()
-        .is_some_and(|v| v == "true")
+fn insecure_logins_enabled() -> bool {
+    crate::settings::flag(INSECURE_LOGIN_SETTING, "true")
 }
 
-fn login_transport(
-    conn: &db::Conn,
-    ctx: &ToolCtx,
-    insecure_ok: bool,
-) -> anyhow::Result<LoginTransport> {
+fn login_transport(ctx: &ToolCtx, insecure_ok: bool) -> anyhow::Result<LoginTransport> {
     let transport = LoginTransport::of(ctx.transport().as_ref());
-    if transport.insecure() && !insecure_ok && !insecure_logins_enabled(conn) {
+    if transport.insecure() && !insecure_ok && !insecure_logins_enabled() {
         return Err(OrcaError::forbidden(
             "sign-in over plain http needs `insecure_ok: true` after the user accepts the warning",
         )
@@ -413,10 +471,8 @@ pub(crate) fn client_ip(
     )
 }
 
-pub(crate) fn client_key(conn: &db::Conn, ctx: &ToolCtx) -> String {
-    crate::client_addr::throttle_key(
-        client_ip(ctx, &crate::client_addr::TrustedProxies::load(conn)).ip,
-    )
+pub(crate) fn client_key(ctx: &ToolCtx) -> String {
+    crate::client_addr::throttle_key(client_ip(ctx, &crate::client_addr::TrustedProxies::load()).ip)
 }
 
 pub(crate) fn throttled(ctx: &ToolCtx, msg: &str, retry_after_secs: u64) -> anyhow::Error {
@@ -466,7 +522,7 @@ pub(crate) struct SessionUser<'a> {
     pub role: &'a str,
 }
 
-fn signed_in(kind: SessionKind, user: SessionUser<'_>) -> anyhow::Result<OrcaSession> {
+pub(crate) fn signed_in(kind: SessionKind, user: SessionUser<'_>) -> anyhow::Result<OrcaSession> {
     Ok(OrcaSession {
         kind,
         user_id: user.user_id.to_owned(),
@@ -481,6 +537,12 @@ fn signed_in(kind: SessionKind, user: SessionUser<'_>) -> anyhow::Result<OrcaSes
         profile: None,
         second_factor_enrollment: SecondFactorEnrollment::Settled,
         challenge: None,
+        approval: None,
+        roles: Vec::new(),
+        groups: Vec::new(),
+        capabilities: Vec::new(),
+        fresh: SessionFreshness::default(),
+        theme: Theme::default(),
     })
 }
 
@@ -494,13 +556,12 @@ fn credentials(draft: &SessionDraft) -> anyhow::Result<(&str, &str)> {
 }
 
 fn verified_user(
-    conn: &db::Conn,
     ctx: &ToolCtx,
     draft: &SessionDraft,
 ) -> anyhow::Result<identities::users::UserAuth> {
     let (username, password) = credentials(draft)?;
-    let ip = client_key(conn, ctx);
-    match crate::login::verify_credentials(conn, &ip, username, password)? {
+    let ip = client_key(ctx);
+    match crate::login::verify_credentials(&ip, username, password)? {
         crate::login::VerifyOutcome::Verified(row) => {
             tracing::info!(ip = %ip, username = %row.username, user_id = %row.id, "signin ok");
             Ok(row)
@@ -521,7 +582,6 @@ fn new_session_id() -> String {
 }
 
 pub(crate) fn start_web_session(
-    conn: &db::Conn,
     ctx: &ToolCtx,
     user: SessionUser<'_>,
     insecure: bool,
@@ -530,20 +590,17 @@ pub(crate) fn start_web_session(
     let now = utils::time::now();
     let ttl = session_ttl(insecure);
     let expires_at = now.plus(ttl).to_rfc3339();
-    crate::sessions::insert_for_client(
-        conn,
-        &crate::sessions::NewSession {
-            id: &sid,
-            user_id: user.user_id,
-            client: None,
-            client_verified: false,
-            insecure,
-            now: &now.to_rfc3339(),
-            expires_at: &expires_at,
-        },
-    )?;
+    crate::sessions::insert_for_client(&crate::sessions::NewSession {
+        id: &sid,
+        user_id: user.user_id,
+        client: None,
+        client_verified: false,
+        insecure,
+        now: &now.to_rfc3339(),
+        expires_at: &expires_at,
+    })?;
     if LoginTransport::of(ctx.transport().as_ref()) == LoginTransport::Loopback {
-        match write_host_session(conn, ctx, &sid) {
+        match write_host_session(ctx, &sid) {
             Ok(()) => tracing::info!("mirrored session to $ORCA_HOME/session (loopback signin)"),
             Err(e) => tracing::warn!(error = %e, "cli session mirror failed (continuing)"),
         }
@@ -575,7 +632,6 @@ fn client_label(client: &str, verified: bool) -> String {
 }
 
 fn start_client_session(
-    conn: &db::Conn,
     ctx: &ToolCtx,
     user: SessionUser<'_>,
     cs: ClientSession<'_>,
@@ -583,18 +639,15 @@ fn start_client_session(
     let sid = new_session_id();
     let now = utils::time::now();
     let expires_at = now.plus(session_ttl(cs.insecure)).to_rfc3339();
-    crate::sessions::insert_for_client(
-        conn,
-        &crate::sessions::NewSession {
-            id: &sid,
-            user_id: user.user_id,
-            client: Some(cs.client),
-            client_verified: cs.verified,
-            insecure: cs.insecure,
-            now: &now.to_rfc3339(),
-            expires_at: &expires_at,
-        },
-    )?;
+    crate::sessions::insert_for_client(&crate::sessions::NewSession {
+        id: &sid,
+        user_id: user.user_id,
+        client: Some(cs.client),
+        client_verified: cs.verified,
+        insecure: cs.insecure,
+        now: &now.to_rfc3339(),
+        expires_at: &expires_at,
+    })?;
     tracing::info!(user_id = %user.user_id, client = %client_label(cs.client, cs.verified), "client session issued");
     ctx.reply_header("cache-control", "no-store".to_owned());
     let mut session = signed_in(cs.kind, user)?;
@@ -617,9 +670,9 @@ fn stored_session(ctx: &ToolCtx) -> Option<String> {
         .filter(|sid| !sid.is_empty())
 }
 
-fn write_host_session(conn: &db::Conn, ctx: &ToolCtx, sid: &str) -> anyhow::Result<()> {
+pub(crate) fn write_host_session(ctx: &ToolCtx, sid: &str) -> anyhow::Result<()> {
     if let Some(prev) = stored_session(ctx).filter(|prev| prev != sid) {
-        crate::sessions::revoke(conn, &prev, &utils::time::now_rfc3339()).ok();
+        crate::sessions::revoke(&prev, &utils::time::now_rfc3339()).ok();
     }
     let path = session_path(ctx);
     if let Some(parent) = path.parent() {
@@ -637,33 +690,31 @@ fn write_host_session(conn: &db::Conn, ctx: &ToolCtx, sid: &str) -> anyhow::Resu
     Ok(())
 }
 
-fn start_host_session(
-    conn: &db::Conn,
-    ctx: &ToolCtx,
-    user: SessionUser<'_>,
-) -> anyhow::Result<OrcaSession> {
+pub(crate) fn host_sign_in_allowed(ctx: &ToolCtx) -> anyhow::Result<()> {
     if LoginTransport::of(ctx.transport().as_ref()) != LoginTransport::Loopback {
         return Err(OrcaError::forbidden("a `host` session is signed in on this host only").into());
     }
-    if db::settings::get(conn, LOCAL_LOGIN_SETTING)?.is_some_and(|v| v == "false") {
+    if crate::settings::get(LOCAL_LOGIN_SETTING)?.is_some_and(|v| v == "false") {
         return Err(OrcaError::forbidden("local sign-in is turned off on this host").into());
     }
+    Ok(())
+}
+
+fn start_host_session(ctx: &ToolCtx, user: SessionUser<'_>) -> anyhow::Result<OrcaSession> {
+    host_sign_in_allowed(ctx)?;
     let sid = new_session_id();
     let now = utils::time::now();
     let expires_at = now
         .plus(Duration::from_secs(crate::auth::CLI_SESSION_TTL_SECS))
         .to_rfc3339();
-    crate::sessions::insert(conn, &sid, user.user_id, &now.to_rfc3339(), &expires_at)?;
-    write_host_session(conn, ctx, &sid)?;
+    crate::sessions::insert(&sid, user.user_id, &now.to_rfc3339(), &expires_at)?;
+    write_host_session(ctx, &sid)?;
     let mut session = signed_in(SessionKind::Host, user)?;
     session.expires_at = Some(expires_at);
     Ok(session)
 }
 
-fn native_authorize(
-    conn: &db::Conn,
-    draft: &SessionDraft,
-) -> anyhow::Result<crate::native_signin::NativeAuthorize> {
+fn native_authorize(draft: &SessionDraft) -> anyhow::Result<crate::native_signin::NativeAuthorize> {
     let (Some(redirect_uri), Some(state), Some(code_challenge)) = (
         draft.redirect_uri.as_deref(),
         draft.state.as_deref(),
@@ -675,7 +726,7 @@ fn native_authorize(
         .into());
     };
     crate::native_signin::NativeAuthorize::validate(
-        &crate::native_signin::allowed_redirect_uris(conn),
+        &crate::native_signin::allowed_redirect_uris(),
         crate::native_signin::AuthorizeParams {
             redirect_uri,
             state,
@@ -688,7 +739,6 @@ fn native_authorize(
 }
 
 fn redeem_code(
-    conn: &db::Conn,
     ctx: &ToolCtx,
     draft: &SessionDraft,
     transport: LoginTransport,
@@ -706,14 +756,13 @@ fn redeem_code(
     let grant = match crate::native_signin::redeem(code, verifier, redirect_uri) {
         Ok(grant) => grant,
         Err(e) => {
-            failure_counted(&CODE_FAILURES, &client_key(conn, ctx), ctx)?;
+            failure_counted(&CODE_FAILURES, &client_key(ctx), ctx)?;
             return Err(OrcaError::invalid(e.to_string()).into());
         }
     };
-    let user = identities::users::find_by_id(conn, &grant.user_id)?
-        .ok_or_else(|| OrcaError::invalid("user no longer exists"))?;
+    let user =
+        find_user(&grant.user_id)?.ok_or_else(|| OrcaError::invalid("user no longer exists"))?;
     start_client_session(
-        conn,
         ctx,
         SessionUser {
             user_id: &user.id,
@@ -730,13 +779,12 @@ fn redeem_code(
 }
 
 fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
-    let conn = db::open_default()?;
-    let transport = login_transport(&conn, ctx, draft.insecure_ok)?;
+    let transport = login_transport(ctx, draft.insecure_ok)?;
     if draft.kind == SessionKind::Code {
-        return redeem_code(&conn, ctx, draft, transport);
+        return redeem_code(ctx, draft, transport);
     }
     if draft.kind == SessionKind::Passkey {
-        return passkey_sign_in(&conn, ctx, draft, transport);
+        return passkey_sign_in(ctx, draft, transport);
     }
     if draft
         .client
@@ -749,23 +797,22 @@ fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
         .into());
     }
     let native = (draft.kind == SessionKind::Native)
-        .then(|| native_authorize(&conn, draft))
+        .then(|| native_authorize(draft))
         .transpose()?;
-    let row = verified_user(&conn, ctx, draft)?;
+    let row = verified_user(ctx, draft)?;
     let user = SessionUser {
         user_id: &row.id,
         username: &row.username,
         role: &row.role,
     };
     match draft.kind {
-        SessionKind::Web => start_web_session(&conn, ctx, user, transport.insecure()),
-        SessionKind::Host => start_host_session(&conn, ctx, user),
+        SessionKind::Web => start_web_session(ctx, user, transport.insecure()),
+        SessionKind::Host => start_host_session(ctx, user),
         SessionKind::Client => {
             let client = draft.client.as_deref().ok_or_else(|| {
                 OrcaError::invalid_field("client", "a `client` session names its client")
             })?;
             start_client_session(
-                &conn,
                 ctx,
                 user,
                 ClientSession {
@@ -794,7 +841,6 @@ fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
 }
 
 fn passkey_sign_in(
-    conn: &db::Conn,
     ctx: &ToolCtx,
     draft: &SessionDraft,
     transport: LoginTransport,
@@ -815,7 +861,7 @@ fn passkey_sign_in(
             Ok(session)
         }
         Some(PasskeyPhase::Finish) => {
-            let ip = client_key(conn, ctx);
+            let ip = client_key(ctx);
             let user = throttled_first(&passkeys::PASSKEY_FAILURES, &[&ip], ctx, || {
                 let row = passkeys::finish_assertion(
                     CeremonyKind::SignIn,
@@ -823,14 +869,13 @@ fn passkey_sign_in(
                     draft.ceremony.as_deref(),
                     draft.credential.as_ref(),
                 )?;
-                identities::users::find_by_id(conn, &row.user_id)?
+                find_user(&row.user_id)?
                     .filter(|u| !u.disabled)
                     .ok_or_else(passkeys::refusal)
             })
             .inspect_err(|e| tracing::warn!(ip = %ip, error = %e, "passkey signin failed"))?;
             tracing::info!(ip = %ip, username = %user.username, user_id = %user.id, "passkey signin ok");
             let mut session = start_web_session(
-                conn,
                 ctx,
                 SessionUser {
                     user_id: &user.id,
@@ -849,10 +894,14 @@ fn passkey_sign_in(
     }
 }
 
-fn set_active_profile(conn: &db::Conn, user_id: &str, profile: &str) -> anyhow::Result<()> {
-    namespace::profiles::role_for_user(conn, profile, user_id)?
+fn find_user(user_id: &str) -> anyhow::Result<Option<identities::users::User>> {
+    db::pool::Db::process().read(|c| identities::users::find_by_id(c, user_id))
+}
+
+fn set_active_profile(user_id: &str, profile: &str) -> anyhow::Result<()> {
+    namespace::profiles::role_for_user(profile, user_id)?
         .ok_or_else(|| OrcaError::invalid_field("profile", "no profile of yours has this id"))?;
-    namespace::profiles::set_active(conn, user_id, profile)
+    namespace::profiles::set_active(user_id, profile)
 }
 
 fn current_only(key: &SessionKey) -> anyhow::Result<()> {
@@ -874,9 +923,8 @@ fn current(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
         .verified_caller()
         .cloned()
         .ok_or_else(|| OrcaError::unauthorized("not signed in"))?;
-    let conn = db::open_default()?;
     let row = caller_session_id(ctx)
-        .map(|sid| crate::sessions::find_active(&conn, &sid))
+        .map(|sid| crate::sessions::find_active(&sid))
         .transpose()?
         .flatten();
     let mut session = signed_in(
@@ -894,18 +942,55 @@ fn current(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
     if let Some(row) = row {
         session.expires_at = Some(row.expires_at);
         session.client = row.client;
-        session.client_verified = row.flags.client_verified;
-        session.insecure = row.flags.insecure;
+        session.client_verified = row.flags.has(crate::sessions::SessionFlag::ClientVerified);
+        session.insecure = row.flags.has(crate::sessions::SessionFlag::Insecure);
     }
-    session.profile = namespace::profiles::get_active(&conn, &caller.user_id)?;
-    let required = crate::second_factor::SecondFactorPolicy::load(&conn).covers(&caller.role)
-        && !crate::second_factor::enrolled(&conn, &caller.user_id)?;
+    session.profile = namespace::profiles::get_active(&caller.user_id)?;
+    let required = crate::second_factor::SecondFactorPolicy::load().covers(&caller.role)
+        && !crate::second_factor::enrolled(&caller.user_id)?;
     session.second_factor_enrollment = if required {
         SecondFactorEnrollment::Required
     } else {
         SecondFactorEnrollment::Settled
     };
+    session.roles = roles_satisfied_by(&caller.role);
+    session.groups = namespace::profiles::list_for_user(&caller.user_id)?
+        .into_iter()
+        .map(|row| row.name)
+        .collect();
+    session.capabilities = tool_registry::capabilities::capabilities(
+        tool_registry::CallerGrant::new(&caller.role, caller.can_mutate),
+    );
+    session.fresh = SessionFreshness {
+        step_up: ctx.step_up(),
+        second_factor: ctx.second_factor(),
+    };
+    session.theme = theme_of(&caller.user_id)?;
     Ok(session)
+}
+
+fn roles_satisfied_by(role: &str) -> Vec<RoleName> {
+    <RoleName as clap::ValueEnum>::value_variants()
+        .iter()
+        .copied()
+        .filter(|r| contract::roles::satisfies(role, r.as_str()))
+        .collect()
+}
+
+const THEME_SETTING: &str = "ui.theme";
+
+fn theme_key(user_id: &str) -> String {
+    format!("{THEME_SETTING}.{user_id}")
+}
+
+fn theme_of(user_id: &str) -> anyhow::Result<Theme> {
+    Ok(crate::settings::get(&theme_key(user_id))?
+        .and_then(|v| Theme::parse(&v).ok())
+        .unwrap_or_default())
+}
+
+fn set_theme(user_id: &str, theme: Theme) -> anyhow::Result<()> {
+    ::settings::set(&theme_key(user_id), theme.as_str())
 }
 
 fn host_sign_out(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
@@ -915,9 +1000,8 @@ fn host_sign_out(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
         std::fs::remove_file(path)?;
     }
     let sid = sid.ok_or_else(|| OrcaError::not_found("this host has no CLI session"))?;
-    let conn = db::open_default()?;
-    let active = crate::sessions::find_active(&conn, &sid)?;
-    crate::sessions::revoke(&conn, &sid, &utils::time::now_rfc3339())?;
+    let active = crate::sessions::find_active(&sid)?;
+    crate::sessions::revoke(&sid, &utils::time::now_rfc3339())?;
     let active = active.ok_or_else(|| OrcaError::not_found("the CLI session had already ended"))?;
     let mut session = signed_in(
         SessionKind::Host,
@@ -933,14 +1017,8 @@ fn host_sign_out(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
 
 fn sign_out(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
     let signed_out = current(ctx).ok();
-    if let Some(sid) = caller_session_id(ctx)
-        && let Ok(conn) = db::open_default()
-    {
-        drop(crate::sessions::revoke(
-            &conn,
-            &sid,
-            &utils::time::now_rfc3339(),
-        ));
+    if let Some(sid) = caller_session_id(ctx) {
+        drop(crate::sessions::revoke(&sid, &utils::time::now_rfc3339()));
     }
     ctx.reply_header("set-cookie", clear_cookie_value());
     signed_out.ok_or_else(|| OrcaError::not_found("not signed in").into())
@@ -967,6 +1045,19 @@ impl Resource for OrcaSession {
         field: "password",
         flag: "password-stdin",
     }];
+    const CREATE_FOLLOW_UP: Option<FollowUp> = Some(FollowUp {
+        prompt: "/value/approval",
+        carry: &[
+            Carry {
+                from: "/value/approval/code",
+                into: "code",
+            },
+            Carry {
+                from: "/value/approval/pollSecret",
+                into: "pollSecret",
+            },
+        ],
+    });
 
     fn get(key: SessionKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Self>> {
         Box::pin(async move {
@@ -984,9 +1075,12 @@ impl Resource for OrcaSession {
                     "create",
                 ));
             }
-            Ok(Mutation::Applied {
-                value: sign_in(&draft, ctx)?,
-            })
+            let value = if crate::login_approval::asks_for_approval(&draft) {
+                crate::login_approval::sign_in(&draft, ctx).await?
+            } else {
+                sign_in(&draft, ctx)?
+            };
+            Ok(Mutation::Applied { value })
         })
     }
 
@@ -1001,14 +1095,16 @@ impl Resource for OrcaSession {
             if ctx.dry_run() {
                 return Ok(planned(
                     Self::TOOLS.patch.name,
-                    "the active profile would change",
+                    "the session's profile or theme would change",
                     "patch",
                 ));
             }
             if let Some(profile) = &changes.profile {
-                db::pool::Db::process()
-                    .write(|conn| set_active_profile(conn, &session.user_id, profile))?;
+                set_active_profile(&session.user_id, profile)?;
                 tracing::info!(target: "audit", user_id = %session.user_id, profile = %profile, "active profile set");
+            }
+            if let Some(theme) = changes.theme {
+                set_theme(&session.user_id, theme)?;
             }
             Ok(Mutation::Applied {
                 value: current(ctx)?,
@@ -1040,6 +1136,7 @@ impl Resource for OrcaSession {
 struct FactorFreshness {
     step_up: Option<Instant>,
     second_factor: Option<Instant>,
+    second_factor_kind: Option<contract::step_up::Factor>,
     step_up_needs_second_factor: bool,
     marked: Option<Instant>,
 }
@@ -1053,7 +1150,7 @@ impl FactorFreshness {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Proven {
     Password { needs_second_factor: bool },
-    SecondFactor,
+    SecondFactor(contract::step_up::Factor),
 }
 
 fn live(at: Option<Instant>, now: Instant) -> bool {
@@ -1096,7 +1193,10 @@ impl FreshSessions {
                 entry.step_up = until;
                 entry.step_up_needs_second_factor = needs_second_factor;
             }
-            Proven::SecondFactor => entry.second_factor = until,
+            Proven::SecondFactor(factor) => {
+                entry.second_factor = until;
+                entry.second_factor_kind = Some(factor);
+            }
         }
         drop(sessions);
     }
@@ -1107,10 +1207,19 @@ impl FreshSessions {
             .get(session_id)
             .map_or_else(FreshFactors::default, |f| {
                 let second_factor = live(f.second_factor, now);
+                let step_up =
+                    live(f.step_up, now) && (second_factor || !f.step_up_needs_second_factor);
+                let factor = if second_factor {
+                    f.second_factor_kind
+                } else if step_up {
+                    Some(contract::step_up::Factor::Password)
+                } else {
+                    None
+                };
                 FreshFactors {
-                    step_up: live(f.step_up, now)
-                        && (second_factor || !f.step_up_needs_second_factor),
+                    step_up,
                     second_factor,
+                    factor,
                 }
             })
     }
@@ -1145,14 +1254,9 @@ fn session_for_action(
     Ok((sid, caller))
 }
 
-fn password_matches(
-    conn: &db::Conn,
-    ctx: &ToolCtx,
-    username: &str,
-    password: &str,
-) -> anyhow::Result<()> {
-    let ip = client_key(conn, ctx);
-    match crate::login::verify_credentials(conn, &ip, username, password)? {
+fn password_matches(ctx: &ToolCtx, username: &str, password: &str) -> anyhow::Result<()> {
+    let ip = client_key(ctx);
+    match crate::login::verify_credentials(&ip, username, password)? {
         crate::login::VerifyOutcome::Verified(_) => Ok(()),
         crate::login::VerifyOutcome::Throttled { retry_after_secs } => {
             Err(throttled(ctx, "too many signin attempts", retry_after_secs))
@@ -1177,11 +1281,10 @@ impl SubResource for SessionStepUp {
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             let (sid, caller) = session_for_action(ctx, &key)?;
-            let conn = db::open_default()?;
-            password_matches(&conn, ctx, &caller.username, &body.password)?;
-            let needs_second_factor = crate::second_factor::SecondFactorPolicy::load(&conn)
+            password_matches(ctx, &caller.username, &body.password)?;
+            let needs_second_factor = crate::second_factor::SecondFactorPolicy::load()
                 .covers(&caller.role)
-                && crate::second_factor::enrolled(&conn, &caller.user_id)?;
+                && crate::second_factor::enrolled(&caller.user_id)?;
             let fresh_until = mark_fresh(
                 &sid,
                 Proven::Password {
@@ -1219,11 +1322,17 @@ fn code_of(body: &SecondFactorProof) -> anyhow::Result<&str> {
 
 fn code_accepted(user_id: &str, body: &SecondFactorProof) -> anyhow::Result<bool> {
     match body.method {
-        SecondFactorMethod::Totp => {
-            crate::second_factor::totp_accepted(&db::open_default()?, user_id, code_of(body)?)
-        }
+        SecondFactorMethod::Totp => crate::second_factor::totp_accepted(user_id, code_of(body)?),
         SecondFactorMethod::RecoveryCode => crate::recovery_codes::redeem(user_id, code_of(body)?),
         SecondFactorMethod::Passkey => Ok(false),
+    }
+}
+
+const fn factor_of(method: SecondFactorMethod) -> contract::step_up::Factor {
+    match method {
+        SecondFactorMethod::Totp => contract::step_up::Factor::Totp,
+        SecondFactorMethod::RecoveryCode => contract::step_up::Factor::Recovery,
+        SecondFactorMethod::Passkey => contract::step_up::Factor::Webauthn,
     }
 }
 
@@ -1231,6 +1340,7 @@ fn second_factor_proven(
     throttle: &InviteThrottle,
     user_id: &str,
     ctx: &ToolCtx,
+    method: SecondFactorMethod,
     accepted: impl FnOnce() -> anyhow::Result<bool>,
 ) -> anyhow::Result<Proven> {
     if let CheckOutcome::Throttled { retry_after_secs } = throttle.refusal(user_id) {
@@ -1241,7 +1351,7 @@ fn second_factor_proven(
         ));
     }
     if accepted()? {
-        return Ok(Proven::SecondFactor);
+        return Ok(Proven::SecondFactor(factor_of(method)));
     }
     failure_counted(throttle, user_id, ctx)?;
     Err(OrcaError::forbidden("second factor proof rejected").into())
@@ -1264,9 +1374,13 @@ impl SubResource for SessionSecondFactor {
                 return passkey_second_factor(&sid, &caller, &body, ctx);
             }
             let method = body.method;
-            match second_factor_proven(&SECOND_FACTOR_FAILURES, &caller.user_id, ctx, || {
-                code_accepted(&caller.user_id, &body)
-            }) {
+            match second_factor_proven(
+                &SECOND_FACTOR_FAILURES,
+                &caller.user_id,
+                ctx,
+                method,
+                || code_accepted(&caller.user_id, &body),
+            ) {
                 Ok(proven) => {
                     let fresh_until = mark_fresh(&sid, proven);
                     tracing::info!(target: "audit", user_id = %caller.user_id, method = ?method, "session second factor verified");
@@ -1303,8 +1417,7 @@ fn passkey_second_factor(
             )?),
         },
         Some(PasskeyPhase::Finish) => {
-            let conn = db::open_default()?;
-            let ip = client_key(&conn, ctx);
+            let ip = client_key(ctx);
             let user = format!("user:{}", caller.user_id);
             throttled_first(&passkeys::PASSKEY_FAILURES, &[&user, &ip], ctx, || {
                 passkeys::finish_assertion(
@@ -1320,7 +1433,10 @@ fn passkey_second_factor(
                     needs_second_factor: false,
                 },
             );
-            let fresh_until = mark_fresh(sid, Proven::SecondFactor);
+            let fresh_until = mark_fresh(
+                sid,
+                Proven::SecondFactor(contract::step_up::Factor::Webauthn),
+            );
             tracing::info!(target: "audit", user_id = %caller.user_id, "session passkey verified");
             SessionSecondFactor {
                 fresh_until: Some(fresh_until),
@@ -1356,10 +1472,10 @@ impl SubResource for SessionPassword {
                     "new password must be at least 8 characters",
                 ));
             }
-            let conn = db::open_default()?;
-            let user = identities::users::find_by_id(&conn, &caller.user_id)?
+            let user = find_user(&caller.user_id)?
                 .ok_or_else(|| OrcaError::unauthorized("user no longer exists"))?;
-            let auth = identities::users::find_auth_by_username(&conn, &user.username)?
+            let auth = db::pool::Db::process()
+                .read(|c| identities::users::find_auth_by_username(c, &user.username))?
                 .ok_or_else(|| OrcaError::unauthorized("user no longer exists"))?;
             if !crate::password::verify_password(&body.current_password, &auth.password_hash)
                 .unwrap_or(false)
@@ -1372,12 +1488,14 @@ impl SubResource for SessionPassword {
                 });
             }
             let hash = crate::password::hash_password(&body.new_password)?;
-            identities::users::set_password_hash(
-                &conn,
-                &caller.user_id,
-                &hash,
-                &utils::time::now_rfc3339(),
-            )?;
+            db::pool::Db::process().write(|c| {
+                identities::users::set_password_hash(
+                    c,
+                    &caller.user_id,
+                    &hash,
+                    &utils::time::now_rfc3339(),
+                )
+            })?;
             tracing::info!(target: "audit", user_id = %caller.user_id, "password changed");
             Ok(Mutation::Applied {
                 value: Self { changed: true },
@@ -1389,6 +1507,34 @@ impl SubResource for SessionPassword {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_admin_satisfies_every_role_up_to_admin() {
+        let roles = roles_satisfied_by("admin");
+        assert!(roles.contains(&RoleName::Admin));
+        assert!(roles.contains(&RoleName::ReadOnly));
+        assert!(!roles.contains(&RoleName::SuperAdmin));
+    }
+
+    #[test]
+    fn a_theme_is_remembered_per_user_and_defaults_to_system() {
+        crate::testing::with_db(|| {
+            assert_eq!(theme_of("u1").unwrap(), Theme::System);
+            set_theme("u1", Theme::Dark).unwrap();
+            assert_eq!(theme_of("u1").unwrap(), Theme::Dark);
+            assert_eq!(theme_of("u2").unwrap(), Theme::System);
+        });
+    }
+
+    #[test]
+    fn a_session_lists_only_the_operations_its_role_may_call() {
+        let reader = tool_registry::capabilities::capabilities(tool_registry::CallerGrant::new(
+            "read-only",
+            false,
+        ));
+        let users = reader.iter().find(|r| r.resource == "users");
+        assert!(users.is_some_and(|r| r.operations.iter().all(|op| op.tool != "users.delete")));
+    }
 
     #[test]
     fn session_cookie_carries_the_fixed_flags() {
@@ -1431,7 +1577,10 @@ mod tests {
             },
         );
         assert!(!fresh_factors("s-policy").step_up);
-        mark_fresh("s-policy", Proven::SecondFactor);
+        mark_fresh(
+            "s-policy",
+            Proven::SecondFactor(contract::step_up::Factor::Totp),
+        );
         let fresh = fresh_factors("s-policy");
         assert!(fresh.step_up && fresh.second_factor);
     }
@@ -1442,25 +1591,61 @@ mod tests {
         let ctx = ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
         let mut checked = 0;
         for _ in 0..2 {
-            let wrong = second_factor_proven(&throttle, "u-throttle", &ctx, || {
-                checked += 1;
-                Ok(false)
-            });
+            let wrong = second_factor_proven(
+                &throttle,
+                "u-throttle",
+                &ctx,
+                SecondFactorMethod::Totp,
+                || {
+                    checked += 1;
+                    Ok(false)
+                },
+            );
             assert!(wrong.is_err());
         }
-        let right = second_factor_proven(&throttle, "u-throttle", &ctx, || {
-            checked += 1;
-            Ok(true)
-        });
+        let right = second_factor_proven(
+            &throttle,
+            "u-throttle",
+            &ctx,
+            SecondFactorMethod::Totp,
+            || {
+                checked += 1;
+                Ok(true)
+            },
+        );
         assert!(right.is_err());
         assert_eq!(checked, 2);
     }
 
     #[test]
     fn a_second_factor_alone_is_no_step_up() {
-        mark_fresh("s-totp", Proven::SecondFactor);
+        mark_fresh(
+            "s-totp",
+            Proven::SecondFactor(contract::step_up::Factor::Totp),
+        );
         let fresh = fresh_factors("s-totp");
         assert!(!fresh.step_up && fresh.second_factor);
+    }
+
+    #[test]
+    fn the_fresh_factor_names_what_proved_the_step_up() {
+        use contract::step_up::Factor;
+        let fresh = FreshSessions::new(4);
+        let now = Instant::now();
+        let password = Proven::Password {
+            needs_second_factor: false,
+        };
+        fresh.mark("pw", password, now);
+        assert_eq!(fresh.factors("pw", now).factor, Some(Factor::Password));
+        fresh.mark("key", password, now);
+        fresh.mark("key", Proven::SecondFactor(Factor::Webauthn), now);
+        assert_eq!(fresh.factors("key", now).factor, Some(Factor::Webauthn));
+        assert_eq!(fresh.factors("none", now).factor, None);
+        assert_eq!(
+            factor_of(SecondFactorMethod::RecoveryCode),
+            Factor::Recovery
+        );
+        assert_eq!(factor_of(SecondFactorMethod::Totp), Factor::Totp);
     }
 
     #[test]
@@ -1481,7 +1666,11 @@ mod tests {
             },
             now + Duration::from_secs(1),
         );
-        fresh.mark("a", Proven::SecondFactor, now + Duration::from_secs(2));
+        fresh.mark(
+            "a",
+            Proven::SecondFactor(contract::step_up::Factor::Totp),
+            now + Duration::from_secs(2),
+        );
         fresh.mark(
             "c",
             Proven::Password {

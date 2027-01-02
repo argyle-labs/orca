@@ -3,7 +3,6 @@ use std::sync::{LazyLock, Mutex, RwLock};
 
 use anyhow::Result;
 use contract::OrcaError;
-use rusqlite::Connection;
 use tokio::sync::broadcast::Receiver;
 
 use super::link::{Link, SignedGrant};
@@ -91,11 +90,11 @@ struct LiveLink {
 
 static LIVE: LazyLock<LiveLink> = LazyLock::new(|| LiveLink {
     registry: RwLock::new(None),
-    changes: Mutex::new(db::replicate::subscribe()),
+    changes: Mutex::new(db::changes::subscribe()),
 });
 
 fn load() -> Result<FederationRegistry> {
-    db::pool::with_pooled_or_open(|conn| Ok(FederationRegistry::from_links(rows::links(conn)?)))
+    Ok(FederationRegistry::from_links(rows::links()?))
 }
 
 fn changed() -> bool {
@@ -128,9 +127,9 @@ pub fn read<R>(f: impl FnOnce(&FederationRegistry) -> R) -> Result<R> {
     Ok(out)
 }
 
-pub fn write<R>(f: impl FnOnce(&Connection, &mut FederationRegistry) -> Result<R>) -> Result<R> {
+pub fn write<R>(f: impl FnOnce(&mut FederationRegistry) -> Result<R>) -> Result<R> {
     let mut registry = load()?;
-    let out = db::pool::with_pooled_or_open(|conn| f(conn, &mut registry))?;
+    let out = f(&mut registry)?;
     changed();
     if let Ok(mut guard) = LIVE.registry.write() {
         *guard = Some(registry);
@@ -138,11 +137,11 @@ pub fn write<R>(f: impl FnOnce(&Connection, &mut FederationRegistry) -> Result<R
     Ok(out)
 }
 
-pub fn record_grant(conn: &Connection, link: &Link, inbound: bool) -> Result<()> {
+pub fn record_grant(link: &Link, inbound: bool) -> Result<()> {
     let grant: Option<&SignedGrant> = if inbound {
         link.inbound.as_ref()
     } else {
         link.outbound.as_ref()
     };
-    grant.map_or(Ok(()), |g| rows::insert_grant(conn, &link.id, inbound, g))
+    grant.map_or(Ok(()), |g| rows::insert_grant(&link.id, inbound, g))
 }

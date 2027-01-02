@@ -1,0 +1,4 @@
+hardening-policies.delete
+hardening-policies.get
+hardening-policies.list
+hardening-policies.upsert

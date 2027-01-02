@@ -6,12 +6,16 @@ systems.create
 systems.cron.create
 systems.crontab.create
 systems.delete
+systems.discovered.list
 systems.forget.create
 systems.forget_asleep.create
 systems.get
 systems.grant.create
+systems.init.create
 systems.join_token.create
 systems.list
+systems.migrate-runtime.create
+systems.offers.list
 systems.patch
 systems.pin.create
 systems.power.list
@@ -31,7 +35,6 @@ systems.run_schedule.create
 systems.schedules.list
 systems.sleep.create
 systems.status.list
-systems.sync.create
 systems.unpin.create
 systems.update.create
 systems.wake.create

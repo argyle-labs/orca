@@ -125,6 +125,7 @@ pub enum StoreReads {
 
 #[orca_macros::object(
     eq,
+    default,
     rename_all = "snake_case",
     description = "The replicated store's membership by system name, how reads are served, and how far a local read may lag."
 )]

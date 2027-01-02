@@ -202,6 +202,7 @@ pub fn test_ctx() -> ToolCtx {
         username: "test".into(),
         role: "super-admin".into(),
         can_mutate: true,
+        tool_domain: None,
     }));
     ctx
 }
@@ -390,7 +391,8 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
     }
 
     fn input_schema(&self) -> Value {
-        let schema = crate::secret_args::advertise(schema_for::<T::Args>());
+        let schema =
+            without_execute_property(crate::secret_args::advertise(schema_for::<T::Args>()));
         if T::CORE_PLANNED || T::DRY_RUN_AWARE {
             return with_dry_run_opt_in(schema, T::CORE_PLANNED);
         }
@@ -424,6 +426,7 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
                 dry_run_ctx = dry_run_ctx_for::<T>(ctx)?;
                 ctx = &dry_run_ctx;
             }
+            apply_declared_execute::<T>(&mut args, !(dry_run || ctx.dry_run()));
             let parsed = parse_args::<T>(args, ctx)?;
             let out = T::run(parsed, ctx).await?;
             let mut value = serde_json::to_value(&out)
@@ -453,6 +456,30 @@ pub fn require_dry_run_marked(name: &str, result: Value) -> Result<Value> {
         "{name}: dry run returned a result without `dryRun: true`; refusing it as possibly applied"
     ))
     .into())
+}
+
+const EXECUTE_FIELD: &str = "execute";
+
+fn apply_declared_execute<T: OrcaTool>(args: &mut Value, applies: bool) {
+    let declared = accepted_keys::<T>()
+        .as_ref()
+        .as_ref()
+        .is_some_and(|keys| keys.contains(&canonical_key(EXECUTE_FIELD)));
+    if declared && let Some(obj) = args.as_object_mut() {
+        obj.insert(EXECUTE_FIELD.into(), Value::Bool(applies));
+    }
+}
+
+fn without_execute_property(mut schema: Value) -> Value {
+    if let Some(obj) = schema.as_object_mut() {
+        if let Some(props) = obj.get_mut("properties").and_then(Value::as_object_mut) {
+            props.remove(EXECUTE_FIELD);
+        }
+        if let Some(required) = obj.get_mut("required").and_then(Value::as_array_mut) {
+            required.retain(|k| k != EXECUTE_FIELD);
+        }
+    }
+    schema
 }
 
 fn without_dry_run_field(mut args: Value) -> Value {
@@ -1192,6 +1219,71 @@ mod tests {
     }
 
     #[orca_macros::object(verbatim, no_clone, no_debug)]
+    #[orca(deny_unknown)]
+    struct ExecuteArgs {
+        target: String,
+        #[orca(default)]
+        execute: bool,
+    }
+
+    struct ExecuteTool;
+
+    impl OrcaToolDef for ExecuteTool {
+        const ID: &'static str = "019b7c1e-3a52-7e0d-8b4f-6c2d9e1a7f30";
+        const NAME: &'static str = "test.execute_gated";
+        const DESCRIPTION: &'static str = "applies a change only when execute is set";
+        const CORE_PLANNED: bool = true;
+        type Args = ExecuteArgs;
+        type Output = GatedOut;
+    }
+
+    #[async_trait]
+    impl OrcaTool for ExecuteTool {
+        async fn run(args: ExecuteArgs, _ctx: &ToolCtx) -> Result<GatedOut> {
+            if args.execute {
+                RAN_TARGETS.lock().unwrap().push(args.target.clone());
+            }
+            Ok(GatedOut {
+                applied: args.target,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tool_declaring_execute_applies_unless_dry_run() {
+        let w = ToolWrapper::<ExecuteTool>(PhantomData);
+        for (target, args) in [
+            (
+                "exec-omitted",
+                serde_json::json!({ "target": "exec-omitted" }),
+            ),
+            (
+                "exec-false",
+                serde_json::json!({ "target": "exec-false", "dryRun": false }),
+            ),
+        ] {
+            w.run_json(args, &ctx()).await.unwrap();
+            assert!(ran(target), "{target} must apply");
+        }
+        w.run_json(
+            serde_json::json!({ "target": "exec-dry", "dryRun": true }),
+            &ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(!ran("exec-dry"));
+        let err = w
+            .run_json(
+                serde_json::json!({ "target": "exec-sent", "execute": true }),
+                &ctx(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("`execute` was removed"), "{err}");
+        assert!(w.input_schema()["properties"].get("execute").is_none());
+    }
+
+    #[orca_macros::object(verbatim, no_clone, no_debug)]
     struct FlattenArgs {
         target: String,
         #[orca(flatten)]
@@ -1346,6 +1438,7 @@ mod tests {
             username: "tester".into(),
             role: role.into(),
             can_mutate,
+            tool_domain: None,
         }));
         c
     }

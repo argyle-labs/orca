@@ -347,6 +347,9 @@ fn check_ci_root(root: &Path, home: Option<&Path>) -> Result<(), &'static str> {
         return Err("is not an absolute path");
     }
     storage_quota::check_base_structure(root.to_str().ok_or("is not valid UTF-8")?, home)?;
+    if is_service_data_dir(root) {
+        return Ok(());
+    }
     if storage_quota::SYSTEM_DIRS
         .iter()
         .any(|s| root.starts_with(s))
@@ -356,7 +359,25 @@ fn check_ci_root(root: &Path, home: Option<&Path>) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[orca::object(omit_empty, args, no_clone)]
+const SERVICE_DATA_BASES: &[&str] = &["/var/lib", "/var/cache", "/private/var/lib"];
+
+fn is_service_data_dir(root: &Path) -> bool {
+    SERVICE_DATA_BASES.iter().any(|base| {
+        root.strip_prefix(base)
+            .is_ok_and(|rest| rest.components().count() >= 2)
+    })
+}
+
+pub fn validate_ci_roots(cfg: &DiskGuardConfig, home: Option<&Path>) -> anyhow::Result<()> {
+    for raw in &cfg.ci_cache_roots {
+        check_ci_root(Path::new(raw), home).map_err(|why| {
+            contract::OrcaError::invalid_field("ciCacheRoots", format!("`{raw}` {why}"))
+        })?;
+    }
+    Ok(())
+}
+
+#[orca::object(omit_empty, args)]
 #[orca(default)]
 pub struct DiskGuardConfigUpsertArgs {
     #[arg(long)]
@@ -374,6 +395,111 @@ pub struct DiskGuardConfigUpsertOutput {
     pub scope: String,
     pub config: DiskGuardConfig,
     pub warning: Option<String>,
+}
+
+pub fn upsert(
+    args: DiskGuardConfigUpsertArgs,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<DiskGuardConfigUpsertOutput> {
+    let write = system::policy_scope::ScopeWrite::resolve(args.scope.as_deref())?;
+    validate_ci_roots(
+        &args.config,
+        storage_quota::canonical_home(ctx.config.env.home.as_deref()).as_deref(),
+    )?;
+    let json = serde_json::to_string(&args.config)?;
+    write.store(CONFIG_NOUN, &json, ctx)?;
+    Ok(DiskGuardConfigUpsertOutput {
+        scope: write.scope.token(),
+        config: args.config,
+        warning: write.warning,
+    })
+}
+
+#[orca::object(
+    description = "The disk guard settings in effect on this system: free-space thresholds, cleanup, log rotation and the CI cache roots, budget and prune.",
+    resource = "disk-guard",
+    singleton,
+    verbs(get, upsert)
+)]
+pub struct DiskGuard {
+    #[orca(
+        optional,
+        description = "The scope an upsert wrote; absent on a read, which answers the most specific scope in effect."
+    )]
+    pub scope: Option<String>,
+    pub config: DiskGuardConfig,
+    #[orca(optional)]
+    pub warning: Option<String>,
+}
+
+impl From<DiskGuardConfigUpsertOutput> for DiskGuard {
+    fn from(out: DiskGuardConfigUpsertOutput) -> Self {
+        Self {
+            scope: Some(out.scope),
+            config: out.config,
+            warning: out.warning,
+        }
+    }
+}
+
+impl contract::resource::Resource for DiskGuard {
+    type Item = Self;
+    type Filter = contract::api::NoFilter;
+    type SortKey = contract::api::NoSortKey;
+    type Store = contract::resource::NoStore;
+    type Key = contract::api::Singleton;
+    type Draft = DiskGuardConfigUpsertArgs;
+    type Changes = contract::api::Singleton;
+
+    fn get(
+        _key: contract::api::Singleton,
+        _ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, anyhow::Result<Self>> {
+        Box::pin(async move {
+            Ok(Self {
+                scope: None,
+                config: tokio::task::spawn_blocking(load).await?,
+                warning: None,
+            })
+        })
+    }
+
+    fn upsert(
+        draft: DiskGuardConfigUpsertArgs,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, anyhow::Result<contract::api::Mutation<Self>>> {
+        Box::pin(async move {
+            if ctx.dry_run() {
+                validate_ci_roots(
+                    &draft.config,
+                    storage_quota::canonical_home(ctx.config.env.home.as_deref()).as_deref(),
+                )?;
+                let scope = system::policy_scope::ScopeWrite::resolve(draft.scope.as_deref())?
+                    .scope
+                    .token();
+                let inputs: contract::JsonAny = serde_json::to_value(&draft)?.into();
+                let plan = ExecutionPlan::generic(
+                    <Self as contract::resource::ResourceDecl>::TOOLS
+                        .upsert
+                        .name,
+                    inputs,
+                )
+                .detailed(
+                    format!("disk guard settings for `{scope}` would be replaced"),
+                    vec![PlannedChange::new(
+                        format!("{CONFIG_NOUN}/{scope}"),
+                        "upsert",
+                    )],
+                );
+                return Ok(contract::api::Mutation::Plan {
+                    plan: Box::new(plan),
+                });
+            }
+            Ok(contract::api::Mutation::Applied {
+                value: upsert(draft, ctx)?.into(),
+            })
+        })
+    }
 }
 
 #[orca::object(copy, eq, hash, ord, args, rename_all = "kebab-case")]
@@ -1474,6 +1600,36 @@ mod tests {
     }
 
     #[test]
+    fn a_runner_cache_under_var_lib_is_a_valid_ci_root() {
+        let home = Path::new("/home/runner");
+        assert_eq!(
+            check_ci_root(Path::new("/var/lib/docker/ci-target-cache"), Some(home)),
+            Ok(())
+        );
+        assert_eq!(
+            check_ci_root(Path::new("/var/cache/act_runner/slots"), Some(home)),
+            Ok(())
+        );
+        assert!(check_ci_root(Path::new("/var/lib/docker"), Some(home)).is_err());
+        assert!(check_ci_root(Path::new("/var/lib"), Some(home)).is_err());
+        assert!(check_ci_root(Path::new("/var/log/ci"), Some(home)).is_err());
+        assert!(check_ci_root(Path::new("/etc/ci/cache"), Some(home)).is_err());
+        assert!(check_ci_root(Path::new("/var/lib/../etc/x"), Some(home)).is_err());
+    }
+
+    #[test]
+    fn the_baldur_upsert_validates() {
+        let cfg = cfg_json(
+            r#"{"ciCacheRoots":["/var/lib/docker/ci-target-cache"],"ciCacheBudgetGb":20,"ciCacheAutoPrune":true}"#,
+        );
+        assert!(validate_ci_roots(&cfg, Some(Path::new("/root"))).is_ok());
+        assert!(validate_ci_roots(&cfg, None).is_ok());
+        let bad = cfg_json(r#"{"ciCacheRoots":["/usr/local/ci"]}"#);
+        let err = validate_ci_roots(&bad, None).unwrap_err().to_string();
+        assert!(err.contains("/usr/local/ci"), "{err}");
+    }
+
+    #[test]
     fn a_named_ci_root_outside_home_serves_only_the_ci_cache_class() {
         let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let base = std::fs::canonicalize(dir.path()).unwrap();
@@ -1784,5 +1940,35 @@ mod tests {
         assert_eq!(wts.len(), 4);
         assert_eq!(wts[2].branch, None);
         assert!(wts[3].pinned);
+    }
+
+    #[test]
+    fn disk_guard_is_a_v1_singleton_with_get_and_upsert() {
+        use contract::resource::{Method, ResourceDecl};
+        assert_eq!(
+            <DiskGuard as ResourceDecl>::TOOLS.upsert.name,
+            "disk-guard.upsert"
+        );
+        const { assert!(<DiskGuard as ResourceDecl>::SINGLETON) };
+        assert!(<DiskGuard as ResourceDecl>::declares(Method::Get));
+        assert!(<DiskGuard as ResourceDecl>::declares(Method::Upsert));
+        assert!(!<DiskGuard as ResourceDecl>::declares(Method::Delete));
+    }
+
+    #[test]
+    fn an_upsert_answer_carries_the_ci_cache_settings_and_scope() {
+        let guard = DiskGuard::from(DiskGuardConfigUpsertOutput {
+            scope: "member:baldur".into(),
+            config: DiskGuardConfig {
+                ci_cache_roots: vec!["/var/lib/ci-runner/cache".into()],
+                ci_cache_budget_gb: Some(20),
+                ci_cache_auto_prune: Some(true),
+                ..DiskGuardConfig::default()
+            },
+            warning: None,
+        });
+        assert_eq!(guard.scope.as_deref(), Some("member:baldur"));
+        assert_eq!(guard.config.ci_cache_budget_gb, Some(20));
+        assert!(guard.config.ci_cache_auto_prune());
     }
 }

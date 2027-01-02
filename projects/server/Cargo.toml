@@ -17,6 +17,7 @@ path = "src/main.rs"
 default = []
 pdf = ["dep:typst", "dep:typst-pdf", "dep:typst-assets"]
 [dependencies]
+settings = { workspace = true }
 api-docs = { workspace = true }
 tls = { workspace = true }
 tikv-jemallocator = { workspace = true }
@@ -45,11 +46,13 @@ system-ops = { workspace = true }
 views = { workspace = true }
 tool-registry = { workspace = true }
 system-services = { workspace = true }
+topology = { workspace = true }
 backup = { workspace = true }
 containers = { workspace = true }
 system-lifecycle = { workspace = true }
 notifications = { workspace = true, default-features = true }
 config-source = { workspace = true }
+raft-store = { workspace = true }
 rollout = { workspace = true }
 dev = { workspace = true }
 namespace = { workspace = true }
@@ -71,7 +74,6 @@ plugin-abi = { workspace = true }
 plugin-proto = { workspace = true }
 service = { workspace = true }
 storage = { workspace = true }
-replicate = { workspace = true }
 
 clap = { workspace = true, features = ["default"] }
 
@@ -86,8 +88,6 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 anyhow = { workspace = true }
 moka = { workspace = true }
 subtle = { workspace = true }
-
-rpassword = { workspace = true }
 
 
 pulldown-cmark = { workspace = true }
@@ -122,6 +122,10 @@ environment = { workspace = true }
 link-all = { workspace = true }
 
 [dev-dependencies]
+include_dir = { workspace = true }
+auth = { workspace = true, features = ["testing"] }
+system = { workspace = true, features = ["test-util"] }
+db = { workspace = true, features = ["test-util"] }
 scrub = { workspace = true, features = ["sink"] }
 tempfile = { workspace = true }
 notify = { workspace = true }

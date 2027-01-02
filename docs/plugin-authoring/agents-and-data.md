@@ -32,9 +32,14 @@ orca runtime's `orca-plugin.toml` parser (`PluginSection` in
 `projects/db/src/plugin_manifest.rs`) has no agents key, so a **manifest plugin**
 cannot register agents.
 
-## Per-plugin data (`plugin_data`)
+## Per-plugin settings and store
 
-Both plugin types can store encrypted per-plugin key/value data: native plugins
-through the `db.op` capability, anyone else through the
-[`plugins/{id}/data`](../api/plugins.md#plugins_data_list) sub-resource
-(`GET` lists, `POST` writes).
+Native plugins declare a typed settings struct and keep private key/value data
+through the `store.op` capability, wrapped by `plugin_toolkit::store`:
+
+- `declare_settings::<T>()` registers `T`'s JSON schema and defaults; `settings::<T>()`
+  reads the current value. Users edit settings through the `settings` field of
+  [`plugins/{id}`](../api/plugins.md) (`PATCH`), validated against that schema.
+- `get` / `set` / `delete` / `keys` address a store namespaced to the calling
+  plugin; no plugin can name another's. Each store is capped at 1 MiB and each
+  key at 256 bytes.

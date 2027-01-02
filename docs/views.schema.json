@@ -1,0 +1,427 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ViewsDocument",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "const": 1
+    },
+    "nav": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/NavGroup"
+      }
+    },
+    "views": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ResourceView"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "nav",
+    "views"
+  ],
+  "$defs": {
+    "NavGroup": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "resources"
+      ]
+    },
+    "ResourceView": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "resource": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "plural": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group": {
+          "type": "string"
+        },
+        "order": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "singleton": {
+          "type": "boolean"
+        },
+        "primary": {
+          "type": "string"
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ViewColumn"
+          }
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ViewSection"
+          }
+        },
+        "forms": {
+          "type": "object",
+          "properties": {
+            "bulk-patch": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ViewField"
+              }
+            },
+            "create": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ViewField"
+              }
+            },
+            "delete": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ViewField"
+              }
+            },
+            "get": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ViewField"
+              }
+            },
+            "list": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ViewField"
+              }
+            },
+            "patch": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ViewField"
+              }
+            },
+            "upsert": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ViewField"
+              }
+            },
+            "watch": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ViewField"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "verbs": {
+          "type": "object",
+          "properties": {
+            "bulk-patch": {
+              "$ref": "#/$defs/VerbAccess"
+            },
+            "create": {
+              "$ref": "#/$defs/VerbAccess"
+            },
+            "delete": {
+              "$ref": "#/$defs/VerbAccess"
+            },
+            "get": {
+              "$ref": "#/$defs/VerbAccess"
+            },
+            "list": {
+              "$ref": "#/$defs/VerbAccess"
+            },
+            "patch": {
+              "$ref": "#/$defs/VerbAccess"
+            },
+            "upsert": {
+              "$ref": "#/$defs/VerbAccess"
+            },
+            "watch": {
+              "$ref": "#/$defs/VerbAccess"
+            }
+          },
+          "additionalProperties": false
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StatusMapping"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "resource",
+        "label",
+        "plural",
+        "group",
+        "order",
+        "singleton",
+        "primary",
+        "columns",
+        "sections",
+        "verbs"
+      ]
+    },
+    "ViewColumn": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "widget": {
+          "$ref": "#/$defs/FieldWidget"
+        },
+        "priority": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "widget",
+        "priority"
+      ]
+    },
+    "FieldWidget": {
+      "type": "string",
+      "enum": [
+        "text",
+        "number",
+        "toggle",
+        "select",
+        "timestamp",
+        "secret",
+        "list",
+        "object"
+      ]
+    },
+    "ViewSection": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "title",
+        "fields"
+      ]
+    },
+    "ViewField": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "widget": {
+          "$ref": "#/$defs/FieldWidget"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "constraints": {
+          "$ref": "#/$defs/FieldConstraints"
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "widget",
+        "required",
+        "constraints"
+      ]
+    },
+    "FieldConstraints": {
+      "type": "object",
+      "properties": {
+        "minimum": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "maximum": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "minLength": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "maxLength": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "minItems": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "maxItems": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "pattern": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "VerbAccess": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string"
+        },
+        "stepUp": {
+          "type": "boolean"
+        },
+        "secondFactor": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "role"
+      ]
+    },
+    "StatusMapping": {
+      "type": "object",
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "severities": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Severity"
+          }
+        }
+      },
+      "required": [
+        "field",
+        "severities"
+      ]
+    },
+    "Severity": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "info",
+        "warning",
+        "critical",
+        "unknown"
+      ]
+    }
+  }
+}

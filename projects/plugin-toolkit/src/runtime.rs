@@ -17,6 +17,24 @@ pub fn db_op(op: &DbOp) -> Result<DbReply> {
     ))
 }
 
+pub(crate) fn db_op_as(op: &DbOp, principal: &str) -> Result<DbReply> {
+    if let Some(reply_json) = cap_route("db.op", &serde_json::to_string(op)?) {
+        return Ok(serde_json::from_str(&reply_json?)?);
+    }
+    #[cfg(feature = "db-incore")]
+    {
+        db::pool::Db::process()
+            .write(|conn| db::plugin_db_policy::exec_db_op_policed(conn, op, principal))
+    }
+    #[cfg(not(feature = "db-incore"))]
+    {
+        let _ = principal;
+        Err(anyhow!(
+            "core DB service not installed (no capability sink)"
+        ))
+    }
+}
+
 pub(crate) fn secret_op(op: &SecretOp) -> Result<SecretReply> {
     if let Some(reply_json) = cap_route("secret.op", &serde_json::to_string(op)?) {
         return Ok(serde_json::from_str(&reply_json?)?);

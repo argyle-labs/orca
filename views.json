@@ -1,0 +1,4237 @@
+{
+  "version": 1,
+  "nav": [
+    {
+      "name": "general",
+      "resources": [
+        "accounts",
+        "activities",
+        "alerts",
+        "approvals",
+        "areas",
+        "automations",
+        "backups",
+        "certs",
+        "ci-runners",
+        "dev",
+        "devices",
+        "disk-guard",
+        "hardening-policies",
+        "instances",
+        "meshes",
+        "models",
+        "mounts",
+        "networks",
+        "plugins",
+        "profiles",
+        "releases",
+        "routes",
+        "rules",
+        "secrets",
+        "secret-holders",
+        "sessions",
+        "settings",
+        "shares",
+        "signup",
+        "storage",
+        "systems",
+        "titles",
+        "topology",
+        "users",
+        "workloads"
+      ]
+    }
+  ],
+  "views": {
+    "accounts": {
+      "version": 1,
+      "resource": "accounts",
+      "label": "Account",
+      "plural": "Accounts",
+      "description": "A login on a unit, backed by an orca secret no other account uses. A credential value is never returned.",
+      "icon": "accounts",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "state",
+          "title": "State",
+          "widget": "select",
+          "priority": 2
+        },
+        {
+          "key": "kind",
+          "title": "Kind",
+          "widget": "select",
+          "priority": 3
+        },
+        {
+          "key": "createdAt",
+          "title": "Created At",
+          "widget": "timestamp",
+          "priority": 4
+        },
+        {
+          "key": "updatedAt",
+          "title": "Updated At",
+          "widget": "timestamp",
+          "priority": 5
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "unitId",
+            "name",
+            "kind",
+            "provider",
+            "secretRef",
+            "managed",
+            "enabled",
+            "state",
+            "ownerUserId"
+          ]
+        },
+        {
+          "name": "roles",
+          "title": "Roles",
+          "fields": [
+            "roles"
+          ]
+        },
+        {
+          "name": "tags",
+          "title": "Tags",
+          "fields": [
+            "tags"
+          ]
+        },
+        {
+          "name": "timestamps",
+          "title": "Timestamps",
+          "fields": [
+            "createdAt",
+            "updatedAt"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "unitId",
+            "title": "Unit Id",
+            "widget": "text",
+            "required": true,
+            "constraints": {
+              "format": "uuid"
+            }
+          },
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "kind",
+            "title": "Kind",
+            "widget": "select",
+            "required": true,
+            "constraints": {
+              "options": [
+                "os_user",
+                "app_user",
+                "api_key",
+                "service_token",
+                "ssh_key",
+                "unknown"
+              ]
+            }
+          },
+          {
+            "key": "provider",
+            "title": "Provider",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "secretRef",
+            "title": "Secret Ref",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "roles",
+            "title": "Roles",
+            "widget": "list",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "managed",
+            "title": "Managed",
+            "widget": "toggle",
+            "required": false,
+            "description": "The provider creates it on the unit from the secret's current value.",
+            "constraints": {}
+          },
+          {
+            "key": "tags",
+            "title": "Tags",
+            "widget": "list",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "ownerUserId",
+            "title": "Owner User Id",
+            "widget": "text",
+            "required": false,
+            "description": "The orca user this app login belongs to. Owning it is the authority to reveal or rotate it through `users/{id}/credentials`. Only an `app_user` account can have an owner.",
+            "constraints": {
+              "format": "uuid"
+            }
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "admin"
+        },
+        "get": {
+          "role": "admin"
+        },
+        "create": {
+          "role": "super-admin"
+        },
+        "patch": {
+          "role": "super-admin"
+        },
+        "bulk-patch": {
+          "role": "super-admin"
+        },
+        "delete": {
+          "role": "super-admin"
+        },
+        "watch": {
+          "role": "admin"
+        }
+      },
+      "status": {
+        "field": "state",
+        "severities": {
+          "active": "ok",
+          "pending": "warning"
+        }
+      }
+    },
+    "activities": {
+      "version": 1,
+      "resource": "activities",
+      "label": "Activity",
+      "plural": "Activities",
+      "description": "Something waiting on a person: an action a blocked call raised, or a plan a dry run recorded.",
+      "icon": "activities",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "id",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "state",
+          "title": "State",
+          "widget": "select",
+          "priority": 1
+        },
+        {
+          "key": "createdAt",
+          "title": "Created At",
+          "widget": "timestamp",
+          "priority": 2
+        },
+        {
+          "key": "updatedAt",
+          "title": "Updated At",
+          "widget": "timestamp",
+          "priority": 3
+        },
+        {
+          "key": "expiresAt",
+          "title": "Expires At",
+          "widget": "timestamp",
+          "priority": 4
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "kind",
+            "state",
+            "tool",
+            "detail",
+            "code",
+            "confirmation",
+            "principal",
+            "outcome",
+            "result"
+          ]
+        },
+        {
+          "name": "steps",
+          "title": "Steps",
+          "fields": [
+            "steps"
+          ]
+        },
+        {
+          "name": "changes",
+          "title": "Changes",
+          "fields": [
+            "changes"
+          ]
+        },
+        {
+          "name": "refusals",
+          "title": "Refusals",
+          "fields": [
+            "refusals"
+          ]
+        },
+        {
+          "name": "health",
+          "title": "Health",
+          "fields": [
+            "health"
+          ]
+        },
+        {
+          "name": "timestamps",
+          "title": "Timestamps",
+          "fields": [
+            "createdAt",
+            "updatedAt",
+            "expiresAt"
+          ]
+        }
+      ],
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "patch": {
+          "role": "any"
+        },
+        "bulk-patch": {
+          "role": "any"
+        },
+        "watch": {
+          "role": "any"
+        }
+      },
+      "status": {
+        "field": "state",
+        "severities": {
+          "completed": "ok",
+          "dismissed": "unknown",
+          "pending": "warning"
+        }
+      }
+    },
+    "alerts": {
+      "version": 1,
+      "resource": "alerts",
+      "label": "Alert",
+      "plural": "Alerts",
+      "description": "An alert: something orca or an external source raised, until it is dismissed or suppressed.",
+      "icon": "alerts",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "title",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "title",
+          "title": "Title",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "severity",
+          "title": "Severity",
+          "widget": "select",
+          "priority": 2
+        },
+        {
+          "key": "audience",
+          "title": "Audience",
+          "widget": "select",
+          "priority": 3
+        },
+        {
+          "key": "createdAt",
+          "title": "Created At",
+          "widget": "timestamp",
+          "priority": 4
+        },
+        {
+          "key": "updatedAt",
+          "title": "Updated At",
+          "widget": "timestamp",
+          "priority": 5
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "key",
+            "source",
+            "kind",
+            "subject",
+            "sourceRef",
+            "severity",
+            "actionable",
+            "title",
+            "body",
+            "audience",
+            "state",
+            "userId"
+          ]
+        },
+        {
+          "name": "fix",
+          "title": "Fix",
+          "fields": [
+            "fix"
+          ]
+        },
+        {
+          "name": "timestamps",
+          "title": "Timestamps",
+          "fields": [
+            "createdAt",
+            "updatedAt"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "key",
+            "title": "Key",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "source",
+            "title": "Source",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "kind",
+            "title": "Kind",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "subject",
+            "title": "Subject",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "sourceRef",
+            "title": "Source Ref",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "severity",
+            "title": "Severity",
+            "widget": "select",
+            "required": true,
+            "description": "Severity ladder. Ordered so `>= Error` is meaningful for audience routing.",
+            "constraints": {
+              "options": [
+                "info",
+                "warn",
+                "error",
+                "critical"
+              ]
+            }
+          },
+          {
+            "key": "actionable",
+            "title": "Actionable",
+            "widget": "toggle",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "fix",
+            "title": "Fix",
+            "widget": "object",
+            "required": false,
+            "description": "How to fix an alert: a page to follow and the remediation orca can plan and apply.",
+            "constraints": {}
+          },
+          {
+            "key": "title",
+            "title": "Title",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "body",
+            "title": "Body",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "userId",
+            "title": "User Id",
+            "widget": "text",
+            "required": false,
+            "constraints": {
+              "format": "uuid"
+            }
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "admin"
+        },
+        "get": {
+          "role": "admin"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "admin"
+        }
+      },
+      "status": {
+        "field": "severity",
+        "severities": {
+          "critical": "critical",
+          "error": "critical",
+          "info": "info",
+          "warn": "warning"
+        }
+      }
+    },
+    "approvals": {
+      "version": 1,
+      "resource": "approvals",
+      "label": "Approval",
+      "plural": "Approvals",
+      "description": "A request to run a high-risk action, decided by someone other than its requester.",
+      "icon": "approvals",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "id",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "state",
+          "title": "State",
+          "widget": "select",
+          "priority": 1
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "tool",
+            "targetSummary",
+            "planSummary",
+            "state",
+            "requesterUserId",
+            "expiresAt",
+            "decidedBy"
+          ]
+        }
+      ],
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "patch": {
+          "role": "admin",
+          "stepUp": true
+        },
+        "bulk-patch": {
+          "role": "admin",
+          "stepUp": true
+        },
+        "watch": {
+          "role": "any"
+        }
+      },
+      "status": {
+        "field": "state",
+        "severities": {
+          "approved": "unknown",
+          "denied": "unknown",
+          "executed": "unknown",
+          "expired": "unknown",
+          "pending": "warning"
+        }
+      }
+    },
+    "areas": {
+      "version": 1,
+      "resource": "areas",
+      "label": "Area",
+      "plural": "Areas",
+      "description": "A home, a floor or a room, linked to the area it is in by `parentId`. Writing one applies it through every registered area provider.",
+      "icon": "areas",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "kind",
+          "title": "Kind",
+          "widget": "select",
+          "priority": 2
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "kind",
+            "parent",
+            "parentId"
+          ]
+        },
+        {
+          "name": "health",
+          "title": "Health",
+          "fields": [
+            "health"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": true,
+            "description": "The area's unique name.",
+            "constraints": {}
+          },
+          {
+            "key": "kind",
+            "title": "Kind",
+            "widget": "select",
+            "required": false,
+            "description": "Where an area sits in a home: the home, a floor of it, or a room on a floor.",
+            "constraints": {
+              "options": [
+                "home",
+                "floor",
+                "room",
+                "unknown"
+              ]
+            }
+          },
+          {
+            "key": "parent",
+            "title": "Parent",
+            "widget": "text",
+            "required": false,
+            "description": "The parent's name; an empty value removes it.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "delete": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "automations": {
+      "version": 1,
+      "resource": "automations",
+      "label": "Automation",
+      "plural": "Automations",
+      "description": "An automation kept by an automation provider. Writing one applies it through every registered automation provider.",
+      "icon": "automations",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "mode",
+          "title": "Mode",
+          "widget": "select",
+          "priority": 2
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "description",
+            "enabled",
+            "mode",
+            "definition"
+          ]
+        },
+        {
+          "name": "health",
+          "title": "Health",
+          "fields": [
+            "health"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": true,
+            "description": "The automation's unique name.",
+            "constraints": {}
+          },
+          {
+            "key": "description",
+            "title": "Description",
+            "widget": "text",
+            "required": false,
+            "description": "The description; an empty value removes it.",
+            "constraints": {}
+          },
+          {
+            "key": "enabled",
+            "title": "Enabled",
+            "widget": "toggle",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "mode",
+            "title": "Mode",
+            "widget": "select",
+            "required": false,
+            "description": "What an automation does when it triggers while a run is still going.",
+            "constraints": {
+              "options": [
+                "single",
+                "restart",
+                "queued",
+                "parallel",
+                "unknown"
+              ]
+            }
+          },
+          {
+            "key": "definition",
+            "title": "Definition",
+            "widget": "text",
+            "required": false,
+            "description": "The definition in the provider's own format.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "delete": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "backups": {
+      "version": 1,
+      "resource": "backups",
+      "label": "Backup",
+      "plural": "Backups",
+      "description": "A backup job: one instance of one backup kind, the targets it is written to, and its last result.",
+      "icon": "backups",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "title",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "title",
+          "title": "Title",
+          "widget": "text",
+          "priority": 1
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "kind",
+            "instance",
+            "title",
+            "backups"
+          ]
+        },
+        {
+          "name": "targets",
+          "title": "Targets",
+          "fields": [
+            "targets"
+          ]
+        },
+        {
+          "name": "last",
+          "title": "Last",
+          "fields": [
+            "last"
+          ]
+        },
+        {
+          "name": "health",
+          "title": "Health",
+          "fields": [
+            "health"
+          ]
+        }
+      ],
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "certs": {
+      "version": 1,
+      "resource": "certs",
+      "label": "Cert",
+      "plural": "Certs",
+      "description": "A certificate in this host's PKI directory. Keys are never returned, only their path.",
+      "icon": "certs",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "id",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "kind",
+          "title": "Kind",
+          "widget": "select",
+          "priority": 1
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "kind",
+            "certPath",
+            "serverCertPath",
+            "keyPath",
+            "capability"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "kind",
+            "title": "Kind",
+            "widget": "select",
+            "required": false,
+            "description": "`ca` is the orca CA with its server certificate; `plugin` is a certificate issued to one plugin.",
+            "constraints": {
+              "options": [
+                "ca",
+                "plugin"
+              ]
+            }
+          },
+          {
+            "key": "pluginId",
+            "title": "Plugin Id",
+            "widget": "text",
+            "required": false,
+            "description": "The plugin to issue for; `plugin` needs it.",
+            "constraints": {}
+          },
+          {
+            "key": "capability",
+            "title": "Capability",
+            "widget": "text",
+            "required": false,
+            "description": "`general` (the default) or `sensitive`.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "admin"
+        },
+        "get": {
+          "role": "admin"
+        },
+        "create": {
+          "role": "super-admin"
+        },
+        "watch": {
+          "role": "admin"
+        }
+      }
+    },
+    "ci-runners": {
+      "version": 1,
+      "resource": "ci-runners",
+      "label": "Ci Runner",
+      "plural": "Ci Runners",
+      "description": "An act_runner declared as a rootless Podman workload. Jobs run in a nested rootless Podman inside the container; the host socket is never mounted and the cache lives on one declared path under a budget that the disk guard prunes.",
+      "icon": "ci-runners",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "id",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "host",
+            "image",
+            "runAs",
+            "cacheRoot",
+            "cacheBudgetGb",
+            "privileged",
+            "rootJustification"
+          ]
+        },
+        {
+          "name": "labels",
+          "title": "Labels",
+          "fields": [
+            "labels"
+          ]
+        },
+        {
+          "name": "extraMounts",
+          "title": "Extra Mounts",
+          "fields": [
+            "extraMounts"
+          ]
+        }
+      ],
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "delete": {
+          "role": "admin"
+        },
+        "upsert": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "dev": {
+      "version": 1,
+      "resource": "dev",
+      "label": "Dev",
+      "plural": "Devs",
+      "description": "The isolated dev overlay on this system: a daemon built from a working checkout on its own home and port, beside the untouched prod daemon.",
+      "icon": "dev",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": true,
+      "primary": "id",
+      "columns": [],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "running",
+            "checkout",
+            "devHome",
+            "httpPort",
+            "pid",
+            "gitRev",
+            "dirty"
+          ]
+        }
+      ],
+      "verbs": {
+        "get": {
+          "role": "super-admin"
+        },
+        "patch": {
+          "role": "super-admin"
+        }
+      }
+    },
+    "devices": {
+      "version": 1,
+      "resource": "devices",
+      "label": "Device",
+      "plural": "Devices",
+      "description": "A physical or network device, merged across every provider that reports it by its stable identities.",
+      "icon": "devices",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "kind",
+          "title": "Kind",
+          "widget": "select",
+          "priority": 2
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "kind",
+            "manufacturer",
+            "model",
+            "mac",
+            "ip",
+            "area",
+            "claimedBy"
+          ]
+        },
+        {
+          "name": "identities",
+          "title": "Identities",
+          "fields": [
+            "identities"
+          ]
+        },
+        {
+          "name": "provenance",
+          "title": "Provenance",
+          "fields": [
+            "provenance"
+          ]
+        },
+        {
+          "name": "sources",
+          "title": "Sources",
+          "fields": [
+            "sources"
+          ]
+        }
+      ],
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "disk-guard": {
+      "version": 1,
+      "resource": "disk-guard",
+      "label": "Disk Guard",
+      "plural": "Disk Guards",
+      "description": "The disk guard settings in effect on this system: free-space thresholds, cleanup, log rotation and the CI cache roots, budget and prune.",
+      "icon": "disk-guard",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": true,
+      "primary": "id",
+      "columns": [],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "scope",
+            "warning"
+          ]
+        },
+        {
+          "name": "config",
+          "title": "Config",
+          "fields": [
+            "config"
+          ]
+        }
+      ],
+      "verbs": {
+        "get": {
+          "role": "any"
+        },
+        "upsert": {
+          "role": "admin"
+        }
+      }
+    },
+    "hardening-policies": {
+      "version": 1,
+      "resource": "hardening-policies",
+      "label": "Hardening Policy",
+      "plural": "Hardening Policies",
+      "description": "A container hardening policy for the fleet, a class of systems or one member; the narrowest scope wins.",
+      "icon": "hardening-policies",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "level",
+          "title": "Level",
+          "widget": "select",
+          "priority": 2
+        },
+        {
+          "key": "updatedAt",
+          "title": "Updated At",
+          "widget": "text",
+          "priority": 3
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "level",
+            "name"
+          ]
+        },
+        {
+          "name": "policy",
+          "title": "Policy",
+          "fields": [
+            "policy"
+          ]
+        },
+        {
+          "name": "timestamps",
+          "title": "Timestamps",
+          "fields": [
+            "updatedAt"
+          ]
+        }
+      ],
+      "verbs": {
+        "list": {
+          "role": "admin"
+        },
+        "get": {
+          "role": "admin"
+        },
+        "delete": {
+          "role": "super-admin"
+        },
+        "upsert": {
+          "role": "super-admin"
+        },
+        "watch": {
+          "role": "admin"
+        }
+      }
+    },
+    "instances": {
+      "version": 1,
+      "resource": "instances",
+      "label": "Instance",
+      "plural": "Instances",
+      "description": "One configured instance of a plugin's service: its config, checked against the schema the plugin declares, and its secrets as references.",
+      "icon": "instances",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "createdAt",
+          "title": "Created At",
+          "widget": "timestamp",
+          "priority": 2
+        },
+        {
+          "key": "updatedAt",
+          "title": "Updated At",
+          "widget": "timestamp",
+          "priority": 3
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "plugin",
+            "name",
+            "config",
+            "enabled"
+          ]
+        },
+        {
+          "name": "secrets",
+          "title": "Secrets",
+          "fields": [
+            "secrets"
+          ]
+        },
+        {
+          "name": "timestamps",
+          "title": "Timestamps",
+          "fields": [
+            "createdAt",
+            "updatedAt"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "plugin",
+            "title": "Plugin",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "config",
+            "title": "Config",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "secrets",
+            "title": "Secrets",
+            "widget": "object",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "enabled",
+            "title": "Enabled",
+            "widget": "toggle",
+            "required": false,
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "delete": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "meshes": {
+      "version": 1,
+      "resource": "meshes",
+      "label": "Mesh",
+      "plural": "Meshes",
+      "description": "This mesh or a mesh linked to it. Each keeps its own CA, roster, raft group and admins; a link only carries scoped, signed grants each way.",
+      "icon": "meshes",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "state",
+          "title": "State",
+          "widget": "select",
+          "priority": 2
+        },
+        {
+          "key": "health",
+          "title": "Health",
+          "widget": "select",
+          "priority": 3
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "state",
+            "health",
+            "linkId",
+            "caFp"
+          ]
+        },
+        {
+          "name": "granted",
+          "title": "Granted",
+          "fields": [
+            "granted"
+          ]
+        },
+        {
+          "name": "received",
+          "title": "Received",
+          "fields": [
+            "received"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "token",
+            "title": "Token",
+            "widget": "text",
+            "required": true,
+            "description": "A one-time token from the other mesh's `meshes/{id}/invite`.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "admin",
+          "stepUp": true
+        },
+        "patch": {
+          "role": "admin",
+          "stepUp": true
+        },
+        "bulk-patch": {
+          "role": "admin",
+          "stepUp": true
+        },
+        "delete": {
+          "role": "admin",
+          "stepUp": true
+        },
+        "watch": {
+          "role": "any"
+        }
+      },
+      "status": {
+        "field": "state",
+        "severities": {
+          "active": "ok",
+          "awaiting_local": "unknown",
+          "awaiting_remote": "unknown",
+          "local": "unknown",
+          "revoked": "unknown"
+        }
+      }
+    },
+    "models": {
+      "version": 1,
+      "resource": "models",
+      "label": "Model",
+      "plural": "Models",
+      "description": "A model orca can talk to: where it runs, the provider's model name, and whether it is the default.",
+      "icon": "models",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "provider",
+          "title": "Provider",
+          "widget": "select",
+          "priority": 2
+        },
+        {
+          "key": "createdAt",
+          "title": "Created At",
+          "widget": "text",
+          "priority": 3
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "provider",
+            "endpoint",
+            "modelName",
+            "isDefault",
+            "enabled",
+            "apiKeyMasked"
+          ]
+        },
+        {
+          "name": "health",
+          "title": "Health",
+          "fields": [
+            "health"
+          ]
+        },
+        {
+          "name": "timestamps",
+          "title": "Timestamps",
+          "fields": [
+            "createdAt"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "provider",
+            "title": "Provider",
+            "widget": "select",
+            "required": true,
+            "description": "Where a model runs.",
+            "constraints": {
+              "options": [
+                "backend",
+                "lmstudio",
+                "ollama",
+                "agent-host",
+                "unknown"
+              ]
+            }
+          },
+          {
+            "key": "endpoint",
+            "title": "Endpoint",
+            "widget": "text",
+            "required": false,
+            "description": "Required for `lmstudio`, `ollama` and `backend`, refused for `agent-host`.",
+            "constraints": {}
+          },
+          {
+            "key": "modelName",
+            "title": "Model Name",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "isDefault",
+            "title": "Is Default",
+            "widget": "toggle",
+            "required": false,
+            "description": "Make this the default; the previous default is cleared.",
+            "constraints": {}
+          },
+          {
+            "key": "apiKey",
+            "title": "Api Key",
+            "widget": "secret",
+            "required": false,
+            "description": "The API key. Write-only: it is never returned.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "delete": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "mounts": {
+      "version": 1,
+      "resource": "mounts",
+      "label": "Mount",
+      "plural": "Mounts",
+      "description": "A mount: a share placed at a target path on a system. Desired is what is declared; observed is what the owning system last saw.",
+      "icon": "mounts",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "shareId",
+            "shareName",
+            "host",
+            "target",
+            "guest",
+            "enabled",
+            "observed",
+            "activeRoute",
+            "activeOptions"
+          ]
+        },
+        {
+          "name": "remountPolicy",
+          "title": "Remount Policy",
+          "fields": [
+            "remountPolicy"
+          ]
+        },
+        {
+          "name": "health",
+          "title": "Health",
+          "fields": [
+            "health"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "shareId",
+            "title": "Share Id",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "host",
+            "title": "Host",
+            "widget": "text",
+            "required": false,
+            "description": "The system to mount on; this one when omitted.",
+            "constraints": {}
+          },
+          {
+            "key": "target",
+            "title": "Target",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "guest",
+            "title": "Guest",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "remountPolicy",
+            "title": "Remount Policy",
+            "widget": "object",
+            "required": false,
+            "description": "The typed per-mount remount policy — the whole engine's behaviour axis in one serde object, replacing the opaque `remount_policy` string.",
+            "constraints": {}
+          },
+          {
+            "key": "force",
+            "title": "Force",
+            "widget": "toggle",
+            "required": false,
+            "description": "Allow a second mount at a target the system already mounts.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "delete": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "networks": {
+      "version": 1,
+      "resource": "networks",
+      "label": "Network",
+      "plural": "Networks",
+      "description": "A network: its VLAN, its subnet and its Wi-Fi. Writing one applies it through every registered network provider, and each provider decides where it lands.",
+      "icon": "networks",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "vlan",
+            "subnet"
+          ]
+        },
+        {
+          "name": "wifi",
+          "title": "Wifi",
+          "fields": [
+            "wifi"
+          ]
+        },
+        {
+          "name": "health",
+          "title": "Health",
+          "fields": [
+            "health"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": true,
+            "description": "The network's name; rules address it by this name.",
+            "constraints": {}
+          },
+          {
+            "key": "vlan",
+            "title": "Vlan",
+            "widget": "number",
+            "required": false,
+            "description": "The VLAN tag, 1 to 4094; 0 removes the tag.",
+            "constraints": {
+              "minimum": 0.0,
+              "maximum": 65535.0,
+              "format": "uint16"
+            }
+          },
+          {
+            "key": "subnet",
+            "title": "Subnet",
+            "widget": "text",
+            "required": false,
+            "description": "The subnet in CIDR form; an empty value removes it.",
+            "constraints": {}
+          },
+          {
+            "key": "wifi",
+            "title": "Wifi",
+            "widget": "object",
+            "required": false,
+            "description": "The Wi-Fi broadcast onto a network.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "delete": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "plugins": {
+      "version": 1,
+      "resource": "plugins",
+      "label": "Plugin",
+      "plural": "Plugins",
+      "description": "A plugin: its catalog entry joined with what is installed and loaded on this system.",
+      "icon": "plugins",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "status",
+            "installedVersion",
+            "toolCount",
+            "sideloaded",
+            "enabled",
+            "pin",
+            "settings"
+          ]
+        },
+        {
+          "name": "loadError",
+          "title": "Load Error",
+          "fields": [
+            "loadError"
+          ]
+        },
+        {
+          "name": "remedy",
+          "title": "Remedy",
+          "fields": [
+            "remedy"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "source",
+            "title": "Source",
+            "widget": "text",
+            "required": true,
+            "description": "The plugin catalog, by entry name.",
+            "constraints": {}
+          },
+          {
+            "key": "from",
+            "title": "From",
+            "widget": "text",
+            "required": true,
+            "description": "`catalog`: the entry name. `manifest`: the manifest's path, or its TOML text.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "delete": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "profiles": {
+      "version": 1,
+      "resource": "profiles",
+      "label": "Profile",
+      "plural": "Profiles",
+      "description": "A profile you own or were given access to: its name and your access. The active one is set with `PATCH /v1/sessions/current`.",
+      "icon": "profiles",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "access",
+          "title": "Access",
+          "widget": "select",
+          "priority": 2
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "ownerUserId",
+            "description",
+            "access",
+            "active"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "description",
+            "title": "Description",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "any"
+        },
+        "patch": {
+          "role": "any"
+        },
+        "bulk-patch": {
+          "role": "any"
+        },
+        "delete": {
+          "role": "any"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "releases": {
+      "version": 1,
+      "resource": "releases",
+      "label": "Release",
+      "plural": "Releases",
+      "description": "One release of a repository on a registered release host.",
+      "icon": "releases",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "id",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "stage",
+          "title": "Stage",
+          "widget": "select",
+          "priority": 1
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "host",
+            "repoUrl",
+            "tag",
+            "stage",
+            "assets"
+          ]
+        }
+      ],
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "routes": {
+      "version": 1,
+      "resource": "routes",
+      "label": "Route",
+      "plural": "Routes",
+      "description": "The names a workload is published under and the LAN address they point at. Writing one publishes its DNS records, proxy entries and port forwards through every registered realizer.",
+      "icon": "routes",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "id",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "target",
+            "fqdn",
+            "lan",
+            "tailnet",
+            "public"
+          ]
+        },
+        {
+          "name": "proxy",
+          "title": "Proxy",
+          "fields": [
+            "proxy"
+          ]
+        },
+        {
+          "name": "health",
+          "title": "Health",
+          "fields": [
+            "health"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "target",
+            "title": "Target",
+            "widget": "text",
+            "required": true,
+            "description": "The id of the workload to publish.",
+            "constraints": {
+              "format": "uuid"
+            }
+          },
+          {
+            "key": "fqdn",
+            "title": "Fqdn",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "lan",
+            "title": "Lan",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "tailnet",
+            "title": "Tailnet",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "public",
+            "title": "Public",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "proxy",
+            "title": "Proxy",
+            "widget": "object",
+            "required": false,
+            "description": "How the proxy reaches the workload: the scheme and port of its LAN address.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "delete": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "rules": {
+      "version": 1,
+      "resource": "rules",
+      "label": "Rule",
+      "plural": "Rules",
+      "description": "A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides.",
+      "icon": "rules",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "kind",
+          "title": "Kind",
+          "widget": "select",
+          "priority": 2
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "kind"
+          ]
+        },
+        {
+          "name": "from",
+          "title": "From",
+          "fields": [
+            "from"
+          ]
+        },
+        {
+          "name": "to",
+          "title": "To",
+          "fields": [
+            "to"
+          ]
+        },
+        {
+          "name": "ports",
+          "title": "Ports",
+          "fields": [
+            "ports"
+          ]
+        },
+        {
+          "name": "health",
+          "title": "Health",
+          "fields": [
+            "health"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": true,
+            "description": "The rule's name.",
+            "constraints": {}
+          },
+          {
+            "key": "kind",
+            "title": "Kind",
+            "widget": "select",
+            "required": false,
+            "description": "What a rule does with the traffic it matches.",
+            "constraints": {
+              "options": [
+                "allow",
+                "deny",
+                "nat-in",
+                "nat-out",
+                "unknown"
+              ]
+            }
+          },
+          {
+            "key": "from",
+            "title": "From",
+            "widget": "object",
+            "required": false,
+            "description": "One side of a rule, by name: a workload, a network, or the internet.",
+            "constraints": {}
+          },
+          {
+            "key": "to",
+            "title": "To",
+            "widget": "object",
+            "required": false,
+            "description": "One side of a rule, by name: a workload, a network, or the internet.",
+            "constraints": {}
+          },
+          {
+            "key": "ports",
+            "title": "Ports",
+            "widget": "list",
+            "required": false,
+            "description": "The destination ports, comma-separated; an empty list means every port.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "delete": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "secret-holders": {
+      "version": 1,
+      "resource": "secret-holders",
+      "label": "Secret Holder",
+      "plural": "Secret Holders",
+      "description": "A system declared to hold one vault's read-only token. Only a system whose hardening audit attests it isolated may hold one; every other system forwards its reads of that vault to a holder.",
+      "icon": "secret-holders",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "id",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "vault",
+            "backend",
+            "systemId",
+            "declaredAt",
+            "isolated"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "vault",
+            "title": "Vault",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "backend",
+            "title": "Backend",
+            "widget": "text",
+            "required": true,
+            "description": "The secrets source serving the vault, e.g. `onepassword`.",
+            "constraints": {}
+          },
+          {
+            "key": "systemId",
+            "title": "System Id",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "super-admin"
+        },
+        "get": {
+          "role": "super-admin"
+        },
+        "create": {
+          "role": "super-admin",
+          "stepUp": true
+        },
+        "delete": {
+          "role": "super-admin",
+          "stepUp": true
+        },
+        "watch": {
+          "role": "super-admin"
+        }
+      }
+    },
+    "secrets": {
+      "version": 1,
+      "resource": "secrets",
+      "label": "Secret",
+      "plural": "Secrets",
+      "description": "A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal.",
+      "icon": "secrets",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "updatedAt",
+          "title": "Updated At",
+          "widget": "timestamp",
+          "priority": 2
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "source",
+            "path",
+            "description"
+          ]
+        },
+        {
+          "name": "grants",
+          "title": "Grants",
+          "fields": [
+            "grants"
+          ]
+        },
+        {
+          "name": "timestamps",
+          "title": "Timestamps",
+          "fields": [
+            "updatedAt"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "source",
+            "title": "Source",
+            "widget": "text",
+            "required": false,
+            "description": "The source holding the value; `inline` when omitted.",
+            "constraints": {}
+          },
+          {
+            "key": "path",
+            "title": "Path",
+            "widget": "text",
+            "required": false,
+            "description": "The value's path in its source; required for every source but `inline`.",
+            "constraints": {}
+          },
+          {
+            "key": "value",
+            "title": "Value",
+            "widget": "secret",
+            "required": false,
+            "description": "The value of an `inline` secret. Write-only: it is never returned.",
+            "constraints": {}
+          },
+          {
+            "key": "description",
+            "title": "Description",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "grants",
+            "title": "Grants",
+            "widget": "list",
+            "required": false,
+            "description": "Who may read the value.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "admin"
+        },
+        "get": {
+          "role": "admin"
+        },
+        "create": {
+          "role": "super-admin"
+        },
+        "patch": {
+          "role": "super-admin"
+        },
+        "bulk-patch": {
+          "role": "super-admin"
+        },
+        "delete": {
+          "role": "super-admin"
+        },
+        "upsert": {
+          "role": "super-admin",
+          "stepUp": true
+        },
+        "watch": {
+          "role": "admin"
+        }
+      }
+    },
+    "sessions": {
+      "version": 1,
+      "resource": "sessions",
+      "label": "Session",
+      "plural": "Sessions",
+      "description": "A signed-in session: who it is, how it was signed in and when it expires. It is addressed as `current`.",
+      "icon": "sessions",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "id",
+      "columns": [
+        {
+          "key": "kind",
+          "title": "Kind",
+          "widget": "select",
+          "priority": 0
+        },
+        {
+          "key": "role",
+          "title": "Role",
+          "widget": "select",
+          "priority": 1
+        },
+        {
+          "key": "theme",
+          "title": "Theme",
+          "widget": "select",
+          "priority": 2
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "kind",
+            "userId",
+            "username",
+            "role",
+            "expiresAt",
+            "client",
+            "clientVerified",
+            "insecure",
+            "token",
+            "redirect",
+            "profile",
+            "secondFactorEnrollment",
+            "theme"
+          ]
+        },
+        {
+          "name": "challenge",
+          "title": "Challenge",
+          "fields": [
+            "challenge"
+          ]
+        },
+        {
+          "name": "approval",
+          "title": "Approval",
+          "fields": [
+            "approval"
+          ]
+        },
+        {
+          "name": "roles",
+          "title": "Roles",
+          "fields": [
+            "roles"
+          ]
+        },
+        {
+          "name": "groups",
+          "title": "Groups",
+          "fields": [
+            "groups"
+          ]
+        },
+        {
+          "name": "capabilities",
+          "title": "Capabilities",
+          "fields": [
+            "capabilities"
+          ]
+        },
+        {
+          "name": "fresh",
+          "title": "Fresh",
+          "fields": [
+            "fresh"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "kind",
+            "title": "Kind",
+            "widget": "select",
+            "required": true,
+            "description": "How a session is signed in: `web` sets the browser cookie, `client` returns a Bearer token for a named client, `native` returns the one-time-code redirect of a native sign-in, `code` redeems that code with the PKCE verifier, `host` writes this host's CLI session, and `passkey` signs in with a passkey and sets the browser cookie.",
+            "constraints": {
+              "options": [
+                "web",
+                "client",
+                "native",
+                "code",
+                "host",
+                "passkey"
+              ]
+            }
+          },
+          {
+            "key": "username",
+            "title": "Username",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "password",
+            "title": "Password",
+            "widget": "secret",
+            "required": false,
+            "description": "Write-only: it is never returned.",
+            "constraints": {}
+          },
+          {
+            "key": "client",
+            "title": "Client",
+            "widget": "text",
+            "required": false,
+            "description": "The client a `client` session or `native` sign-in is for.",
+            "constraints": {}
+          },
+          {
+            "key": "redirectUri",
+            "title": "Redirect Uri",
+            "widget": "text",
+            "required": false,
+            "description": "A native redirect on the allowlist (`auth.native_redirect_uris`).",
+            "constraints": {}
+          },
+          {
+            "key": "state",
+            "title": "State",
+            "widget": "text",
+            "required": false,
+            "description": "1-256 URL-unreserved characters, echoed on the redirect.",
+            "constraints": {}
+          },
+          {
+            "key": "codeChallenge",
+            "title": "Code Challenge",
+            "widget": "text",
+            "required": false,
+            "description": "base64url SHA-256 of the PKCE verifier.",
+            "constraints": {}
+          },
+          {
+            "key": "codeChallengeMethod",
+            "title": "Code Challenge Method",
+            "widget": "text",
+            "required": false,
+            "description": "`S256`, the only method.",
+            "constraints": {}
+          },
+          {
+            "key": "code",
+            "title": "Code",
+            "widget": "secret",
+            "required": false,
+            "description": "The one-time code of a native sign-in.",
+            "constraints": {}
+          },
+          {
+            "key": "codeVerifier",
+            "title": "Code Verifier",
+            "widget": "secret",
+            "required": false,
+            "description": "The PKCE verifier of that code.",
+            "constraints": {}
+          },
+          {
+            "key": "insecureOk",
+            "title": "Insecure Ok",
+            "widget": "toggle",
+            "required": false,
+            "description": "Sign in over plain http after the user accepts the warning.",
+            "constraints": {}
+          },
+          {
+            "key": "phase",
+            "title": "Phase",
+            "widget": "select",
+            "required": false,
+            "description": "`begin` returns the options for the browser; `finish` takes its reply.",
+            "constraints": {
+              "options": [
+                "begin",
+                "finish"
+              ]
+            }
+          },
+          {
+            "key": "ceremony",
+            "title": "Ceremony",
+            "widget": "text",
+            "required": false,
+            "description": "The ceremony `begin` returned.",
+            "constraints": {}
+          },
+          {
+            "key": "credential",
+            "title": "Credential",
+            "widget": "object",
+            "required": false,
+            "description": "The browser's reply to `navigator.credentials.create` or `get`, as `PublicKeyCredential.toJSON()`.",
+            "constraints": {}
+          },
+          {
+            "key": "approvalClient",
+            "title": "Approval Client",
+            "widget": "select",
+            "required": false,
+            "description": "The client asking for a sign-in by approval.",
+            "constraints": {
+              "options": [
+                "cli",
+                "mcp",
+                "rest"
+              ]
+            }
+          },
+          {
+            "key": "pollSecret",
+            "title": "Poll Secret",
+            "widget": "secret",
+            "required": false,
+            "description": "The `pollSecret` an approval start returned; waiting on its `code` needs it.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "any"
+        },
+        "patch": {
+          "role": "any"
+        },
+        "bulk-patch": {
+          "role": "any"
+        },
+        "delete": {
+          "role": "any"
+        }
+      }
+    },
+    "settings": {
+      "version": 1,
+      "resource": "settings",
+      "label": "Setting",
+      "plural": "Settings",
+      "description": "The global settings of this mesh, one document. A system or workload can override `timezone` or `channel` on its own record.",
+      "icon": "settings",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": true,
+      "primary": "id",
+      "columns": [
+        {
+          "key": "timezone",
+          "title": "Timezone",
+          "widget": "select",
+          "priority": 0
+        },
+        {
+          "key": "secondFactorPolicy",
+          "title": "Second Factor Policy",
+          "widget": "select",
+          "priority": 1
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "timezone",
+            "channel",
+            "autoUpdate",
+            "trustedProxies",
+            "secondFactorPolicy",
+            "webauthnRpId",
+            "webauthnOrigin"
+          ]
+        },
+        {
+          "name": "releaseSources",
+          "title": "Release Sources",
+          "fields": [
+            "releaseSources"
+          ]
+        },
+        {
+          "name": "configRepo",
+          "title": "Config Repo",
+          "fields": [
+            "configRepo"
+          ]
+        },
+        {
+          "name": "secretSources",
+          "title": "Secret Sources",
+          "fields": [
+            "secretSources"
+          ]
+        },
+        {
+          "name": "allowedRefs",
+          "title": "Allowed Refs",
+          "fields": [
+            "allowedRefs"
+          ]
+        },
+        {
+          "name": "vaultPolicies",
+          "title": "Vault Policies",
+          "fields": [
+            "vaultPolicies"
+          ]
+        }
+      ],
+      "verbs": {
+        "get": {
+          "role": "any"
+        },
+        "patch": {
+          "role": "admin"
+        }
+      }
+    },
+    "shares": {
+      "version": 1,
+      "resource": "shares",
+      "label": "Share",
+      "plural": "Shares",
+      "description": "A share: what it serves, how it is reached, where it is mounted, whether it is exported to the fleet and the replication that gates its failover.",
+      "icon": "shares",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "backend",
+            "fstype",
+            "options",
+            "credentialMasked",
+            "replication",
+            "exported",
+            "enabled",
+            "repaired"
+          ]
+        },
+        {
+          "name": "syncTargets",
+          "title": "Sync Targets",
+          "fields": [
+            "syncTargets"
+          ]
+        },
+        {
+          "name": "routes",
+          "title": "Routes",
+          "fields": [
+            "routes"
+          ]
+        },
+        {
+          "name": "mounts",
+          "title": "Mounts",
+          "fields": [
+            "mounts"
+          ]
+        },
+        {
+          "name": "health",
+          "title": "Health",
+          "fields": [
+            "health"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "name",
+            "title": "Name",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "backend",
+            "title": "Backend",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "fstype",
+            "title": "Fstype",
+            "widget": "text",
+            "required": true,
+            "constraints": {}
+          },
+          {
+            "key": "options",
+            "title": "Options",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "credential",
+            "title": "Credential",
+            "widget": "secret",
+            "required": false,
+            "description": "Write-only: it is never returned.",
+            "constraints": {}
+          },
+          {
+            "key": "replication",
+            "title": "Replication",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "syncTargets",
+            "title": "Sync Targets",
+            "widget": "list",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "exported",
+            "title": "Exported",
+            "widget": "toggle",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "routes",
+            "title": "Routes",
+            "widget": "list",
+            "required": false,
+            "description": "Repeatable: `--route kind=url` or a JSON object.",
+            "constraints": {}
+          },
+          {
+            "key": "mesh",
+            "title": "Mesh",
+            "widget": "text",
+            "required": false,
+            "description": "The row's home mesh; this mesh when absent.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "delete": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "signup": {
+      "version": 1,
+      "resource": "signup",
+      "label": "Signup",
+      "plural": "Signups",
+      "description": "Whether a sign-up is open to this caller, and why.",
+      "icon": "signup",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": true,
+      "primary": "id",
+      "columns": [],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "allowed",
+            "reason",
+            "inviter"
+          ]
+        }
+      ],
+      "verbs": {
+        "get": {
+          "role": "any"
+        }
+      }
+    },
+    "storage": {
+      "version": 1,
+      "resource": "storage",
+      "label": "Storage",
+      "plural": "Storages",
+      "description": "A storage provider: a registered backend, what it can do, and the capacity and usage of its volumes as last observed.",
+      "icon": "storage",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "kind",
+            "endpoint",
+            "totalBytes",
+            "usedBytes",
+            "availableBytes"
+          ]
+        },
+        {
+          "name": "capabilities",
+          "title": "Capabilities",
+          "fields": [
+            "capabilities"
+          ]
+        },
+        {
+          "name": "volumes",
+          "title": "Volumes",
+          "fields": [
+            "volumes"
+          ]
+        },
+        {
+          "name": "health",
+          "title": "Health",
+          "fields": [
+            "health"
+          ]
+        }
+      ],
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "systems": {
+      "version": 1,
+      "resource": "systems",
+      "label": "System",
+      "plural": "Systems",
+      "description": "An orca system in this mesh, answered from the mesh cache: identity, version, update state, health and routes.",
+      "icon": "systems",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "label",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "label",
+          "title": "Label",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "state",
+          "title": "State",
+          "widget": "select",
+          "priority": 2
+        },
+        {
+          "key": "update_checked_at",
+          "title": "Update Checked At",
+          "widget": "timestamp",
+          "priority": 3
+        },
+        {
+          "key": "last_checked",
+          "title": "Last Checked",
+          "widget": "timestamp",
+          "priority": 4
+        },
+        {
+          "key": "last_seen_at",
+          "title": "Last Seen At",
+          "widget": "timestamp",
+          "priority": 5
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "peer_id",
+            "label",
+            "origin",
+            "port",
+            "role",
+            "version",
+            "target",
+            "mode",
+            "channel",
+            "pinned_to",
+            "update_available",
+            "update_latest",
+            "health",
+            "error",
+            "status",
+            "state",
+            "route",
+            "alerts",
+            "running",
+            "uptime_secs",
+            "remediation"
+          ]
+        },
+        {
+          "name": "addresses",
+          "title": "Addresses",
+          "fields": [
+            "addresses"
+          ]
+        },
+        {
+          "name": "system",
+          "title": "System",
+          "fields": [
+            "system"
+          ]
+        },
+        {
+          "name": "reachable_addrs",
+          "title": "Reachable Addrs",
+          "fields": [
+            "reachable_addrs"
+          ]
+        },
+        {
+          "name": "available_versions",
+          "title": "Available Versions",
+          "fields": [
+            "available_versions"
+          ]
+        },
+        {
+          "name": "disk",
+          "title": "Disk",
+          "fields": [
+            "disk"
+          ]
+        },
+        {
+          "name": "wake_macs",
+          "title": "Wake Macs",
+          "fields": [
+            "wake_macs"
+          ]
+        },
+        {
+          "name": "last_roll",
+          "title": "Last Roll",
+          "fields": [
+            "last_roll"
+          ]
+        },
+        {
+          "name": "transport",
+          "title": "Transport",
+          "fields": [
+            "transport"
+          ]
+        },
+        {
+          "name": "cert",
+          "title": "Cert",
+          "fields": [
+            "cert"
+          ]
+        },
+        {
+          "name": "timestamps",
+          "title": "Timestamps",
+          "fields": [
+            "update_checked_at",
+            "last_checked",
+            "last_seen_at",
+            "asleep_since"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "addr",
+            "title": "Addr",
+            "widget": "text",
+            "required": true,
+            "description": "The inviter to dial: host or `host:port`.",
+            "constraints": {}
+          },
+          {
+            "key": "token",
+            "title": "Token",
+            "widget": "text",
+            "required": true,
+            "description": "A single-use token from the inviter's `systems/{id}/join_token`.",
+            "constraints": {}
+          },
+          {
+            "key": "port",
+            "title": "Port",
+            "widget": "number",
+            "required": false,
+            "constraints": {
+              "minimum": 0.0,
+              "maximum": 65535.0,
+              "format": "uint16"
+            }
+          },
+          {
+            "key": "mesh",
+            "title": "Mesh",
+            "widget": "text",
+            "required": false,
+            "description": "The row's home mesh; this mesh when absent.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "delete": {
+          "role": "super-admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      },
+      "status": {
+        "field": "state",
+        "severities": {
+          "asleep": "unknown",
+          "busy": "unknown",
+          "stale": "warning",
+          "unreachable": "critical",
+          "up": "ok"
+        }
+      }
+    },
+    "titles": {
+      "version": 1,
+      "resource": "titles",
+      "label": "Title",
+      "plural": "Titles",
+      "description": "A title: one work across every media backend, with what each holds, serves and wants of it.",
+      "icon": "titles",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "title",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "title",
+          "title": "Title",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "mediaType",
+          "title": "Media Type",
+          "widget": "select",
+          "priority": 2
+        },
+        {
+          "key": "wanted",
+          "title": "Wanted",
+          "widget": "select",
+          "priority": 3
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "mediaType",
+            "title",
+            "year",
+            "wanted"
+          ]
+        },
+        {
+          "name": "externalIds",
+          "title": "External Ids",
+          "fields": [
+            "externalIds"
+          ]
+        },
+        {
+          "name": "series",
+          "title": "Series",
+          "fields": [
+            "series"
+          ]
+        },
+        {
+          "name": "variants",
+          "title": "Variants",
+          "fields": [
+            "variants"
+          ]
+        },
+        {
+          "name": "sources",
+          "title": "Sources",
+          "fields": [
+            "sources"
+          ]
+        },
+        {
+          "name": "downloadedBy",
+          "title": "Downloaded By",
+          "fields": [
+            "downloadedBy"
+          ]
+        },
+        {
+          "name": "servedBy",
+          "title": "Served By",
+          "fields": [
+            "servedBy"
+          ]
+        },
+        {
+          "name": "collections",
+          "title": "Collections",
+          "fields": [
+            "collections"
+          ]
+        },
+        {
+          "name": "health",
+          "title": "Health",
+          "fields": [
+            "health"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "mediaType",
+            "title": "Media Type",
+            "widget": "select",
+            "required": true,
+            "description": "The media *type* axis — carried on `BackendDef::kind`. This is the primary axis the aggregation surface groups by (`media.detail --media-type audiobooks`).",
+            "constraints": {
+              "options": [
+                "movies",
+                "tv",
+                "music",
+                "podcasts",
+                "audiobooks",
+                "ebooks",
+                "comics"
+              ]
+            }
+          },
+          {
+            "key": "externalIds",
+            "title": "External Ids",
+            "widget": "list",
+            "required": false,
+            "description": "Repeatable: `--external-id <source>:<id>`, e.g. `tvdb:121361`.",
+            "constraints": {}
+          },
+          {
+            "key": "title",
+            "title": "Title",
+            "widget": "text",
+            "required": false,
+            "constraints": {}
+          },
+          {
+            "key": "prefer",
+            "title": "Prefer",
+            "widget": "list",
+            "required": false,
+            "description": "Preferred quality or format, best first.",
+            "constraints": {}
+          },
+          {
+            "key": "reject",
+            "title": "Reject",
+            "widget": "list",
+            "required": false,
+            "description": "A quality or format never to grab.",
+            "constraints": {}
+          },
+          {
+            "key": "searchNow",
+            "title": "Search Now",
+            "widget": "toggle",
+            "required": false,
+            "description": "Search now instead of only monitoring.",
+            "constraints": {}
+          },
+          {
+            "key": "mesh",
+            "title": "Mesh",
+            "widget": "text",
+            "required": false,
+            "description": "The row's home mesh; this mesh when absent.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin"
+        },
+        "bulk-patch": {
+          "role": "admin"
+        },
+        "delete": {
+          "role": "admin"
+        },
+        "watch": {
+          "role": "any"
+        }
+      }
+    },
+    "topology": {
+      "version": 1,
+      "resource": "topology",
+      "label": "Topology",
+      "plural": "Topologies",
+      "description": "One node of the fleet graph: systems, workloads of every kind, routes, networks, devices, shares and service endpoints, joined from the mesh cache with their edges, status and finding counts.",
+      "icon": "topology",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "status",
+          "title": "Status",
+          "widget": "select",
+          "priority": 2
+        },
+        {
+          "key": "kind",
+          "title": "Kind",
+          "widget": "select",
+          "priority": 3
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "kind",
+            "name",
+            "status",
+            "findings",
+            "system",
+            "vlan"
+          ]
+        },
+        {
+          "name": "networks",
+          "title": "Networks",
+          "fields": [
+            "networks"
+          ]
+        },
+        {
+          "name": "link",
+          "title": "Link",
+          "fields": [
+            "link"
+          ]
+        },
+        {
+          "name": "edges",
+          "title": "Edges",
+          "fields": [
+            "edges"
+          ]
+        }
+      ],
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "watch": {
+          "role": "any"
+        }
+      },
+      "status": {
+        "field": "status",
+        "severities": {
+          "degraded": "warning",
+          "down": "critical",
+          "ok": "ok",
+          "unknown": "unknown"
+        }
+      }
+    },
+    "users": {
+      "version": 1,
+      "resource": "users",
+      "label": "User",
+      "plural": "Users",
+      "description": "A person who signs in to orca: their role, state, tokens and profiles. An invite is a user in the `invited` state.",
+      "icon": "users",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "id",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "state",
+          "title": "State",
+          "widget": "select",
+          "priority": 1
+        },
+        {
+          "key": "role",
+          "title": "Role",
+          "widget": "select",
+          "priority": 2
+        },
+        {
+          "key": "createdAt",
+          "title": "Created At",
+          "widget": "text",
+          "priority": 3
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "username",
+            "role",
+            "state",
+            "email"
+          ]
+        },
+        {
+          "name": "tokens",
+          "title": "Tokens",
+          "fields": [
+            "tokens"
+          ]
+        },
+        {
+          "name": "profiles",
+          "title": "Profiles",
+          "fields": [
+            "profiles"
+          ]
+        },
+        {
+          "name": "invite",
+          "title": "Invite",
+          "fields": [
+            "invite"
+          ]
+        },
+        {
+          "name": "provisioning",
+          "title": "Provisioning",
+          "fields": [
+            "provisioning"
+          ]
+        },
+        {
+          "name": "timestamps",
+          "title": "Timestamps",
+          "fields": [
+            "createdAt"
+          ]
+        }
+      ],
+      "forms": {
+        "create": [
+          {
+            "key": "role",
+            "title": "Role",
+            "widget": "select",
+            "required": true,
+            "constraints": {
+              "options": [
+                "any",
+                "read",
+                "read-only",
+                "member",
+                "user",
+                "admin",
+                "super-admin"
+              ]
+            }
+          },
+          {
+            "key": "state",
+            "title": "State",
+            "widget": "select",
+            "required": false,
+            "description": "Where a user is: invited and not signed up yet, active, or disabled.",
+            "constraints": {
+              "options": [
+                "invited",
+                "active",
+                "disabled",
+                "unknown"
+              ]
+            }
+          },
+          {
+            "key": "username",
+            "title": "Username",
+            "widget": "text",
+            "required": false,
+            "description": "Required for an `active` user.",
+            "constraints": {}
+          },
+          {
+            "key": "password",
+            "title": "Password",
+            "widget": "secret",
+            "required": false,
+            "description": "Required for an `active` user. Write-only: it is never returned.",
+            "constraints": {}
+          },
+          {
+            "key": "email",
+            "title": "Email",
+            "widget": "text",
+            "required": false,
+            "description": "The user's email; on an invite, an email or E.164 phone number to deliver the link to.",
+            "constraints": {}
+          },
+          {
+            "key": "note",
+            "title": "Note",
+            "widget": "text",
+            "required": false,
+            "description": "An invite's private note for admins.",
+            "constraints": {}
+          },
+          {
+            "key": "expiresIn",
+            "title": "Expires In",
+            "widget": "text",
+            "required": false,
+            "description": "An invite's lifetime as `<n>h` or `<n>d`, at most 30d; 7d when omitted.",
+            "constraints": {}
+          },
+          {
+            "key": "maxUses",
+            "title": "Max Uses",
+            "widget": "number",
+            "required": false,
+            "description": "How many accounts an invite can create, 1 to 100; 1 when omitted.",
+            "constraints": {
+              "minimum": 0.0,
+              "format": "uint32"
+            }
+          },
+          {
+            "key": "deviceAccess",
+            "title": "Device Access",
+            "widget": "object",
+            "required": false,
+            "description": "Device access the invitee is meant to get through the `network.access` seam. Stored only: nothing is provisioned until that seam exists.",
+            "constraints": {}
+          },
+          {
+            "key": "invite",
+            "title": "Invite",
+            "widget": "secret",
+            "required": false,
+            "description": "Sign up with this invite token instead of a password; needs no caller.",
+            "constraints": {}
+          }
+        ]
+      },
+      "verbs": {
+        "list": {
+          "role": "admin"
+        },
+        "get": {
+          "role": "admin"
+        },
+        "create": {
+          "role": "admin"
+        },
+        "patch": {
+          "role": "admin",
+          "stepUp": true
+        },
+        "bulk-patch": {
+          "role": "admin",
+          "stepUp": true
+        },
+        "delete": {
+          "role": "admin",
+          "stepUp": true
+        },
+        "watch": {
+          "role": "admin"
+        }
+      },
+      "status": {
+        "field": "state",
+        "severities": {
+          "active": "ok",
+          "disabled": "info",
+          "invited": "unknown",
+          "unknown": "unknown"
+        }
+      }
+    },
+    "workloads": {
+      "version": 1,
+      "resource": "workloads",
+      "label": "Workload",
+      "plural": "Workloads",
+      "description": "Anything orca runs or uses, in one tree linked by `parent`: machines, guests, containers, cloud and external services.",
+      "icon": "workloads",
+      "group": "general",
+      "order": 4294967295,
+      "singleton": false,
+      "primary": "name",
+      "columns": [
+        {
+          "key": "id",
+          "title": "Id",
+          "widget": "text",
+          "priority": 0
+        },
+        {
+          "key": "name",
+          "title": "Name",
+          "widget": "text",
+          "priority": 1
+        },
+        {
+          "key": "state",
+          "title": "State",
+          "widget": "select",
+          "priority": 2
+        },
+        {
+          "key": "kind",
+          "title": "Kind",
+          "widget": "select",
+          "priority": 3
+        },
+        {
+          "key": "timezone",
+          "title": "Timezone",
+          "widget": "select",
+          "priority": 4
+        },
+        {
+          "key": "effectiveTimezone",
+          "title": "Effective Timezone",
+          "widget": "select",
+          "priority": 5
+        }
+      ],
+      "sections": [
+        {
+          "name": "summary",
+          "title": "Summary",
+          "fields": [
+            "id",
+            "name",
+            "parent",
+            "kind",
+            "member",
+            "plugin",
+            "state",
+            "channel",
+            "timezone",
+            "autoUpdate",
+            "effectiveChannel",
+            "effectiveTimezone",
+            "effectiveAutoUpdate",
+            "areaId"
+          ]
+        },
+        {
+          "name": "versioned",
+          "title": "Versioned",
+          "fields": [
+            "versioned"
+          ]
+        },
+        {
+          "name": "health",
+          "title": "Health",
+          "fields": [
+            "health"
+          ]
+        },
+        {
+          "name": "routes",
+          "title": "Routes",
+          "fields": [
+            "routes"
+          ]
+        },
+        {
+          "name": "mounts",
+          "title": "Mounts",
+          "fields": [
+            "mounts"
+          ]
+        },
+        {
+          "name": "disks",
+          "title": "Disks",
+          "fields": [
+            "disks"
+          ]
+        },
+        {
+          "name": "hardware",
+          "title": "Hardware",
+          "fields": [
+            "hardware"
+          ]
+        },
+        {
+          "name": "passthrough",
+          "title": "Passthrough",
+          "fields": [
+            "passthrough"
+          ]
+        },
+        {
+          "name": "timestamps",
+          "title": "Timestamps",
+          "fields": [
+            "updatedAt"
+          ]
+        }
+      ],
+      "verbs": {
+        "list": {
+          "role": "any"
+        },
+        "get": {
+          "role": "any"
+        },
+        "watch": {
+          "role": "any"
+        }
+      },
+      "status": {
+        "field": "state",
+        "severities": {
+          "asleep": "unknown",
+          "paused": "warning",
+          "running": "ok",
+          "stopped": "info",
+          "unknown": "unknown"
+        }
+      }
+    }
+  }
+}

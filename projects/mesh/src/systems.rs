@@ -30,6 +30,21 @@ pub struct SystemKey {
 #[orca::object(
     args,
     copy,
+    default,
+    description = "How a system leaves: on a delete of this system's own id, what else it wipes."
+)]
+pub struct SystemRemoval {
+    #[arg(long, value_enum)]
+    #[orca(
+        optional,
+        description = "`secrets` also wipes the secrets; `all` also wipes every plugin and credential table."
+    )]
+    pub wipe: Option<crate::cli::LeaveWipe>,
+}
+
+#[orca::object(
+    args,
+    copy,
     eq,
     default,
     rename_all = "lowercase",
@@ -157,7 +172,7 @@ pub struct GrantBody {
 }
 
 fn store_remediation(policy: RemediationPolicy) -> Result<()> {
-    db::pool::with_pooled_or_open(|conn| db::settings::set(conn, POLICY_KEY, policy.as_str()))?;
+    settings::set(POLICY_KEY, policy.as_str())?;
     crate::roster_facts::refresh();
     Ok(())
 }
@@ -186,7 +201,7 @@ async fn patched(
 
 fn store_transport(conn: &rusqlite::Connection, transport: &SystemChanges) -> Result<()> {
     if let Some(on) = transport.mdns {
-        crate::mdns::set_enabled(conn, on)?;
+        crate::mdns::set_enabled(on)?;
     }
     if let Some(ids) = &transport.mesh_routes {
         crate::mesh_listener::set_marked_mesh_routes(conn, ids)?;
@@ -261,7 +276,7 @@ async fn system(id: &str, ctx: &ToolCtx) -> Result<MeshInstance> {
 
 impl Watchable for MeshInstance {
     fn changes() -> Box<dyn ChangeFeed> {
-        db::replicate::changes(&["mesh_peers"])
+        db::changes::changes(&["mesh_peers"])
     }
 }
 
@@ -311,7 +326,11 @@ impl Resource for MeshInstance {
         })
     }
 
-    fn delete(key: SystemKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
+    fn delete_with(
+        key: SystemKey,
+        removal: SystemRemoval,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             let current = system(key.id.as_str(), ctx).await?;
             let summary = if is_local(&key.id) {
@@ -319,15 +338,21 @@ impl Resource for MeshInstance {
             } else {
                 format!("`{}` would be removed from the mesh", current.label)
             };
-            applied(Self::TOOLS.delete.name, &key.id, summary, ctx, async {
-                crate::cert_rotation::revoke_system(key.id.as_str(), ctx).await?;
-                if is_local(&key.id) {
-                    crate::exec::leave_self().await?;
-                } else {
-                    crate::exec::leave_peer(key.id.as_str()).await?;
-                }
-                Ok(current)
-            })
+            applied(
+                Self::TOOLS.delete.name,
+                &key.id,
+                summary,
+                ctx,
+                Box::pin(async {
+                    crate::cert_rotation::revoke_system(key.id.as_str(), ctx).await?;
+                    if is_local(&key.id) {
+                        crate::cli::cmd_mesh_leave(removal.wipe.unwrap_or_default()).await?;
+                    } else {
+                        crate::exec::leave_peer(key.id.as_str()).await?;
+                    }
+                    Ok(current)
+                }),
+            )
             .await
         })
     }
@@ -402,6 +427,100 @@ impl Resource for MeshInstance {
             })
             .await
         })
+    }
+}
+
+#[orca::object(
+    description = "A mesh founded on this system: its id, and this system as the first secure member."
+)]
+pub struct MeshFounding {
+    pub mesh_id: String,
+    pub founder: String,
+    pub hostname: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MeshInit;
+
+impl SubResource for MeshInit {
+    type Of = MeshInstance;
+    type Body = Singleton;
+    type Output = MeshFounding;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+
+    fn post(
+        key: SystemKey,
+        body: Singleton,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshFounding>>> {
+        Box::pin(async move {
+            let summary = format!("system `{}` would found a mesh and hold its CA", key.id);
+            on_system::<Self, _>(key, &body, summary, ctx, async { found() }).await
+        })
+    }
+}
+
+pub fn found() -> Result<MeshFounding> {
+    let pki = crate::pki_dir();
+    let founder = system::host_identity::machine_id().to_owned();
+    pki::init_mesh_ca(&pki, &founder)?;
+    pki::load_or_init_bootstrap_cert(&pki)?;
+    let mesh_id = utils::id::new();
+    db::pool::with_pooled_or_open(|conn| {
+        db::mesh::set_secure(conn, true)?;
+        db::mesh::set_mesh_id(conn, &mesh_id)
+    })?;
+    crate::discovery::membership_changed(&pki)?;
+    Ok(MeshFounding {
+        mesh_id,
+        founder,
+        hostname: system::host_identity::hostname().to_owned(),
+    })
+}
+
+async fn listed_here<T: DeserializeOwned, E: Into<anyhow::Error>>(
+    key: SystemKey,
+    tool: &str,
+    page: PageParams,
+    ctx: &ToolCtx,
+    local: fn() -> std::result::Result<Vec<T>, E>,
+) -> Result<Page<T>> {
+    if !is_local(&key.id) {
+        let args = serde_json::json!({ "limit": page.limit, "cursor": page.cursor });
+        return forward(&key.id, tool, args, ctx).await;
+    }
+    Ok(Page::from_slice(local().map_err(Into::into)?, &page))
+}
+
+impl SubList for crate::MeshDiscoveryRowDto {
+    type Of = MeshInstance;
+    type Item = Self;
+    const READ_ROLE: &'static str = MeshInstance::READ_ROLE;
+
+    fn list(key: SystemKey, page: PageParams, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
+        Box::pin(listed_here(
+            key,
+            Self::TOOL.name,
+            page,
+            ctx,
+            crate::exec::discover,
+        ))
+    }
+}
+
+impl SubList for crate::MeshPendingOfferDto {
+    type Of = MeshInstance;
+    type Item = Self;
+    const READ_ROLE: &'static str = MeshInstance::READ_ROLE;
+
+    fn list(key: SystemKey, page: PageParams, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
+        Box::pin(listed_here(
+            key,
+            Self::TOOL.name,
+            page,
+            ctx,
+            crate::exec::pending,
+        ))
     }
 }
 
@@ -908,39 +1027,6 @@ impl SubResource for CancelOffer {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Sync;
-
-impl SubResource for Sync {
-    type Of = MeshInstance;
-    type Body = Singleton;
-    type Output = MeshUpdateOutput;
-
-    fn post(
-        key: SystemKey,
-        _body: Singleton,
-        ctx: &ToolCtx,
-    ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
-        Box::pin(async move {
-            let summary = format!("replication from `{}` would run now", key.id);
-            applied(
-                Self::TOOL.name,
-                &key.id,
-                summary,
-                ctx,
-                Box::pin(crate::mesh_update(
-                    MeshUpdateArgs {
-                        peer: (!is_local(&key.id)).then(|| key.id.to_string()),
-                        ..update(MeshUpdateAction::Sync, None)
-                    },
-                    ctx,
-                )),
-            )
-            .await
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
 pub struct Grant;
 
 impl SubResource for Grant {
@@ -1001,5 +1087,130 @@ impl SubResource for RequireBound {
             )
             .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use contract::OrcaToolDef;
+    use orca::tool_registry::resource::{DeleteTool, SubListTool, SubPostTool};
+
+    fn local_key() -> SystemKey {
+        let dir = tempfile::tempdir().unwrap();
+        drop(system::host_identity::init(dir.path()));
+        SystemKey {
+            id: system::host_identity::machine_id().parse().unwrap(),
+        }
+    }
+
+    fn ctx() -> ToolCtx {
+        ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
+            std::path::Path::new("/tmp"),
+        )))
+    }
+
+    #[test]
+    fn founding_and_leaving_a_mesh_need_super_admin() {
+        assert_eq!(
+            <SubPostTool<MeshInit> as OrcaToolDef>::REQUIRED_ROLE,
+            "super-admin"
+        );
+        assert_eq!(MeshInstance::DELETE_ROLE, "super-admin");
+    }
+
+    #[test]
+    fn only_a_delete_takes_a_wipe() {
+        fn flags<A: clap::Args>() -> Vec<String> {
+            A::augment_args(clap::Command::new("t"))
+                .get_arguments()
+                .map(|a| a.get_id().to_string())
+                .collect()
+        }
+        assert!(!flags::<SystemKey>().contains(&"wipe".to_owned()));
+        assert!(
+            flags::<<DeleteTool<MeshInstance> as OrcaToolDef>::Args>().contains(&"wipe".to_owned())
+        );
+    }
+
+    #[test]
+    fn discovered_and_offers_are_as_visible_as_the_list() {
+        assert_eq!(
+            <SubListTool<crate::MeshDiscoveryRowDto> as OrcaToolDef>::REQUIRED_ROLE,
+            MeshInstance::READ_ROLE
+        );
+        assert_eq!(
+            <SubListTool<crate::MeshPendingOfferDto> as OrcaToolDef>::REQUIRED_ROLE,
+            MeshInstance::READ_ROLE
+        );
+    }
+
+    #[tokio::test]
+    async fn discovered_pages_the_candidates_this_system_saw() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        db::with_db_path(tmp.path().to_path_buf(), async move {
+            let key = local_key();
+            let page = PageParams::default();
+            let empty = crate::MeshDiscoveryRowDto::list(key.clone(), page.clone(), &ctx())
+                .await
+                .unwrap();
+            assert!(empty.items.is_empty());
+            db::pool::with_pooled_or_open(|conn| {
+                db::mesh::upsert_discovery(
+                    conn,
+                    db::mesh::DiscoveredPeer {
+                        pubkey_fp: "fp-1",
+                        peer_id: None,
+                        hostname: "host-x",
+                        addr: "10.0.0.7",
+                        port: 12002,
+                        state: "unclaimed",
+                        can_invite: true,
+                    },
+                )
+            })
+            .unwrap();
+            let found = crate::MeshDiscoveryRowDto::list(key, page, &ctx())
+                .await
+                .unwrap();
+            assert_eq!(found.items.len(), 1);
+            assert_eq!(found.items[0].hostname, "host-x");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn offers_pages_the_inbound_offers_awaiting_accept() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        db::with_db_path(tmp.path().to_path_buf(), async move {
+            let key = local_key();
+            db::pool::with_pooled_or_open(|conn| {
+                db::mesh::insert_pending_offer(
+                    conn,
+                    db::mesh::NewPendingOffer {
+                        offer_id: "offer-in",
+                        direction: "in",
+                        peer_pubkey_fp: "fp-in",
+                        peer_hostname: "host-in",
+                        peer_addr: "10.0.0.8",
+                        peer_port: 12002,
+                        code_hash: "hash-in",
+                        mesh_ca_cert_pem: None,
+                        inviter_peer_id: Some("inviter-1"),
+                        mesh_id: Some("mesh-1"),
+                        ttl_secs: 3600,
+                        code_plain: None,
+                        candidate_addrs: &[],
+                    },
+                )
+            })
+            .unwrap();
+            let offers = crate::MeshPendingOfferDto::list(key, PageParams::default(), &ctx())
+                .await
+                .unwrap();
+            assert_eq!(offers.items.len(), 1);
+            assert_eq!(offers.items[0].offer_id, "offer-in");
+        })
+        .await;
     }
 }

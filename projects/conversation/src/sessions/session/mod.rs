@@ -256,13 +256,15 @@ pub(crate) fn session_output(buf: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>) ->
 
 #[cfg(test)]
 pub(crate) fn seed_agent_file(config: &Config, name: &str, contents: &str) {
-    let conn = db::open(&config.db_path).unwrap();
     let mgr = namespace::NamespaceManager::from_config(config);
-    let profile = mgr
-        .create(&conn, contract::config::LOCAL_USER, "test-profile", None)
-        .unwrap();
-    mgr.set_active(&conn, contract::config::LOCAL_USER, &profile.id)
-        .unwrap();
+    let profile = db::with_thread_db_path(&config.db_path, || {
+        db::pool::Db::process().tx(|_| {
+            let profile = mgr.create(contract::config::LOCAL_USER, "test-profile", None)?;
+            mgr.set_active(contract::config::LOCAL_USER, &profile.id)?;
+            Ok(profile)
+        })
+    })
+    .unwrap();
     let agents_dir = profile.agents_dir();
     std::fs::create_dir_all(&agents_dir).unwrap();
     std::fs::write(agents_dir.join(format!("{name}.md")), contents).unwrap();

@@ -1,9 +1,12 @@
 pub mod allowed_refs;
+pub mod holders;
 pub mod plugin_columns;
+pub mod refs;
 pub mod reveals;
+pub mod vault_policy;
+pub mod vault_tokens;
 
 use anyhow::Result;
-use db::settings;
 use rusqlite::Connection;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,9 +163,9 @@ pub fn upsert(
              updated_at  = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
         rusqlite::params![name, backend, ref_path, description, utils::id::new()],
     )?;
-    clear_restore_state(conn, name)?;
+    clear_restore_state(name)?;
     if backend != BACKEND_INLINE {
-        settings::secret_delete(conn, name)?;
+        settings::secret::delete(name)?;
     }
     Ok(!existed)
 }
@@ -236,45 +239,45 @@ pub fn delete(conn: &Connection, name: &str) -> Result<bool> {
             rusqlite::params![name],
         )?;
         if r.backend == "inline" {
-            let _ = settings::secret_delete(conn, name)?;
+            let _ = settings::secret::delete(name)?;
         }
-        clear_restore_state(conn, name)?;
+        clear_restore_state(name)?;
     }
     Ok(removed)
 }
 
-pub fn read_inline_value(conn: &Connection, name: &str) -> Result<Option<String>> {
-    settings::secret_get(conn, name)
+pub fn read_inline_value(name: &str) -> Result<Option<String>> {
+    settings::secret::get(name)
 }
 
 pub fn write_inline_value(conn: &Connection, name: &str, value: &str) -> Result<()> {
     ensure_write_allowed(conn, name)?;
-    settings::secret_set(conn, name, value)
+    settings::secret::set(name, value)
 }
 
-fn clear_restore_state(conn: &Connection, name: &str) -> Result<()> {
-    settings::secret_previous_delete(conn, name)?;
-    settings::secret_restore_marker_delete(conn, name)?;
+fn clear_restore_state(name: &str) -> Result<()> {
+    settings::secret::previous_delete(name)?;
+    settings::secret::restore_marker_delete(name)?;
     Ok(())
 }
 
 pub fn put_inline_value(conn: &Connection, name: &str, value: &str) -> Result<()> {
     ensure_write_allowed(conn, name)?;
-    match read_inline_value(conn, name)? {
-        Some(old) => settings::secret_previous_set(conn, name, &old)?,
+    match read_inline_value(name)? {
+        Some(old) => settings::secret::previous_set(name, &old)?,
         None => {
-            settings::secret_previous_delete(conn, name)?;
+            settings::secret::previous_delete(name)?;
         }
     }
-    settings::secret_set(conn, name, value)
+    settings::secret::set(name, value)
 }
 
 pub fn restore_inline_value(conn: &Connection, name: &str) -> Result<()> {
     ensure_write_allowed(conn, name)?;
-    let previous = settings::secret_previous_get(conn, name)?
+    let previous = settings::secret::previous_get(name)?
         .ok_or_else(|| anyhow::anyhow!("inline secret '{name}' has no previous value"))?;
-    settings::secret_previous_delete(conn, name)?;
-    settings::secret_set(conn, name, &previous)
+    settings::secret::previous_delete(name)?;
+    settings::secret::set(name, &previous)
 }
 
 fn restore_marker(record: &SecretRecord, epoch: &str) -> String {
@@ -283,7 +286,7 @@ fn restore_marker(record: &SecretRecord, epoch: &str) -> String {
 
 pub fn arm_external_restore(conn: &Connection, record: &SecretRecord, epoch: &str) -> Result<()> {
     ensure_write_allowed(conn, &record.name)?;
-    settings::secret_restore_marker_set(conn, &record.name, &restore_marker(record, epoch))
+    settings::secret::restore_marker_set(&record.name, &restore_marker(record, epoch))
 }
 
 pub fn ensure_external_restore_armed(
@@ -292,7 +295,7 @@ pub fn ensure_external_restore_armed(
     epoch: &str,
 ) -> Result<()> {
     ensure_write_allowed(conn, &record.name)?;
-    if settings::secret_restore_marker_get(conn, &record.name)?.as_deref()
+    if settings::secret::restore_marker_get(&record.name)?.as_deref()
         != Some(restore_marker(record, epoch).as_str())
     {
         anyhow::bail!(
@@ -304,8 +307,8 @@ pub fn ensure_external_restore_armed(
     Ok(())
 }
 
-pub fn disarm_external_restore(conn: &Connection, name: &str) -> Result<()> {
-    settings::secret_restore_marker_delete(conn, name)?;
+pub fn disarm_external_restore(name: &str) -> Result<()> {
+    settings::secret::restore_marker_delete(name)?;
     Ok(())
 }
 
@@ -336,7 +339,7 @@ pub fn list_provider_instances(conn: &Connection, provider: &str) -> Result<Vec<
             );
             continue;
         }
-        let Some(value) = settings::secret_get(conn, &name)? else {
+        let Some(value) = settings::secret::get(&name)? else {
             continue;
         };
         out.entry(instance.to_owned())
@@ -560,12 +563,17 @@ fn exec_secret_op_via(
         prepare_secret_op(conn, op)
     })?;
     match prepared {
-        Prepared::Reply(reply) => Ok(reply),
+        Prepared::Reply(reply) => {
+            replicate_ref(op)?;
+            Ok(reply)
+        }
         Prepared::External(row) => {
+            let domain = authorize_vault_for(principal, &row)?;
             let value = utils::reactor::off_async_worker(|| {
-                utils::reactor::block_on(contract::secrets_backend::resolve(
+                utils::reactor::block_on(holders::resolve(
                     &row.backend,
                     &row.ref_path,
+                    domain.as_ref(),
                 ))
             })
             .map_err(|e| {
@@ -579,6 +587,39 @@ fn exec_secret_op_via(
     }
 }
 
+fn replicate_ref(op: &plugin_abi::SecretOp) -> Result<()> {
+    match op {
+        plugin_abi::SecretOp::Set {
+            name, description, ..
+        } => refs::publish(&refs::SecretLocation {
+            name: name.clone(),
+            backend: BACKEND_INLINE.to_owned(),
+            ref_path: String::new(),
+            description: description.clone(),
+        }),
+        plugin_abi::SecretOp::Get { .. }
+        | plugin_abi::SecretOp::Exists { .. }
+        | plugin_abi::SecretOp::Delete { .. } => Ok(()),
+    }
+}
+
+fn authorize_vault_for(
+    principal: &Principal,
+    row: &SecretRecord,
+) -> Result<Option<vault_policy::ToolDomain>> {
+    let caller = match principal {
+        Principal::Core => None,
+        Principal::Plugin(plugin) => Some(plugin.parse::<vault_policy::ToolDomain>().map_err(|e| {
+            contract::OrcaError::forbidden(format!(
+                "plugin '{plugin}' is not a valid tool domain ({e}) and may not resolve vault secrets"
+            ))
+        })?),
+    };
+    let policies = vault_policy::load(&row.backend)?;
+    vault_policy::authorize(&row.backend, &policies, &row.ref_path, caller.as_ref())?;
+    Ok(caller)
+}
+
 fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Prepared> {
     use plugin_abi::{SecretOp, SecretReply};
     let reply = match op {
@@ -589,7 +630,7 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
             if row.backend != BACKEND_INLINE {
                 return Ok(Prepared::External(row));
             }
-            let value = read_inline_value(conn, &row.name)?.ok_or_else(|| {
+            let value = read_inline_value(&row.name)?.ok_or_else(|| {
                 anyhow::anyhow!("inline secret '{}' has no stored value", row.name)
             })?;
             SecretReply {
@@ -676,12 +717,12 @@ struct ScopedSecrets;
 
 async fn scoped_value(record: &SecretRecord) -> Result<Option<String>> {
     if record.backend == BACKEND_INLINE {
-        return db::pool::Db::process().read(|c| read_inline_value(c, &record.name));
+        return read_inline_value(&record.name);
     }
     match contract::secrets_backend::resolve(&record.backend, &record.ref_path).await {
         Ok(value) => Ok(Some(value)),
         Err(e) => {
-            let stored = db::pool::Db::process().read(|c| read_inline_value(c, &record.name))?;
+            let stored = read_inline_value(&record.name)?;
             if stored.is_none() {
                 return Err(e.context(format!(
                     "secret '{}' (backend '{}')",
@@ -782,7 +823,7 @@ mod tests {
         }
         assert!(get(&conn, "proxmox.delta.api_token").unwrap().is_none());
         assert!(
-            read_inline_value(&conn, "proxmox.delta.api_token")
+            read_inline_value("proxmox.delta.api_token")
                 .unwrap()
                 .is_none()
         );
@@ -833,7 +874,7 @@ mod tests {
         upsert(&conn, "proxmox.delta.api_token", "inline", "", None).unwrap();
         write_inline_value(&conn, "proxmox.delta.api_token", "t").unwrap();
         assert_eq!(
-            read_inline_value(&conn, "proxmox.delta.api_token")
+            read_inline_value("proxmox.delta.api_token")
                 .unwrap()
                 .as_deref(),
             Some("t")
@@ -846,28 +887,15 @@ mod tests {
         upsert(&conn, "app.pw", "inline", "", None).unwrap();
         write_inline_value(&conn, "app.pw", "one").unwrap();
         put_inline_value(&conn, "app.pw", "two").unwrap();
-        assert_eq!(
-            read_inline_value(&conn, "app.pw").unwrap().as_deref(),
-            Some("two")
-        );
+        assert_eq!(read_inline_value("app.pw").unwrap().as_deref(), Some("two"));
         restore_inline_value(&conn, "app.pw").unwrap();
-        assert_eq!(
-            read_inline_value(&conn, "app.pw").unwrap().as_deref(),
-            Some("one")
-        );
+        assert_eq!(read_inline_value("app.pw").unwrap().as_deref(), Some("one"));
         let err = restore_inline_value(&conn, "app.pw").unwrap_err();
         assert!(err.to_string().contains("no previous value"), "{err}");
-        assert_eq!(
-            read_inline_value(&conn, "app.pw").unwrap().as_deref(),
-            Some("one")
-        );
+        assert_eq!(read_inline_value("app.pw").unwrap().as_deref(), Some("one"));
         put_inline_value(&conn, "app.pw", "three").unwrap();
         assert!(delete(&conn, "app.pw").unwrap());
-        assert!(
-            settings::secret_previous_get(&conn, "app.pw")
-                .unwrap()
-                .is_none()
-        );
+        assert!(settings::secret::previous_get("app.pw").unwrap().is_none());
     }
 
     #[test]
@@ -877,11 +905,7 @@ mod tests {
         write_inline_value(&conn, "app.pw", "one").unwrap();
         put_inline_value(&conn, "app.pw", "two").unwrap();
         upsert(&conn, "app.pw", "inline", "", None).unwrap();
-        assert!(
-            settings::secret_previous_get(&conn, "app.pw")
-                .unwrap()
-                .is_none()
-        );
+        assert!(settings::secret::previous_get("app.pw").unwrap().is_none());
         assert!(restore_inline_value(&conn, "app.pw").is_err());
     }
 
@@ -902,10 +926,7 @@ mod tests {
         assert!(upsert(&conn, "app.pw", "inline", "", None).is_err());
         assert!(delete(&conn, "app.pw").is_err());
         assert!(get(&conn, "app.pw").unwrap().is_some());
-        assert_eq!(
-            read_inline_value(&conn, "app.pw").unwrap().as_deref(),
-            Some("two")
-        );
+        assert_eq!(read_inline_value("app.pw").unwrap().as_deref(), Some("two"));
     }
 
     #[test]
@@ -917,7 +938,7 @@ mod tests {
         arm_external_restore(&conn, &rec, "e1").unwrap();
         ensure_external_restore_armed(&conn, &rec, "e1").unwrap();
         assert!(ensure_external_restore_armed(&conn, &rec, "e2").is_err());
-        disarm_external_restore(&conn, "ext").unwrap();
+        disarm_external_restore("ext").unwrap();
         assert!(ensure_external_restore_armed(&conn, &rec, "e1").is_err());
 
         arm_external_restore(&conn, &rec, "e1").unwrap();
@@ -930,7 +951,7 @@ mod tests {
         arm_external_restore(&conn, &moved, "e1").unwrap();
         assert!(delete(&conn, "ext").unwrap());
         assert!(
-            settings::secret_restore_marker_get(&conn, "ext")
+            settings::secret::restore_marker_get("ext")
                 .unwrap()
                 .is_none()
         );
@@ -1011,7 +1032,7 @@ mod tests {
         let reply = exec_secret_op(&conn, &holder, &op).unwrap();
         assert_eq!(reply.value.as_deref(), Some("resolved"));
         assert!(reply.found);
-        assert_eq!(read_inline_value(&conn, "pve.token").unwrap(), None);
+        assert_eq!(read_inline_value("pve.token").unwrap(), None);
     }
 
     #[test]
@@ -1028,7 +1049,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(read_inline_value(&conn, "app.tok").unwrap(), None);
+        assert_eq!(read_inline_value("app.tok").unwrap(), None);
         assert!(restore_inline_value(&conn, "app.tok").is_err());
     }
 
@@ -1245,12 +1266,12 @@ mod tests {
         let conn = test_conn().unwrap();
         upsert(&conn, "k", "inline", "", None).unwrap();
         write_inline_value(&conn, "k", "v").unwrap();
-        assert_eq!(read_inline_value(&conn, "k").unwrap().as_deref(), Some("v"));
+        assert_eq!(read_inline_value("k").unwrap().as_deref(), Some("v"));
 
         let removed = delete(&conn, "k").unwrap();
         assert!(removed);
         assert!(get(&conn, "k").unwrap().is_none());
-        assert!(read_inline_value(&conn, "k").unwrap().is_none());
+        assert!(read_inline_value("k").unwrap().is_none());
     }
 
     #[test]

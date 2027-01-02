@@ -186,13 +186,13 @@ REST: `POST /v1/users/{id}/passkeys` (`users_passkeys_create`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `action` | `PasskeyAction` | yes | `register` adds a passkey in two phases; `delete` removes one; `confirm` clears a `suspect` passkey after a step-up. One of: `register`, `delete`, `confirm`. |
+| `action` | `PasskeyAction` | yes | `register` adds a passkey in two phases; `delete` removes one; a `suspect` passkey is deleted and registered again. One of: `register`, `delete`. |
 | `ceremony` | `string or null` | no | The ceremony `begin` returned; `finish` only. |
 | `credential` | `PasskeyCredential or null` | no | The browser's reply; `finish` only. |
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `id` | `string (uuid)` | yes |  |
 | `name` | `string or null` | no | At most 64 characters; `register` `begin` only. |
-| `passkeyId` | `string or null` | no | The passkey to delete or confirm. |
+| `passkeyId` | `string or null` | no | The passkey to delete. |
 | `phase` | `PasskeyPhase or null` | no | `register` only. One of: `begin`, `finish`. |
 
 ### Output (`Mutation_for_PasskeyChange`)
@@ -225,6 +225,29 @@ REST: `GET /v1/users/{id}/passkeys` (`users_passkeys_list`)
 | `items` | `UserPasskey[]` | yes | Rows for this page (already limited to the effective page size). |
 | `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
 | `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
+
+## `users_password_create`
+
+Record one of the password of users by `id`.
+
+REST: `POST /v1/users/{id}/password` (`users_password_create`)
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
+| `id` | `string (uuid)` | yes |  |
+| `password` | `string or object` | yes | At least 8 characters. Write-only: it is never returned. |
+| `revokeSessions` | `boolean` | no | Revoke every session the user holds. Defaults to true. |
+
+### Output (`Mutation_for_UserPasswordReset`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `UserPasswordReset` | no | A reset password and the sessions it ended. |
 
 ## `users_patch`
 
@@ -311,6 +334,7 @@ REST: `POST /v1/users/{id}/tokens` (`users_tokens_create`)
 | `expiresInDays` | `integer or null` | no | Days until it expires; it never expires when omitted. |
 | `id` | `string (uuid)` | yes |  |
 | `name` | `string` | yes | A label unique on this host, e.g. `ci-runner`. |
+| `reason` | `string` | yes | Why the token is minted; recorded in the audit log. |
 | `role` | `RoleName` | yes | `super-admin`, `admin` or `read`; never above the user's role. One of: `any`, `read`, `read-only`, `member`, `user`, `admin`, `super-admin`. |
 
 ### Output (`Mutation_for_UserTokenSecret`)

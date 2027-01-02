@@ -1,5 +1,5 @@
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use std::path::Path;
 
 use super::{MeshCa, is_registered_secure, known_cas, verified_rank};
@@ -29,15 +29,16 @@ inventory::submit! {
     verbatim,
     replicate(
     crate = ::orca,
+    tier = "consistent",
     table = "mesh_revocations",
-    pk = "id",
-    lww = "revoked_at",
-    immutable = "true",
-    ca_signed = "true",
-    immutable_fields = "serial,subject,identity_fp,issued_before,expires_at,signer_id,ca_fp",
-    on_apply = revocations_merged
+    on_apply = revocations_merged,
+    verify = ca_signed,
+    delete = "append_only",
+    expires = "expires_at"
 ),
 )]
+#[derive(orca::SqlRow)]
+#[sql(table = "mesh_revocations", key = "id")]
 pub struct RevocationEntry {
     pub id: String,
     pub serial: Option<String>,
@@ -89,25 +90,9 @@ impl RevocationEntry {
     }
 }
 
-pub fn insert_revocation(conn: &Connection, e: &RevocationEntry) -> Result<()> {
-    conn.execute(
-        "INSERT INTO mesh_revocations
-            (id, serial, subject, identity_fp, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![
-            e.id,
-            e.serial,
-            e.subject,
-            e.identity_fp,
-            e.issued_before,
-            e.expires_at,
-            e.signer_id,
-            e.ca_fp,
-            e.revoked_at,
-            e.signature
-        ],
-    )?;
-    Ok(())
+pub fn insert_revocation(e: &RevocationEntry) -> Result<()> {
+    crate::consistent::Consistent::<RevocationEntry>::insert(e)?
+        .require(format_args!("revocation {}", e.id))
 }
 
 pub fn revocation_entries(conn: &Connection) -> Result<Vec<RevocationEntry>> {
@@ -134,11 +119,9 @@ pub fn revocation_entries(conn: &Connection) -> Result<Vec<RevocationEntry>> {
     .map_err(Into::into)
 }
 
-pub fn prune_revocations(conn: &Connection, now: i64) -> Result<usize> {
-    Ok(conn.execute(
-        "DELETE FROM mesh_revocations WHERE expires_at <= ?1",
-        params![now],
-    )?)
+pub fn prune_revocations(before: i64) -> Result<()> {
+    crate::consistent::Consistent::<RevocationEntry>::prune_expired(before)?
+        .require("expired revocation pruning")
 }
 
 pub fn verified_revocations(
@@ -154,13 +137,16 @@ pub fn verified_revocations(
 }
 
 pub fn apply_revocations(conn: &Connection, pki: &Path, now: i64) -> Result<()> {
-    prune_revocations(conn, now)?;
     let set = pki::revocation::unexpired(verified_revocations(conn, pki)?, now);
     if set != pki::revocation::read_revocations(pki) {
         pki::revocation::write_revocations(pki, &set)?;
     }
     pki::revocation::install(set);
     Ok(())
+}
+
+fn ca_signed(conn: &Connection, _: Option<&RevocationEntry>, row: &RevocationEntry) -> bool {
+    row.ca_signature_holds(conn)
 }
 
 fn revocations_merged(conn: &Connection) {
@@ -190,22 +176,73 @@ mod tests {
         }
     }
 
-    #[test]
-    fn revocations_are_pruned_after_the_leaf_would_have_expired() {
+    fn in_db(test: impl FnOnce(&Connection)) {
+        crate::consistent::testing::solo();
         let dir = tempfile::tempdir().unwrap();
-        let conn = crate::open_unencrypted(&dir.path().join("orca.db")).unwrap();
-        insert_revocation(&conn, &entry("old", 100)).unwrap();
-        insert_revocation(&conn, &entry("live", 300)).unwrap();
-        assert_eq!(prune_revocations(&conn, 200).unwrap(), 1);
-        let left = revocation_entries(&conn).unwrap();
-        assert_eq!(left, vec![entry("live", 300)]);
+        let path = dir.path().join("orca.db");
+        let conn = crate::open_unencrypted(&path).unwrap();
+        crate::with_thread_db_path(&path, || test(&conn));
+    }
+
+    fn insert_all(conn: &Connection, entries: &[RevocationEntry]) {
+        for e in entries {
+            conn.execute(
+                "INSERT INTO mesh_revocations (id, serial, subject, identity_fp, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                rusqlite::params![e.id, e.serial, e.subject, e.identity_fp, e.issued_before, e.expires_at, e.signer_id, e.ca_fp, e.revoked_at, e.signature],
+            )
+            .unwrap();
+        }
     }
 
     #[test]
-    fn revocation_rows_are_immutable() {
-        let dir = tempfile::tempdir().unwrap();
-        let conn = crate::open_unencrypted(&dir.path().join("orca.db")).unwrap();
-        insert_revocation(&conn, &entry("r", 100)).unwrap();
-        assert!(insert_revocation(&conn, &entry("r", 900)).is_err());
+    fn a_revocation_is_never_deleted() {
+        in_db(|conn| {
+            insert_all(conn, &[entry("old", 100), entry("live", 300)]);
+            assert_eq!(
+                crate::consistent::Consistent::<RevocationEntry>::delete(&"old").unwrap(),
+                crate::consistent::WriteOutcome::Rejected
+            );
+            assert_eq!(
+                revocation_entries(conn).unwrap(),
+                vec![entry("old", 100), entry("live", 300)]
+            );
+        });
+    }
+
+    #[test]
+    fn pruning_removes_only_revocations_whose_leaf_has_expired() {
+        in_db(|conn| {
+            insert_all(
+                conn,
+                &[entry("old", 100), entry("edge", 200), entry("live", 300)],
+            );
+            prune_revocations(200).unwrap();
+            assert_eq!(
+                revocation_entries(conn).unwrap(),
+                vec![entry("edge", 200), entry("live", 300)]
+            );
+        });
+    }
+
+    #[test]
+    fn the_leader_refuses_a_prune_ahead_of_its_clock() {
+        let conn = crate::testing::test_conn().unwrap();
+        let tables = crate::consistent::ConsistentTables::registered();
+        let prune = |before: i64| crate::consistent::TableOp {
+            table: "mesh_revocations".to_owned(),
+            op: crate::consistent::RowOp::PruneExpired { before },
+        };
+        let now = utils::time::now_secs_since_epoch();
+        assert!(tables.validate(&conn, &prune(now - 1)).is_ok());
+        assert!(tables.validate(&conn, &prune(now + 3_600)).is_err());
+    }
+
+    #[test]
+    fn a_revocation_without_a_ca_signature_is_refused_at_apply() {
+        in_db(|conn| {
+            assert!(insert_revocation(&entry("r", 100)).is_err());
+            assert!(revocation_entries(conn).unwrap().is_empty());
+        });
     }
 }

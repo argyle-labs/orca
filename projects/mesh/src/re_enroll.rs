@@ -153,12 +153,17 @@ fn audit(conn: &Connection, system_id: &str, key_fp: &str, now: i64) -> Result<(
     let input = RaiseInput {
         key: format!("{SPIKE_KEY_PREFIX}:{system_id}"),
         source: NOTIFY_SOURCE.to_owned(),
+        kind: String::new(),
+        subject: system_id.to_owned(),
         source_ref: Some(system_id.to_owned()),
         severity: Severity::Error,
         actionable: true,
         fix: Some(notifications::dismissable::Fix {
-            action: Some("systems.delete".to_owned()),
-            ..Default::default()
+            url: None,
+            remediation: Some(contract::Remediation::Automatic {
+                tool: "systems.delete".to_owned(),
+                args: contract::JsonAny::default(),
+            }),
         }),
         title: format!("{system_id} re-enrolled {recent} times in the last hour"),
         body: Some(format!(
@@ -424,7 +429,7 @@ mod tests {
         with_home_db(dir.path(), async {
             let member = holder_with_member(dir.path());
             let conn = db::open_default().unwrap();
-            pdb::write_forget_tombstone(&conn, &member.id).unwrap();
+            pdb::write_forget_tombstone(&member.id).unwrap();
             drop(conn);
             let err = refusal(&ask(&member.key, &member.id));
             assert!(err.contains("was forgotten"), "got: {err}");

@@ -64,6 +64,22 @@ Read workloads.
 |---|---|---|---|---|
 | `--id` | `ID` | yes |  |  |
 
+## `orca workloads harden`
+
+Manage harden
+
+### `orca workloads harden create`
+
+Record one of the harden of workloads by `id`.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--id` | `ID` | yes |  |  |
+| `--change` | `convert-to-rootless-podman \| drop-socket-mount \| drop-privileged \| drop-host-network \| drop-host-pid \| set-non-root-user \| drop-capability \| make-mount-read-only \| stop-root-daemon` | yes |  |  |
+| `--target` | `TARGET` | no |  | The socket, capability or mount source the change applies to. |
+| `--source-path` | `SOURCE_PATH` | no |  | The compose file or quadlet the workload is declared in. |
+
 ## `orca workloads list`
 
 List workloads: paged, searchable, filterable and sortable.

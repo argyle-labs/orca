@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow};
 use contract::BoxFuture;
 use contract::diagnostics::{
-    DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, Severity,
+    DiagnoseArgs, DiagnosticsProvider, Finding, FindingKind, Severity, finding,
 };
 
 pub const PROVIDER_NAME: &str = "dns-resolver";
@@ -88,14 +88,13 @@ fn finding_for(
         Some(_) => format!("{hostname}: resolv.conf doesn't point at the internal resolver"),
         None => format!("{hostname}: resolv.conf doesn't have the internal search domain"),
     };
-    Some(Finding {
-        id: format!("dns-resolver-drift::{hostname}"),
-        provider: PROVIDER_NAME.to_owned(),
-        severity: Severity::Warn,
+    Some(finding(
+        "dns-resolver-drift",
+        hostname.to_owned(),
+        Severity::Warn,
         title,
         detail,
-        repair: None,
-    })
+    ))
 }
 
 #[derive(Clone, Debug)]
@@ -122,6 +121,10 @@ impl DiagnosticsProvider for DnsDiagnostics {
         PROVIDER_NAME
     }
 
+    fn kinds(&self) -> Vec<FindingKind> {
+        vec!["dns-resolver-drift".into()]
+    }
+
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
         Box::pin(async move {
             let text = tokio::fs::read_to_string(RESOLV_CONF_PATH)
@@ -137,16 +140,6 @@ impl DiagnosticsProvider for DnsDiagnostics {
             )
             .into_iter()
             .collect())
-        })
-    }
-
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-        Box::pin(async move {
-            Err(anyhow!(
-                "{PROVIDER_NAME} has no automatic repair for {:?} yet: fixing resolv.conf \
-                 is a separate follow-up",
-                args.repair_id
-            ))
         })
     }
 }
@@ -210,10 +203,13 @@ domain example.com
     fn public_resolvers_are_flagged() {
         let drift = parse(PUBLIC_RESOLVERS, Some(NS), DOMAIN);
         let f = finding_for(&drift, "falko", Some(NS), DOMAIN).expect("must report");
-        assert_eq!(f.id, "dns-resolver-drift::falko");
+        assert_eq!(
+            (f.kind.0.as_str(), f.subject.as_str()),
+            ("dns-resolver-drift", "falko")
+        );
         assert_eq!(f.severity, Severity::Warn);
         assert!(f.detail.contains("1.1.1.1"));
-        assert!(f.repair.is_none());
+        assert!(f.remediation.is_empty());
     }
 
     #[test]
@@ -275,28 +271,5 @@ domain example.com
     fn a_later_domain_line_overrides_an_earlier_search_line() {
         let drift = parse(LATER_DOMAIN_OVERRIDES_EARLIER_SEARCH, Some(NS), DOMAIN);
         assert!(!drift.has_internal_search);
-    }
-
-    #[tokio::test]
-    async fn register_is_idempotent_and_the_provider_is_reachable() {
-        register(&contract::config::OrcaEnv::default());
-        register(&contract::config::OrcaEnv::default());
-        let n = contract::diagnostics::providers()
-            .iter()
-            .filter(|p| p.name() == PROVIDER_NAME)
-            .count();
-        assert_eq!(n, 1, "re-register must replace, not duplicate");
-    }
-
-    #[tokio::test]
-    async fn repair_is_an_honest_error_not_a_fake_success() {
-        let r = DnsDiagnostics::from_env(&contract::config::OrcaEnv::default())
-            .repair(RepairArgs {
-                provider: PROVIDER_NAME.to_owned(),
-                repair_id: "dns-resolver-drift::falko".to_owned(),
-                confirm: true,
-            })
-            .await;
-        assert!(r.is_err(), "no repair path implemented yet");
     }
 }

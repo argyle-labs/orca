@@ -9,7 +9,19 @@ license.workspace = true
 name = "auth"
 path = "src/lib.rs"
 
+[features]
+testing = []
+
+[[test]]
+name = "login_e2e"
+required-features = ["testing"]
+
+[[test]]
+name = "invite_global_cap"
+required-features = ["testing"]
+
 [dependencies]
+settings = { workspace = true }
 subtle = { workspace = true }
 orca = { workspace = true }
 tool-registry = { workspace = true }

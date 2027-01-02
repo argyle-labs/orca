@@ -13,6 +13,7 @@ use contract::tz::Tz;
 use contract::{OrcaError, ToolCtx};
 use orca_inventory::workload::{InheritedSettings, InheritedSettingsSource};
 use rusqlite::Connection;
+use secrets::vault_policy::VaultPolicy;
 use system::release_source::{self, ReleaseSource};
 use utils::BoxFuture;
 
@@ -61,6 +62,12 @@ pub struct Settings {
         description = "Per secrets source, the scope prefixes a ref must match before it is read; each is '/'-separated segments. Omitted below `admin`."
     )]
     pub allowed_refs: BTreeMap<String, Vec<String>>,
+    #[orca(
+        default,
+        skip_if = "BTreeMap::is_empty",
+        description = "Per secrets source, the vaults it serves and the tool domains each admits; a source with none serves only its default vault. Omitted below `admin`."
+    )]
+    pub vault_policies: BTreeMap<String, Vec<VaultPolicy>>,
     #[orca(
         default,
         description = "Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` sign-in believes; empty trusts no proxy. Omitted below `admin`."
@@ -113,6 +120,12 @@ pub struct SettingsChanges {
         description = "Allowed ref prefixes per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system."
     )]
     pub allowed_refs: Option<BTreeMap<String, Vec<String>>>,
+    #[arg(long, value_parser = parse_json::<BTreeMap<String, Vec<VaultPolicy>>>)]
+    #[orca(
+        optional,
+        description = "Vault policies per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system."
+    )]
+    pub vault_policies: Option<BTreeMap<String, Vec<VaultPolicy>>>,
     #[arg(long)]
     #[orca(
         optional,
@@ -168,7 +181,7 @@ impl Resource for Settings {
 
     fn get(_key: Singleton, ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
         Box::pin(async move {
-            let settings = db::pool::Db::process().read_async(load).await?;
+            let settings = db::pool::Db::process().read_async(|_| load()).await?;
             Ok(settings.for_caller(ctx))
         })
     }
@@ -219,6 +232,9 @@ impl Resource for Settings {
             if changes.allowed_refs.is_some() {
                 authorize_local_super_admin(ctx, "setting allowed refs")?;
             }
+            if changes.vault_policies.is_some() {
+                authorize_local_super_admin(ctx, "setting vault policies")?;
+            }
             let repo = changes
                 .config_repo
                 .clone()
@@ -228,7 +244,7 @@ impl Resource for Settings {
                 })
                 .transpose()?;
             if ctx.dry_run() {
-                let current = db::pool::Db::process().read_async(load).await?;
+                let current = db::pool::Db::process().read_async(|_| load()).await?;
                 let next = current.clone().with(&changes, repo);
                 validate_relying_party(&next)?;
                 let plan = ExecutionPlan::generic(
@@ -257,19 +273,20 @@ async fn apply(
     repo: Option<ConfigRepo>,
     actor: String,
 ) -> Result<Settings> {
-    db::pool::Db::process()
-        .write_async(move |conn| {
-            let tx = rusqlite::Transaction::new_unchecked(
-                conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
-            let next = load(&tx)?.with(&changes, repo.clone());
+    let db = db::pool::Db::process();
+    let sources = changes.release_sources.clone();
+    let next = db
+        .tx_async(move |conn| {
+            let next = load()?.with(&changes, repo.clone());
             validate_relying_party(&next)?;
-            save(&tx, &next, repo.as_ref(), &actor)?;
-            tx.commit()?;
+            save(conn, &next, repo.as_ref(), &actor)?;
             Ok(next)
         })
-        .await
+        .await?;
+    if let Some(sources) = sources {
+        db.write_async(|_| release_source::set(sources)).await?;
+    }
+    Ok(next)
 }
 
 fn validate_relying_party(next: &Settings) -> Result<()> {
@@ -306,6 +323,15 @@ fn validate(changes: &SettingsChanges) -> Result<()> {
                 .map_err(|problem| {
                     OrcaError::invalid_field(format!("allowedRefs.{source}"), problem.to_string())
                 })
+        })?;
+    changes
+        .vault_policies
+        .iter()
+        .flatten()
+        .try_for_each(|(source, _)| {
+            secrets::allowed_refs::validate_backend_name(source).map_err(|problem| {
+                OrcaError::invalid_field(format!("vaultPolicies.{source}"), problem.to_string())
+            })
         })?;
     if let Some(proxies) = &changes.trusted_proxies {
         let parsed = auth::client_addr::TrustedProxies::parse(proxies)
@@ -374,6 +400,7 @@ impl Settings {
                 .collect();
         } else {
             self.allowed_refs.clear();
+            self.vault_policies.clear();
             self.trusted_proxies.clear();
         }
         self
@@ -397,6 +424,9 @@ impl Settings {
         }
         for (source, entries) in changes.allowed_refs.iter().flatten() {
             self.allowed_refs.insert(source.clone(), entries.clone());
+        }
+        for (source, policies) in changes.vault_policies.iter().flatten() {
+            self.vault_policies.insert(source.clone(), policies.clone());
         }
         if let Some(proxies) = &changes.trusted_proxies {
             self.trusted_proxies = normalized_proxies(proxies);
@@ -436,6 +466,11 @@ impl Settings {
                 "allowedRefs",
                 json(&self.allowed_refs),
                 json(&next.allowed_refs),
+            ),
+            (
+                "vaultPolicies",
+                json(&self.vault_policies),
+                json(&next.vault_policies),
             ),
             (
                 "trustedProxies",
@@ -482,8 +517,8 @@ fn json<T: serde::Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
-fn stored<T: serde::de::DeserializeOwned>(conn: &Connection, key: &str) -> Result<Option<T>> {
-    db::settings::get(conn, key)?
+fn stored<T: serde::de::DeserializeOwned>(key: &str) -> Result<Option<T>> {
+    settings::get(key)?
         .map(|raw| {
             serde_json::from_str(&raw)
                 .map_err(|e| anyhow::anyhow!("the stored setting `{key}` is invalid: {e}"))
@@ -491,51 +526,56 @@ fn stored<T: serde::de::DeserializeOwned>(conn: &Connection, key: &str) -> Resul
         .transpose()
 }
 
-fn load(conn: &Connection) -> Result<Settings> {
+fn per_source<T>(load: fn(&str) -> Result<Vec<T>>) -> Result<BTreeMap<String, Vec<T>>> {
+    contract::secrets_backend::providers()
+        .iter()
+        .map(|provider| {
+            let source = provider.name().to_owned();
+            load(&source).map(|entries| (source, entries))
+        })
+        .collect()
+}
+
+fn load() -> Result<Settings> {
     Ok(Settings {
-        timezone: stored::<Option<Tz>>(conn, TIMEZONE)?.flatten(),
-        channel: stored(conn, CHANNEL)?.unwrap_or(Channel::Stable),
-        release_sources: release_source::load(conn)?,
-        auto_update: stored(conn, AUTO_UPDATE)?.unwrap_or(false),
-        config_repo: repo::load(conn)?,
+        timezone: stored::<Option<Tz>>(TIMEZONE)?.flatten(),
+        channel: stored(CHANNEL)?.unwrap_or(Channel::Stable),
+        release_sources: release_source::configured()?,
+        auto_update: stored(AUTO_UPDATE)?.unwrap_or(false),
+        config_repo: repo::load()?,
         secret_sources: Vec::new(),
-        allowed_refs: contract::secrets_backend::providers()
-            .iter()
-            .map(|provider| {
-                let source = provider.name().to_owned();
-                secrets::allowed_refs::load(conn, &source).map(|entries| (source, entries))
-            })
-            .collect::<Result<_>>()?,
-        trusted_proxies: db::settings::get(conn, auth::client_addr::TRUSTED_PROXIES_SETTING)?
+        allowed_refs: per_source(secrets::allowed_refs::load)?,
+        vault_policies: per_source(secrets::vault_policy::load)?,
+        trusted_proxies: settings::get(auth::client_addr::TRUSTED_PROXIES_SETTING)?
             .unwrap_or_default(),
-        second_factor_policy: SecondFactorPolicy::load(conn),
-        webauthn_rp_id: db::settings::get(conn, auth::passkeys::RP_ID_SETTING)?,
-        webauthn_origin: db::settings::get(conn, auth::passkeys::ORIGIN_SETTING)?,
+        second_factor_policy: SecondFactorPolicy::load(),
+        webauthn_rp_id: settings::get(auth::passkeys::RP_ID_SETTING)?,
+        webauthn_origin: settings::get(auth::passkeys::ORIGIN_SETTING)?,
     })
 }
 
 fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &str) -> Result<()> {
-    db::settings::set(conn, TIMEZONE, &json(&next.timezone))?;
-    db::settings::set(conn, CHANNEL, &json(&next.channel))?;
-    release_source::store(conn, next.release_sources.clone())?;
-    db::settings::set(conn, AUTO_UPDATE, &json(&next.auto_update))?;
+    settings::set(TIMEZONE, &json(&next.timezone))?;
+    settings::set(CHANNEL, &json(&next.channel))?;
+    settings::set(AUTO_UPDATE, &json(&next.auto_update))?;
     next.allowed_refs
         .iter()
-        .try_for_each(|(source, entries)| secrets::allowed_refs::store(conn, source, entries))?;
+        .try_for_each(|(source, entries)| secrets::allowed_refs::store(source, entries))?;
+    next.vault_policies
+        .iter()
+        .try_for_each(|(source, policies)| secrets::vault_policy::store(source, policies))?;
     let old_proxies =
-        db::settings::get(conn, auth::client_addr::TRUSTED_PROXIES_SETTING)?.unwrap_or_default();
+        settings::get(auth::client_addr::TRUSTED_PROXIES_SETTING)?.unwrap_or_default();
     if old_proxies != next.trusted_proxies {
-        db::settings::set(
-            conn,
+        settings::set(
             auth::client_addr::TRUSTED_PROXIES_SETTING,
             &next.trusted_proxies,
         )?;
         tracing::info!(target: "audit", caller = %actor, old = %old_proxies, new = %next.trusted_proxies, "trusted proxies update");
     }
-    let old_policy = SecondFactorPolicy::load(conn);
+    let old_policy = SecondFactorPolicy::load();
     if old_policy != next.second_factor_policy {
-        db::settings::set(
-            conn,
+        settings::set(
             auth::second_factor::POLICY_SETTING,
             &json(&next.second_factor_policy),
         )?;
@@ -546,9 +586,9 @@ fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &s
         (auth::passkeys::ORIGIN_SETTING, &next.webauthn_origin),
     ] {
         match value {
-            Some(value) => db::settings::set(conn, key, value)?,
+            Some(value) => settings::set(key, value)?,
             None => {
-                db::settings::delete(conn, key)?;
+                settings::delete(key)?;
             }
         }
     }
@@ -567,6 +607,7 @@ mod tests {
             username: "u1".to_owned(),
             role: role.to_owned(),
             can_mutate: true,
+            tool_domain: None,
         }));
         ctx.set_local_transport(local);
         ctx
@@ -621,22 +662,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn allowed_refs_are_kept_per_source() {
+    async fn allowed_refs_and_vault_policies_are_kept_per_source() {
         let tmp = tempfile::tempdir().expect("tempdir");
         db::with_db_path(tmp.path().join("orca.db"), async {
+            let policies = vec![VaultPolicy {
+                vault: "orca-media".parse().expect("vault"),
+                domains: vec!["media".parse().expect("domain")],
+            }];
             let changes = SettingsChanges {
                 allowed_refs: Some(BTreeMap::from([(
                     "onepassword".to_owned(),
                     vec!["orca/gitea".to_owned()],
                 )])),
+                vault_policies: Some(BTreeMap::from([(
+                    "onepassword".to_owned(),
+                    policies.clone(),
+                )])),
                 ..SettingsChanges::default()
             };
             apply(changes, None, "a".to_owned()).await.expect("patch");
-            let stored = db::pool::Db::process()
-                .read_async(|c| secrets::allowed_refs::load(c, "onepassword"))
+            let (stored, stored_policies) = db::pool::Db::process()
+                .read_async(|_| {
+                    Ok((
+                        secrets::allowed_refs::load("onepassword")?,
+                        secrets::vault_policy::load("onepassword")?,
+                    ))
+                })
                 .await
                 .unwrap();
             assert_eq!(stored, vec!["orca/gitea".to_owned()]);
+            assert_eq!(stored_policies, policies);
         })
         .await;
     }
@@ -646,9 +701,9 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         db::with_db_path(tmp.path().join("orca.db"), async {
             let loaded = db::pool::Db::process()
-                .write_async(|c| {
-                    db::settings::set(c, TIMEZONE, "\"america/chicago\"")?;
-                    load(c)
+                .write_async(|_| {
+                    settings::set(TIMEZONE, "\"america/chicago\"")?;
+                    load()
                 })
                 .await
                 .unwrap();
@@ -666,6 +721,7 @@ mod tests {
             config_repo: None,
             secret_sources: Vec::new(),
             allowed_refs: BTreeMap::from([("onepassword".to_owned(), vec!["orca".to_owned()])]),
+            vault_policies: BTreeMap::new(),
             trusted_proxies: String::new(),
             second_factor_policy: SecondFactorPolicy::default(),
             webauthn_rp_id: None,
@@ -732,9 +788,32 @@ mod tests {
             );
             first.expect("channel patch");
             second.expect("auto-update patch");
-            let settings = db::pool::Db::process().read_async(load).await.unwrap();
+            let settings = db::pool::Db::process()
+                .read_async(|_| load())
+                .await
+                .unwrap();
             assert!(matches!(settings.channel, Channel::Beta));
             assert!(settings.auto_update);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_channel_patch_leaves_the_release_sources_row_unwritten() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let channel = SettingsChanges {
+                channel: Some(Channel::Beta),
+                ..SettingsChanges::default()
+            };
+            apply(channel, None, "a".to_owned())
+                .await
+                .expect("channel patch");
+            let rows = db::pool::Db::process()
+                .read_async(|conn| db::config_store::list(conn, Some("release_sources"), None))
+                .await
+                .unwrap();
+            assert!(rows.is_empty());
         })
         .await;
     }

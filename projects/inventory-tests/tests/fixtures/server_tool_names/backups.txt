@@ -1,0 +1,5 @@
+backups.get
+backups.list
+backups.restore.create
+backups.run.create
+backups.runs.list

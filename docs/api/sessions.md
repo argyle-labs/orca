@@ -22,6 +22,7 @@ Create sessions; `dryRun` returns the plan.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `approvalClient` | `LoginClient or null` | no | The client starting a `host` sign-in by approval, shown on the approval page. One of: `cli`, `mcp`, `rest`. |
 | `ceremony` | `string or null` | no | The ceremony `begin` returned. |
 | `client` | `string or null` | no | The client a `client` session or `native` sign-in is for. |
 | `code` | `string or null` | no | The one-time code of a native sign-in. |
@@ -33,6 +34,7 @@ Create sessions; `dryRun` returns the plan.
 | `kind` | `SessionKind` | yes | How a session is signed in: `web` sets the browser cookie, `client` returns a Bearer token for a named client, `native` returns the one-time-code redirect of a native sign-in, `code` redeems that code with the PKCE verifier, `host` writes this host's CLI session, and `passkey` signs in with a passkey and sets the browser cookie. One of: `web`, `client`, `native`, `code`, `host`, `passkey`. |
 | `password` | `string or null` | no | Write-only: it is never returned. |
 | `phase` | `PasskeyPhase or null` | no | A `passkey` sign-in's phase. One of: `begin`, `finish`. |
+| `pollSecret` | `string or null` | no | The `pollSecret` an approval start returned; waiting on its `code` needs it. |
 | `redirectUri` | `string or null` | no | A native redirect on the allowlist (`auth.native_redirect_uris`). |
 | `state` | `string or null` | no | 1-256 URL-unreserved characters, echoed on the redirect. |
 | `username` | `string or null` | no |  |
@@ -109,16 +111,22 @@ Read sessions.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `approval` | `LoginApprovalPrompt or null` | no | A `host` sign-in's start: where to approve it and the code to match; the user fields are empty. |
+| `capabilities` | `ResourceCapability[]` | no | The operations this caller's role may call, per resource, as the endpoints enforce them. |
 | `challenge` | `PasskeyChallenge or null` | no | A `passkey` sign-in's `begin`: the ceremony to finish; the user fields are empty. |
 | `client` | `string or null` | no | The client a `client` or `code` session is bound to. |
 | `clientVerified` | `boolean` | no | The client was named by a native sign-in, not by the caller. |
 | `expiresAt` | `string or null` | no |  |
+| `fresh` | `SessionFreshness` | no | Which fresh factors this session holds now; an operation marked `stepUp` or `secondFactor` needs the matching one. |
+| `groups` | `string[]` | no | The profiles the caller belongs to, by name. |
 | `insecure` | `boolean` | no | Signed in over plain http: a short session. |
 | `kind` | `SessionKind` | yes | How a session is signed in: `web` sets the browser cookie, `client` returns a Bearer token for a named client, `native` returns the one-time-code redirect of a native sign-in, `code` redeems that code with the PKCE verifier, `host` writes this host's CLI session, and `passkey` signs in with a passkey and sets the browser cookie. One of: `web`, `client`, `native`, `code`, `host`, `passkey`. |
 | `profile` | `string or null` | no | The active profile. |
 | `redirect` | `string or null` | no | A `native` sign-in: `redirect_uri` with the one-time `code` and the `state`. |
 | `role` | `RoleName` | yes | One of: `any`, `read`, `read-only`, `member`, `user`, `admin`, `super-admin`. |
+| `roles` | `RoleName[]` | no | Every role the caller's role satisfies. One of: `any`, `read`, `read-only`, `member`, `user`, `admin`, `super-admin`. |
 | `secondFactorEnrollment` | `SecondFactorEnrollment` | no | Whether this user still has to enrol a second factor. One of: `settled`, `required`. |
+| `theme` | `Theme` | no | The caller's colour scheme: `system` follows the device. One of: `system`, `light`, `dark`. |
 | `token` | `string or null` | no | The Bearer token of a `client` or `code` session; returned only by the create that makes it. |
 | `userId` | `string` | yes |  |
 | `username` | `string` | yes |  |
@@ -150,6 +158,7 @@ Set fields of sessions; `dryRun` returns the plan.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `profile` | `string or null` | no | The profile to make active, by id. |
+| `theme` | `Theme or null` | no | One of: `system`, `light`, `dark`. |
 
 #### Response 200 (`Mutation_for_OrcaSession`)
 
@@ -352,6 +361,18 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 | `summary` | `string` | yes | One-line human summary of the intent. |
 | `tool` | `string` | yes | Canonical `<domain>.<verb>` name of the tool that was planned. |
 
+### `LoginApprovalPrompt`
+
+A sign-in waiting for approval: open `url` in a signed-in browser and approve it if it shows `code`.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `client` | `LoginClient` | yes | The client asking for a sign-in by approval. One of: `cli`, `mcp`, `rest`. |
+| `code` | `string` | yes | Pass it back as `code` to wait for the answer. |
+| `expiresAt` | `string` | yes |  |
+| `pollSecret` | `string` | yes | Pass it back as `pollSecret` with `code`; only its holder receives the session. |
+| `url` | `string` | yes |  |
+
 ### `PasskeyChallenge`
 
 An open passkey ceremony: finish it with `ceremony` within 5 minutes, once.
@@ -370,6 +391,15 @@ The browser's reply to `navigator.credentials.create` or `get`, as `PublicKeyCre
 | `rawId` | `string` | yes |  |
 | `response` | `PasskeyResponse` | yes | The browser's `AuthenticatorResponse`, base64url fields as in `PublicKeyCredential.toJSON()`. |
 
+### `ResourceCapability`
+
+The operations of one resource the caller's role may call.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `operations` | `OperationCapability[]` | yes |  |
+| `resource` | `string` | yes |  |
+
 ### `SessionChanges`
 
 The session fields to set.
@@ -377,6 +407,16 @@ The session fields to set.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `profile` | `string or null` | no | The profile to make active, by id. |
+| `theme` | `Theme or null` | no | One of: `system`, `light`, `dark`. |
+
+### `SessionFreshness`
+
+Which fresh factors this session holds now; an operation marked `stepUp` or `secondFactor` needs the matching one.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `secondFactor` | `boolean` | no |  |
+| `stepUp` | `boolean` | no |  |
 
 ### `SessionPassword`
 

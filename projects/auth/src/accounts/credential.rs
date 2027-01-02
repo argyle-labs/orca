@@ -42,7 +42,7 @@ pub struct OwnedCredentialList {
 
 fn owner_of(target: &str) -> Result<Option<String>> {
     let id: Id = target.parse()?;
-    let account = db::pool::Db::process().read(|c| store::get(c, &id))?;
+    let account = store::get(&id)?;
     Ok(account
         .filter(|a| a.kind == AccountKind::AppUser)
         .and_then(|a| a.owner_user_id)
@@ -91,8 +91,7 @@ pub fn owned_by(accounts: Vec<Account>, user_id: &str) -> Vec<OwnedCredential> {
 
 pub fn owned_for(ctx: &contract::ToolCtx) -> Result<OwnedCredentialList> {
     let user_id = caller_id(ctx)?;
-    let accounts =
-        db::pool::Db::process().read(|c| store::list(c, &store::AccountFilter::default()))?;
+    let accounts = store::list(&store::AccountFilter::default())?;
     Ok(OwnedCredentialList {
         credentials: owned_by(accounts, &user_id),
     })
@@ -166,7 +165,7 @@ fn for_caller(reason: &str, ctx: &contract::ToolCtx) -> String {
 }
 
 async fn current_value(secret_ref: &str) -> Result<String> {
-    let (_, value) = crate::secrets::get_secret(secret_ref).await?;
+    let (_, value) = crate::secrets::get_secret(secret_ref, None).await?;
     Ok(value.expose_secret().clone())
 }
 

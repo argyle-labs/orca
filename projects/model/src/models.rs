@@ -251,13 +251,9 @@ fn probed(endpoint: &str) -> Option<BackendModels> {
         .map(|(_, served)| served.clone())
 }
 
-fn finding(id: &str, cause: String, title: &str, step: &str) -> Finding {
-    Finding {
-        id: id.to_owned(),
-        cause,
-        remediation: vec![ManualSteps::new(title).step(title, step).into()],
-        dismissed: false,
-    }
+fn finding(kind: &str, subject: &str, cause: String, title: &str, step: &str) -> Finding {
+    contract::diagnostics::finding(kind, subject, contract::Severity::Warn, cause, "")
+        .fix(ManualSteps::new(title).step(title, step))
 }
 
 fn health(row: &ModelRow, api_key_masked: Option<&String>) -> Health {
@@ -265,7 +261,8 @@ fn health(row: &ModelRow, api_key_masked: Option<&String>) -> Health {
     let mut findings = Vec::new();
     if provider == ModelProvider::Backend && api_key_masked.is_none() {
         findings.push(finding(
-            "models.no_api_key",
+            "no-api-key",
+            &row.model_name,
             "A backend model has no API key, so its backend may refuse it.".to_owned(),
             "Store an API key",
             "Run `orca models patch --id <id> --api-key <key>`.",
@@ -278,14 +275,16 @@ fn health(row: &ModelRow, api_key_masked: Option<&String>) -> Health {
         .and_then(probed);
     match served {
         Some(Err(error)) => findings.push(finding(
-            "models.backend_unreachable",
+            "backend-unreachable",
+            &row.model_name,
             format!("The model's server did not answer the last probe: {error}"),
             "Start the server",
             "Start the model server at the endpoint, or patch the model's `endpoint`.",
         )),
         Some(Ok(ids)) if !row.model_name.is_empty() && !ids.contains(&row.model_name) => {
             findings.push(finding(
-                "models.not_served",
+                "not-served",
+                &row.model_name,
                 format!("The model's server does not serve `{}`.", row.model_name),
                 "Load the model",
                 "Load the model on its server, or patch the model's `modelName`.",
@@ -308,9 +307,7 @@ fn masked_key(name: &str) -> anyhow::Result<Option<String>> {
         let Some(secret) = tx.get::<ModelSecretRow, _>(&name)? else {
             return Ok(None);
         };
-        Ok(tx
-            .secret_get(&secret.secret)?
-            .map(|key| db::settings::mask_key(&key)))
+        Ok(settings::secret::get(&secret.secret)?.map(|key| settings::mask_key(&key)))
     })
 }
 
@@ -347,7 +344,7 @@ pub fn backend_api_key(backend: &str, model: &str) -> Option<String> {
         let Some(secret) = tx.get::<ModelSecretRow, _>(&row.id)? else {
             return Ok(None);
         };
-        tx.secret_get(&secret.secret)
+        settings::secret::get(&secret.secret)
     })
     .ok()
     .flatten()
@@ -453,7 +450,7 @@ fn store_key(tx: db::table::Tx<'_>, name: &str, api_key: Option<&str>) -> anyhow
                 secret: key_name(name),
             };
             tx.upsert(&secret)?;
-            tx.secret_set(&secret.secret, key)
+            settings::secret::set(&secret.secret, key)
         }
         None => Ok(()),
     }
@@ -462,7 +459,7 @@ fn store_key(tx: db::table::Tx<'_>, name: &str, api_key: Option<&str>) -> anyhow
 fn forget_key(tx: db::table::Tx<'_>, name: &str) -> anyhow::Result<()> {
     if let Some(secret) = tx.get::<ModelSecretRow, _>(&name)? {
         tx.delete::<ModelSecretRow, _>(&name)?;
-        tx.secret_delete(&secret.secret)?;
+        settings::secret::delete(&secret.secret)?;
     }
     Ok(())
 }
@@ -664,15 +661,19 @@ mod tests {
             ("http://up".into(), Ok(vec!["llama3".into()])),
         ];
         let ids = |r: &ModelRow| -> Vec<String> {
-            health(r, None).findings.into_iter().map(|f| f.id).collect()
+            health(r, None)
+                .findings
+                .into_iter()
+                .map(|f| f.kind.0)
+                .collect()
         };
         assert_eq!(
             ids(&row(ModelProvider::Ollama, "http://down", "llama3")),
-            vec!["models.backend_unreachable"]
+            vec!["backend-unreachable"]
         );
         assert_eq!(
             ids(&row(ModelProvider::Ollama, "http://up", "qwen3")),
-            vec!["models.not_served"]
+            vec!["not-served"]
         );
         assert!(ids(&row(ModelProvider::Ollama, "http://up", "llama3")).is_empty());
         assert!(ids(&row(ModelProvider::Ollama, "http://unprobed", "x")).is_empty());

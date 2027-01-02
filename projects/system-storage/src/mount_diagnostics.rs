@@ -1,13 +1,19 @@
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use contract::BoxFuture;
 use contract::diagnostics::{
-    DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, Severity,
+    DiagnoseArgs, DiagnosticsProvider, Finding, FindingKind, Severity, finding,
 };
 use plugin_toolkit::storage::mount_audit::{self, MountFinding, MountKind, MountSpec, Risk};
 
 pub const PROVIDER_NAME: &str = "mounts";
+
+const KINDS: [&str; 3] = [
+    "mount-unbounded-on-host-root",
+    "mount-unbounded-scratch",
+    "mount-unused-provisioned",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedMount {
@@ -122,31 +128,24 @@ fn to_spec(p: &ParsedMount) -> MountSpec {
 }
 
 fn finding_for(f: &MountFinding) -> Finding {
-    let (id, severity, title) = match f.risk {
+    let (kind, severity, title) = match f.risk {
         Risk::UnboundedOnHostRootFs => (
-            "mount-unbounded-on-host-root",
+            KINDS[0],
             Severity::Crit,
             format!("{}: uncapped bind mount on the host root filesystem", f.id),
         ),
         Risk::UnboundedScratch => (
-            "mount-unbounded-scratch",
+            KINDS[1],
             Severity::Warn,
             format!("{}: uncapped writable bind mount", f.id),
         ),
         Risk::UnusedProvisioned => (
-            "mount-unused-provisioned",
+            KINDS[2],
             Severity::Info,
             format!("{}: provisioned mount with no known consumer", f.id),
         ),
     };
-    Finding {
-        id: id.to_owned(),
-        provider: PROVIDER_NAME.to_owned(),
-        severity,
-        title,
-        detail: f.detail.clone(),
-        repair: None,
-    }
+    finding(kind, f.id.clone(), severity, title, f.detail.clone())
 }
 
 const PCT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -187,6 +186,10 @@ impl DiagnosticsProvider for MountDiagnostics {
         PROVIDER_NAME
     }
 
+    fn kinds(&self) -> Vec<FindingKind> {
+        KINDS.map(FindingKind::from).to_vec()
+    }
+
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
         Box::pin(async move {
             let mut specs = Vec::new();
@@ -197,17 +200,6 @@ impl DiagnosticsProvider for MountDiagnostics {
                 specs.extend(parse_pct_config(&vmid, &text).iter().map(to_spec));
             }
             Ok(mount_audit::audit(&specs).iter().map(finding_for).collect())
-        })
-    }
-
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-        Box::pin(async move {
-            Err(anyhow!(
-                "{PROVIDER_NAME} has no automatic repair for {:?}: capping a mount means \
-                 moving its source to a dedicated volume or changing the writer's config, \
-                 and both relocate a running service's data",
-                args.repair_id
-            ))
         })
     }
 }
@@ -320,7 +312,6 @@ swap: 512
 
         let f = finding_for(&findings[0]);
         assert_eq!(f.severity, Severity::Crit);
-        assert_eq!(f.provider, PROVIDER_NAME);
         assert_eq!(finding_for(&findings[1]).severity, Severity::Warn);
     }
 

@@ -3,7 +3,7 @@ use plugin_toolkit::storage::{ReplicationMember, ReplicationMode, StorageError};
 #[orca::object(table(
     plugin = "storage.replication",
     table = "replications",
-    lww = "updated_at",
+    consistent = "verified",
     skip = "detail"
 ))]
 pub struct Replication {

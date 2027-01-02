@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use contract::config::OrcaEnv;
-use fleet_config::doc::{DocName, parse_doc};
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -11,7 +10,6 @@ const DEV_REPO_SUBDIR: &str = "dev/orca";
 const DEV_INSTANCE_SUBDIR: &str = "dev-instance";
 
 const DEV_OVERLAY_FILE: &str = "dev-overlay.json";
-const CARGO_CONFIG_DOC: DocName = DocName(".cargo/config.toml");
 
 #[derive(Debug, Clone, Default)]
 pub struct DevEnv {
@@ -21,7 +19,6 @@ pub struct DevEnv {
     pub cargo: Option<PathBuf>,
     pub cargo_home: Option<PathBuf>,
     pub path: Option<OsString>,
-    pub cargo_build_target: Option<String>,
 }
 
 impl DevEnv {
@@ -44,7 +41,6 @@ impl DevEnv {
             cargo: env.cargo.clone(),
             cargo_home: env.cargo_home.clone(),
             path: env.path.clone(),
-            cargo_build_target: env.cargo_build_target.clone(),
         }
     }
 
@@ -406,11 +402,8 @@ fn dev_sync(env: &DevEnv) -> Result<DevSyncResult> {
 #[orca::object(no_schema, verbatim)]
 pub struct DevOverlay {
     pub checkout: PathBuf,
-    pub bin_dir: PathBuf,
     pub dev_home: PathBuf,
     pub http_port: u16,
-    pub https_port: u16,
-    pub mesh_port: u16,
     pub pid: u32,
     #[orca(default)]
     pub pgid: u32,
@@ -572,14 +565,6 @@ fn dev_overlay_enable(env: &DevEnv, path: Option<&Path>) -> Result<DevOverlayRes
 
     let cargo_bin = resolve_cargo_bin(env)
         .context("locate cargo binary (install rustup and ensure ~/.cargo/bin is reachable)")?;
-    let bin_dir = checkout_bin_dir(
-        &checkout_target_dir(&cargo_bin, &checkout)?,
-        configured_build_target(
-            env.cargo_build_target.clone(),
-            &cargo_config_files(env, &checkout),
-        )?
-        .as_deref(),
-    );
     let augmented_path = path_with_cargo(env, &cargo_bin)?;
 
     let used_cargo_watch = has_cargo_watch(&cargo_bin);
@@ -608,11 +593,8 @@ fn dev_overlay_enable(env: &DevEnv, path: Option<&Path>) -> Result<DevOverlayRes
         env,
         &DevOverlay {
             checkout: checkout.clone(),
-            bin_dir,
             dev_home: dev_home.clone(),
             http_port: http,
-            https_port: https,
-            mesh_port: mesh,
             pid,
             pgid: group_leader,
             started_at: utils::time::now(),
@@ -765,104 +747,6 @@ fn dev_overlay_status(env: &DevEnv) -> Result<DevOverlayStatus> {
         git_rev,
         dirty,
     })
-}
-
-pub fn dev_overlay_exec_env(env: &OrcaEnv) -> Result<Vec<(String, String)>> {
-    overlay_exec_env_for(&DevEnv::from_env(env))
-}
-
-fn overlay_exec_env_for(env: &DevEnv) -> Result<Vec<(String, String)>> {
-    let overlay =
-        read_overlay(env)?.context("no dev overlay running — run `orca dev enable` first")?;
-    overlay_exec_env(&overlay, env.path.clone())
-}
-
-fn overlay_exec_env(
-    overlay: &DevOverlay,
-    inherited_path: Option<OsString>,
-) -> Result<Vec<(String, String)>> {
-    let bin_dir = &overlay.bin_dir;
-    anyhow::ensure!(
-        bin_dir.join("orca").is_file(),
-        "no orca binary in {} — build the checkout first",
-        bin_dir.display()
-    );
-    let inherited = inherited_path.unwrap_or_default();
-    let rest = std::env::split_paths(&inherited).filter(|p| p != bin_dir);
-    let path = std::env::join_paths(std::iter::once(bin_dir.clone()).chain(rest))
-        .context("join PATH with the checkout's build dir")?;
-    Ok(vec![
-        ("PATH".into(), path.to_string_lossy().into()),
-        (
-            "ORCA_HOME".into(),
-            overlay.dev_home.to_string_lossy().into(),
-        ),
-        ("ORCA_HTTP_PORT".into(), overlay.http_port.to_string()),
-        ("ORCA_HTTPS_PORT".into(), overlay.https_port.to_string()),
-        ("ORCA_MESH_PORT".into(), overlay.mesh_port.to_string()),
-    ])
-}
-
-fn checkout_bin_dir(target_dir: &Path, build_target: Option<&str>) -> PathBuf {
-    match build_target {
-        Some(triple) if !triple.is_empty() => target_dir.join(triple).join("debug"),
-        _ => target_dir.join("debug"),
-    }
-}
-
-fn cargo_config_files(env: &DevEnv, checkout: &Path) -> Vec<PathBuf> {
-    let cargo_home = env
-        .cargo_home
-        .clone()
-        .or_else(|| env.home.as_ref().map(|h| h.join(".cargo")));
-    checkout
-        .ancestors()
-        .map(|dir| dir.join(".cargo"))
-        .chain(cargo_home)
-        .flat_map(|dir| [dir.join("config.toml"), dir.join("config")])
-        .collect()
-}
-
-fn configured_build_target(
-    env_target: Option<String>,
-    config_files: &[PathBuf],
-) -> Result<Option<String>> {
-    if let Some(target) = env_target.filter(|t| !t.is_empty()) {
-        return Ok(Some(target));
-    }
-    for file in config_files.iter().filter(|f| f.is_file()) {
-        let raw = std::fs::read_to_string(file)
-            .with_context(|| format!("read cargo config {}", file.display()))?;
-        let config: toml::Table = parse_doc(CARGO_CONFIG_DOC, &raw)
-            .with_context(|| format!("parse cargo config {}", file.display()))?;
-        let target = match config.get("build").and_then(|b| b.get("target")) {
-            Some(toml::Value::String(triple)) => Some(triple.clone()),
-            Some(toml::Value::Array(triples)) => triples
-                .first()
-                .and_then(toml::Value::as_str)
-                .map(str::to_owned),
-            _ => None,
-        };
-        if target.is_some() {
-            return Ok(target);
-        }
-    }
-    Ok(None)
-}
-
-fn checkout_target_dir(cargo_bin: &Path, checkout: &Path) -> Result<PathBuf> {
-    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
-    struct Metadata {
-        target_directory: PathBuf,
-    }
-    let out = utils::cmd::run_checked(
-        utils::command::new(cargo_bin)
-            .args(["metadata", "--no-deps", "--format-version", "1"])
-            .current_dir(checkout),
-        format!("cargo metadata in {}", checkout.display()),
-    )?;
-    let meta: Metadata = serde_json::from_slice(&out.stdout).context("parse cargo metadata")?;
-    Ok(meta.target_directory)
 }
 
 #[cfg(test)]
@@ -1335,11 +1219,8 @@ mod tests {
 
         let overlay = DevOverlay {
             checkout: PathBuf::from("/src/orca"),
-            bin_dir: PathBuf::from("/src/orca/target/debug"),
             dev_home: home.path().join("dev-instance"),
             http_port: 13000,
-            https_port: 13001,
-            mesh_port: 13002,
             pid: 4242,
             pgid: 4242,
             started_at: utils::time::now(),
@@ -1348,8 +1229,6 @@ mod tests {
         let read = read_overlay(&env).unwrap().expect("overlay present");
         assert_eq!(read.checkout, overlay.checkout);
         assert_eq!(read.http_port, 13000);
-        assert_eq!(read.https_port, 13001);
-        assert_eq!(read.mesh_port, 13002);
         assert_eq!(read.pid, 4242);
         assert_eq!(read.pgid, 4242, "process-group id must round-trip");
     }
@@ -1372,11 +1251,8 @@ mod tests {
             &env,
             &DevOverlay {
                 checkout: PathBuf::from("/src/orca"),
-                bin_dir: PathBuf::from("/src/orca/target/debug"),
                 dev_home: home.path().join("dev-instance"),
                 http_port: 13000,
-                https_port: 13001,
-                mesh_port: 13002,
                 pid: 7,
                 pgid: 7,
                 started_at: utils::time::now(),
@@ -1516,146 +1392,6 @@ mod tests {
         assert!(!s.running);
         assert!(s.pid.is_none());
         assert!(s.checkout.is_none());
-    }
-
-    #[test]
-    fn dev_overlay_exec_env_errors_without_overlay() {
-        let home = tempfile::tempdir().unwrap();
-        let env = env_at(home.path());
-        let err = overlay_exec_env_for(&env).unwrap_err();
-        assert!(err.to_string().contains("no dev overlay running"));
-    }
-
-    fn overlay_with_bin(bin_dir: &Path) -> DevOverlay {
-        DevOverlay {
-            checkout: PathBuf::from("/src/orca"),
-            bin_dir: bin_dir.to_path_buf(),
-            dev_home: PathBuf::from("/dev/home"),
-            http_port: 13000,
-            https_port: 13001,
-            mesh_port: 13002,
-            pid: 1,
-            pgid: 1,
-            started_at: utils::time::now(),
-        }
-    }
-
-    fn bin_dir_with_orca() -> tempfile::TempDir {
-        let bin = tempfile::tempdir().unwrap();
-        std::fs::write(bin.path().join("orca"), b"").unwrap();
-        bin
-    }
-
-    #[test]
-    fn overlay_exec_env_projects_home_and_ports() {
-        let bin = bin_dir_with_orca();
-        let pairs = overlay_exec_env(&overlay_with_bin(bin.path()), None).unwrap();
-        let map: std::collections::HashMap<_, _> = pairs.into_iter().collect();
-        assert_eq!(map["ORCA_HOME"], "/dev/home");
-        assert_eq!(map["ORCA_HTTP_PORT"], "13000");
-        assert_eq!(map["ORCA_MESH_PORT"], "13002");
-    }
-
-    #[test]
-    fn overlay_exec_env_leads_path_with_the_recorded_bin_dir_once() {
-        let bin = bin_dir_with_orca();
-        let inherited = std::env::join_paths([
-            PathBuf::from("/usr/bin"),
-            bin.path().to_path_buf(),
-            PathBuf::from("/bin"),
-        ])
-        .unwrap();
-        let pairs = overlay_exec_env(&overlay_with_bin(bin.path()), Some(inherited)).unwrap();
-        let map: std::collections::HashMap<_, _> = pairs.into_iter().collect();
-        let path: Vec<PathBuf> = std::env::split_paths(&map["PATH"]).collect();
-        assert_eq!(
-            path,
-            [
-                bin.path().to_path_buf(),
-                PathBuf::from("/usr/bin"),
-                PathBuf::from("/bin")
-            ]
-        );
-    }
-
-    #[test]
-    fn overlay_exec_env_errors_without_a_built_orca() {
-        let empty = tempfile::tempdir().unwrap();
-        let err = overlay_exec_env(&overlay_with_bin(empty.path()), None).unwrap_err();
-        assert!(err.to_string().contains("no orca binary"), "{err}");
-    }
-
-    fn cargo_config(dir: &Path, body: &str) -> PathBuf {
-        let file = dir.join("config.toml");
-        std::fs::write(&file, body).unwrap();
-        file
-    }
-
-    #[test]
-    fn build_target_comes_from_the_nearest_cargo_config() {
-        let near = tempfile::tempdir().unwrap();
-        let far = tempfile::tempdir().unwrap();
-        let files = vec![
-            near.path().join("missing.toml"),
-            cargo_config(
-                near.path(),
-                "[build]\ntarget = \"x86_64-unknown-linux-gnu\"\n",
-            ),
-            cargo_config(far.path(), "[build]\ntarget = \"aarch64-apple-darwin\"\n"),
-        ];
-        assert_eq!(
-            configured_build_target(None, &files).unwrap().as_deref(),
-            Some("x86_64-unknown-linux-gnu")
-        );
-    }
-
-    #[test]
-    fn cargo_build_target_env_overrides_cargo_config() {
-        let dir = tempfile::tempdir().unwrap();
-        let files = vec![cargo_config(
-            dir.path(),
-            "[build]\ntarget = \"aarch64-apple-darwin\"\n",
-        )];
-        assert_eq!(
-            configured_build_target(Some("wasm32-wasip1".into()), &files)
-                .unwrap()
-                .as_deref(),
-            Some("wasm32-wasip1")
-        );
-    }
-
-    #[test]
-    fn a_target_list_builds_into_its_first_triple() {
-        let dir = tempfile::tempdir().unwrap();
-        let files = vec![cargo_config(
-            dir.path(),
-            "[build]\ntarget = [\"aarch64-apple-darwin\", \"x86_64-apple-darwin\"]\n",
-        )];
-        assert_eq!(
-            configured_build_target(None, &files).unwrap().as_deref(),
-            Some("aarch64-apple-darwin")
-        );
-    }
-
-    #[test]
-    fn no_configured_target_builds_into_the_host_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let files = vec![cargo_config(dir.path(), "[build]\njobs = 4\n")];
-        assert_eq!(
-            configured_build_target(Some(String::new()), &files).unwrap(),
-            None
-        );
-    }
-
-    #[test]
-    fn checkout_bin_dir_nests_under_the_build_target_triple() {
-        let target = Path::new("/t");
-        assert_eq!(checkout_bin_dir(target, None), Path::new("/t/debug"));
-        assert_eq!(checkout_bin_dir(target, Some("")), Path::new("/t/debug"));
-        assert_eq!(
-            checkout_bin_dir(target, Some("aarch64-apple-darwin")),
-            Path::new("/t/aarch64-apple-darwin/debug")
-        );
     }
 
     #[test]

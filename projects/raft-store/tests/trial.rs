@@ -1,7 +1,10 @@
 use anyhow::{Context, Result};
+use db::consistent::{Cell, RowKey, RowOp, TableOp, WriteOutcome};
+use db::table::TableRow;
+use raft_store::probe::ProbeEntry;
 use raft_store::{
     InProcessRouter, MeshNode, NodeConfig, RaftClient, RaftNode, RaftTls, RaftTransport,
-    SessionEvicted, StoreOp, Written,
+    SessionEvicted, Unavailable, Written,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
@@ -15,6 +18,8 @@ use utils::sync::LockExt;
 
 const WAIT: Duration = Duration::from_mins(2);
 const POLL: Duration = Duration::from_millis(5);
+const CATCH_UP: Duration = Duration::from_secs(25);
+const STALL: Duration = Duration::from_secs(8);
 const NO_COMPACTION: (u64, u64) = (10_000, 1_000);
 const COMPACTION: (u64, u64) = (200, 50);
 const SYSTEM: &str = "raft-trial";
@@ -33,14 +38,44 @@ fn report(line: &str) -> Result<()> {
     Ok(writeln!(std::io::stdout().lock(), "[raft-trial] {line}")?)
 }
 
-fn put(key: &str) -> StoreOp {
+fn put(key: &str) -> TableOp {
     put_value(key, &"v".repeat(64))
 }
 
-fn put_value(key: &str, value: &str) -> StoreOp {
-    StoreOp::Put {
-        key: key.to_owned(),
-        value: value.to_owned(),
+fn cells(key: &str, value: &str) -> Vec<Cell> {
+    vec![Cell::Text(key.to_owned()), Cell::Text(value.to_owned())]
+}
+
+fn probe(op: RowOp) -> TableOp {
+    TableOp {
+        table: ProbeEntry::TABLE.to_owned(),
+        op,
+    }
+}
+
+fn put_value(key: &str, value: &str) -> TableOp {
+    probe(RowOp::Upsert {
+        row: cells(key, value),
+    })
+}
+
+fn claim(key: &str, owner: &str) -> TableOp {
+    probe(RowOp::InsertUnique {
+        row: cells(key, owner),
+    })
+}
+
+fn key(key: &str) -> RowKey {
+    RowKey {
+        table: ProbeEntry::TABLE.to_owned(),
+        key: vec![Cell::Text(key.to_owned())],
+    }
+}
+
+fn stored(row: Option<Vec<Cell>>) -> Option<String> {
+    match row?.pop()? {
+        Cell::Text(value) => Some(value),
+        Cell::Null | Cell::Integer(_) | Cell::Real(_) | Cell::Blob(_) => None,
     }
 }
 
@@ -73,6 +108,7 @@ fn peer_pki(root: &Path, peer: &str) -> Result<PathBuf> {
     if !dir.exists() {
         copy_dir(&root.join("pki"), &dir)?;
         pki::reissue_mesh_client_cert(&dir, peer)?;
+        pki::reissue_mesh_server_cert(&dir, peer)?;
     }
     Ok(dir)
 }
@@ -139,8 +175,10 @@ impl Cluster {
             let dir = self.root.path().join(system(id));
             let (every, keep) = self.compaction;
             let mut config = NodeConfig::new(id, addr, dir)
+                .with_system(system(id))
                 .with_compaction(every, keep)
-                .with_expected_members(expected_members());
+                .with_expected_members(expected_members())
+                .with_probe();
             if let Some(max_sessions) = self.max_sessions {
                 config.max_sessions = max_sessions;
             }
@@ -226,7 +264,7 @@ impl Cluster {
         Ok(samples)
     }
 
-    async fn commit(&self, client: &RaftClient, op: StoreOp) -> Result<Written> {
+    async fn commit(&self, client: &RaftClient, op: TableOp) -> Result<Written> {
         let deadline = Instant::now() + WAIT;
         loop {
             match client.write(op.clone()).await {
@@ -245,7 +283,22 @@ impl Cluster {
             .status()
             .applied
             .context("leader applied nothing")?;
-        self.node(id)?.wait_for_applied(target, WAIT).await
+        let node = self.node(id)?;
+        let deadline = Instant::now() + CATCH_UP;
+        let mut seen = node.status().applied;
+        while node.wait_for_applied(target, STALL).await.is_err() {
+            let applied = node.status().applied;
+            anyhow::ensure!(
+                applied > seen,
+                "node {id} applied nothing new in {STALL:?} (at {applied:?}, target {target})"
+            );
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "node {id} did not catch up within {CATCH_UP:?} (at {applied:?}, target {target})"
+            );
+            seen = applied;
+        }
+        Ok(())
     }
 }
 
@@ -278,9 +331,12 @@ async fn in_process_cluster_forwards_writes_and_serves_local_reads() -> Result<(
         .wait_for_applied(applied.index(), WAIT)
         .await?;
     let learner = cluster.node(4)?.client();
-    assert_eq!(learner.read("forwarded").await?, Some("v".repeat(64)));
     assert_eq!(
-        learner.read_linearizable("forwarded").await?,
+        stored(learner.read(&key("forwarded")).await?),
+        Some("v".repeat(64))
+    );
+    assert_eq!(
+        stored(learner.read_linearizable(&key("forwarded")).await?),
         Some("v".repeat(64))
     );
     assert_eq!(cluster.node(4)?.status().learners, vec![4]);
@@ -319,7 +375,7 @@ async fn write_after_a_timed_out_write_resolves_it_first() -> Result<()> {
         .wait_for_applied(second.index(), WAIT)
         .await?;
     assert_eq!(
-        client.read_linearizable("ordered").await?,
+        stored(client.read_linearizable(&key("ordered")).await?),
         Some("second".to_owned())
     );
     Ok(())
@@ -343,7 +399,9 @@ async fn idle_unauthenticated_sockets_do_not_starve_a_peer() -> Result<()> {
         },
     );
     let config = NodeConfig::new(1, "127.0.0.1:0".to_owned(), root.path().join(system(1)))
-        .with_expected_members(expected_members());
+        .with_system(system(1))
+        .with_expected_members(expected_members())
+        .with_probe();
     let node = RaftNode::start(config, RaftTransport::Tls(tls)).await?;
     let addr: SocketAddr = node.addr().parse()?;
     node.client()
@@ -392,7 +450,7 @@ async fn mesh_peer_outside_the_membership_is_refused() -> Result<()> {
         .err()
         .context("non-member write accepted")?;
     assert!(format!("{refused:#}").contains("lacks"));
-    assert!(intruder.read("intruder").await.is_err());
+    assert!(intruder.read(&key("intruder")).await.is_err());
     assert!(
         intruder
             .add_learner(9, MeshNode::new("127.0.0.1:1", "intruder"))
@@ -428,12 +486,12 @@ async fn tls_read_and_write_latency() -> Result<()> {
         let client = cluster.node(id)?.client();
         let mut local = Vec::with_capacity(2000);
         for i in 0..2000 {
-            local.push(timed(client.read(&format!("leader-{}", i % 500))).await?);
+            local.push(timed(client.read(&key(&format!("leader-{}", i % 500)))).await?);
         }
         report(&format!("local read on {label}: {}", percentiles(local)))?;
         let mut linear = Vec::with_capacity(200);
         for i in 0..200 {
-            linear.push(timed(client.read_linearizable(&format!("leader-{i}"))).await?);
+            linear.push(timed(client.read_linearizable(&key(&format!("leader-{i}")))).await?);
         }
         report(&format!(
             "linearizable read on {label}: {}",
@@ -509,9 +567,16 @@ async fn tls_voter_recovers_from_log_then_from_snapshot() -> Result<()> {
     let value = cluster
         .node(follower)?
         .client()
-        .read("missed-snapshot-999")
+        .read(&key("missed-snapshot-999"))
         .await?;
-    assert_eq!(value, Some("v".repeat(64)));
+    assert_eq!(stored(value), Some("v".repeat(64)));
+    assert_eq!(
+        cluster
+            .node(follower)?
+            .get::<ProbeEntry>(&key("missed-snapshot-999"))
+            .await?,
+        Some(ProbeEntry::new("missed-snapshot-999", "v".repeat(64)))
+    );
     Ok(())
 }
 
@@ -537,7 +602,7 @@ async fn tls_learner_added_later_catches_up_by_snapshot() -> Result<()> {
     let learner = cluster.node(4)?;
     assert!(learner.status().snapshot.is_some());
     assert_eq!(
-        learner.client().read("history-0").await?,
+        stored(learner.client().read(&key("history-0")).await?),
         Some("v".repeat(64))
     );
     Ok(())
@@ -812,7 +877,7 @@ async fn evicted_session_reports_outcome_unknown_then_rotates() -> Result<()> {
         .context("untyped eviction error")?;
     assert!(matches!(
         evicted_error,
-        SessionEvicted::OutcomeUnknown { op, .. } if *op == put_value("lost", "x")
+        SessionEvicted::OutcomeUnknown { ops, .. } if *ops == [put_value("lost", "x")]
     ));
     assert!(matches!(
         evicted.write(put("rotated")).await?,
@@ -854,7 +919,13 @@ async fn lagging_voter_accepts_a_leader_promoted_while_it_was_down() -> Result<(
     cluster.start(lagging).await?;
     cluster.catch_up(lagging, promoted).await?;
     assert_eq!(
-        cluster.node(lagging)?.client().read("promoted").await?,
+        stored(
+            cluster
+                .node(lagging)?
+                .client()
+                .read(&key("promoted"))
+                .await?
+        ),
         Some("v".repeat(64))
     );
     Ok(())
@@ -888,12 +959,126 @@ async fn unresolved_write_on_an_evicted_session_reports_outcome_unknown() -> Res
     assert!(matches!(
         evicted_error,
         SessionEvicted::EarlierWriteLost { lost, unsent, .. }
-            if *lost == put_value("pending", "x") && *unsent == put("next")
+            if *lost == [put_value("pending", "x")] && *unsent == [put("next")]
     ));
-    assert_eq!(evicted.read_linearizable("next").await?, None);
+    assert_eq!(stored(evicted.read_linearizable(&key("next")).await?), None);
     assert!(matches!(
         evicted.write(put("rotated")).await?,
         Written::Applied { .. }
     ));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_conditional_inserts_admit_exactly_one_winner() -> Result<()> {
+    const PROPOSERS: usize = 8;
+    let mut cluster = Cluster::in_process(NO_COMPACTION)?;
+    Cluster::bootstrap(3, 0, &mut cluster).await?;
+    let leader = cluster.leader().await?;
+    let mut proposals = Vec::with_capacity(PROPOSERS);
+    for proposer in 0..PROPOSERS {
+        let via = u64::try_from(proposer % 3)? + 1;
+        let client = cluster.node(via)?.client();
+        proposals.push(tokio::spawn(async move {
+            let written = client
+                .write(claim("credential", &format!("owner-{proposer}")))
+                .await?;
+            anyhow::Ok((proposer, written))
+        }));
+    }
+    let mut winners = Vec::new();
+    let mut last = 0;
+    for proposal in proposals {
+        let (proposer, written) = proposal.await??;
+        last = last.max(written.index());
+        match written.outcome() {
+            WriteOutcome::Applied => winners.push(format!("owner-{proposer}")),
+            WriteOutcome::Conflict => {}
+            other @ (WriteOutcome::Missing | WriteOutcome::Rejected) => {
+                anyhow::bail!("unexpected outcome {other:?}")
+            }
+        }
+    }
+    assert_eq!(winners.len(), 1);
+    for id in 1..=3 {
+        cluster.node(id)?.wait_for_applied(last, WAIT).await?;
+        assert_eq!(
+            stored(cluster.node(id)?.client().read(&key("credential")).await?),
+            winners.first().cloned()
+        );
+    }
+    assert_eq!(
+        stored(
+            cluster
+                .node(leader)?
+                .client()
+                .read_linearizable(&key("credential"))
+                .await?
+        ),
+        winners.first().cloned()
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn write_without_quorum_fails_unavailable_with_remediation() -> Result<()> {
+    let mut cluster = Cluster::in_process(NO_COMPACTION)?;
+    Cluster::bootstrap(3, 0, &mut cluster).await?;
+    let leader = cluster.leader().await?;
+    for id in (1..=3).filter(|id| *id != leader) {
+        cluster.stop(id).await?;
+    }
+    let refused = cluster
+        .node(leader)?
+        .client()
+        .write(put("stranded"))
+        .await
+        .err()
+        .context("write committed without a quorum")?;
+    let unavailable = refused
+        .downcast::<Unavailable>()
+        .map_err(|error| anyhow::anyhow!("untyped no-quorum error: {error:#}"))?;
+    let error = contract::OrcaError::from(unavailable);
+    assert_eq!(error.kind, contract::ErrorKind::Unavailable);
+    assert!(error.remediation.is_some());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn typed_rows_survive_leader_failover_and_snapshot_restore() -> Result<()> {
+    let mut cluster = Cluster::in_process(COMPACTION)?;
+    Cluster::bootstrap(3, 0, &mut cluster).await?;
+    let leader = cluster.leader().await?;
+    let client = cluster.node(leader)?.client();
+    cluster.commit(&client, claim("kept", "first")).await?;
+    cluster.write_many(leader, "filler", 400).await?;
+    cluster.node(leader)?.wait_for_snapshot(WAIT).await?;
+    cluster.stop(leader).await?;
+    let successor = cluster.leader().await?;
+    let relabel = probe(RowOp::Update {
+        key: vec![Cell::Text("kept".to_owned())],
+        set: BTreeMap::from([("value".to_owned(), Cell::Text("second".to_owned()))]),
+    });
+    let survivor = cluster.node(successor)?.client();
+    assert_eq!(
+        cluster.commit(&survivor, relabel).await?.outcome(),
+        WriteOutcome::Applied
+    );
+    assert_eq!(
+        cluster
+            .commit(&survivor, claim("kept", "third"))
+            .await?
+            .outcome(),
+        WriteOutcome::Conflict
+    );
+    cluster.start(leader).await?;
+    cluster.catch_up(leader, successor).await?;
+    assert_eq!(
+        cluster
+            .node(leader)?
+            .get::<ProbeEntry>(&key("kept"))
+            .await?,
+        Some(ProbeEntry::new("kept", "second"))
+    );
     Ok(())
 }

@@ -1,202 +1,179 @@
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension};
+use db::table::{Table, Where};
 
+use crate::Role;
+
+impl db::schema::Column for Role {
+    const KIND: db::schema::ColumnKind = db::schema::ColumnKind::Text;
+    const CHECK: Option<db::schema::ColumnCheck> =
+        Some(db::schema::ColumnCheck::OneOf(&["viewer", "collaborator"]));
+}
+
+#[orca::object(
+    table = "profiles",
+    index(name = "profiles_owner_name", columns = ["owner_user_id", "name"], unique),
+    index(name = "idx_profiles_owner", columns = ["owner_user_id"])
+)]
 #[derive(Debug, Clone)]
 pub struct ProfileRow {
+    #[orca(key)]
     pub id: String,
     pub name: String,
     pub owner_user_id: String,
     pub description: Option<String>,
+    #[orca(default = now)]
     pub created_at: String,
+    #[orca(default = now)]
     pub updated_at: utils::time::Timestamp,
 }
 
+#[orca::object(
+    table = "profile_shares",
+    key = ["profile_id", "user_id"],
+    index(name = "idx_profile_shares_user", columns = ["user_id"])
+)]
 #[derive(Debug, Clone)]
 pub struct ShareRow {
+    #[orca(references = ProfileRow, cascade)]
     pub profile_id: String,
     pub user_id: String,
-    pub role: String,
+    pub role: Role,
+    #[orca(default = now)]
     pub shared_at: String,
 }
 
+#[orca::object(table = "user_active_profile")]
+#[derive(Debug, Clone)]
+pub struct ActiveProfileRow {
+    #[orca(key)]
+    pub user_id: String,
+    #[orca(references = ProfileRow, cascade)]
+    pub profile_id: String,
+    #[orca(default = now)]
+    pub updated_at: String,
+}
+
+#[orca::object(table = "profile_credentials", key = ["profile_id", "key"])]
+#[derive(Debug, Clone)]
+pub struct ProfileCredentialRow {
+    #[orca(references = ProfileRow, cascade)]
+    pub profile_id: String,
+    pub key: String,
+    pub value: String,
+    #[orca(default = now)]
+    pub updated_at: String,
+}
+
 pub fn create(
-    conn: &Connection,
     id: &str,
     name: &str,
     owner_user_id: &str,
     description: Option<&str>,
 ) -> Result<ProfileRow> {
-    conn.execute(
-        "INSERT INTO profiles (id, name, owner_user_id, description) VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params![id, name, owner_user_id, description],
+    Table::<ProfileRow>::insert_returning(&ProfileRow {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        owner_user_id: owner_user_id.to_owned(),
+        description: description.map(str::to_owned),
+        created_at: String::new(),
+        updated_at: utils::time::now(),
+    })
+}
+
+pub fn get(id: &str) -> Result<Option<ProfileRow>> {
+    Table::<ProfileRow>::get(&id)
+}
+
+pub fn get_by_owner_and_name(owner_user_id: &str, name: &str) -> Result<Option<ProfileRow>> {
+    let owned = Where::<ProfileRow>::new()
+        .is(ProfileRowColumn::OwnerUserId, owner_user_id)?
+        .is(ProfileRowColumn::Name, name)?;
+    Ok(Table::<ProfileRow>::matching(&owned)?.into_iter().next())
+}
+
+pub fn list_for_user(user_id: &str) -> Result<Vec<ProfileRow>> {
+    let mut rows = Table::<ProfileRow>::matching(
+        &Where::<ProfileRow>::new().is(ProfileRowColumn::OwnerUserId, user_id)?,
     )?;
-    get(conn, id)?.ok_or_else(|| anyhow::anyhow!("profile vanished after insert: {id}"))
-}
-
-pub fn get(conn: &Connection, id: &str) -> Result<Option<ProfileRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, name, owner_user_id, description, created_at, updated_at
-         FROM profiles WHERE id = ?1",
+    let shared = Table::<ShareRow>::join_matching::<ProfileRow>(
+        (ShareRowColumn::ProfileId, ProfileRowColumn::Id),
+        &Where::<ShareRow>::new().is(ShareRowColumn::UserId, user_id)?,
     )?;
-    let row = stmt
-        .query_row([id], |r| {
-            Ok(ProfileRow {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                owner_user_id: r.get(2)?,
-                description: r.get(3)?,
-                created_at: r.get(4)?,
-                updated_at: r.get(5)?,
-            })
-        })
-        .optional()?;
-    Ok(row)
+    rows.extend(
+        shared
+            .into_iter()
+            .map(|(_, profile)| profile)
+            .filter(|profile| profile.owner_user_id != user_id),
+    );
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(rows)
 }
 
-pub fn get_by_owner_and_name(
-    conn: &Connection,
-    owner_user_id: &str,
-    name: &str,
-) -> Result<Option<ProfileRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, name, owner_user_id, description, created_at, updated_at
-         FROM profiles WHERE owner_user_id = ?1 AND name = ?2",
-    )?;
-    let row = stmt
-        .query_row(rusqlite::params![owner_user_id, name], |r| {
-            Ok(ProfileRow {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                owner_user_id: r.get(2)?,
-                description: r.get(3)?,
-                created_at: r.get(4)?,
-                updated_at: r.get(5)?,
-            })
-        })
-        .optional()?;
-    Ok(row)
+pub fn update(id: &str, name: Option<&str>, description: Option<&str>) -> Result<bool> {
+    Table::<ProfileRow>::update(
+        &id,
+        &ProfileRowChanges {
+            name: name.map(str::to_owned),
+            description: description.map(str::to_owned),
+            updated_at: Some(utils::time::now()),
+            ..ProfileRowChanges::default()
+        },
+    )
 }
 
-pub fn list_for_user(conn: &Connection, user_id: &str) -> Result<Vec<ProfileRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, name, owner_user_id, description, created_at, updated_at FROM profiles
-         WHERE owner_user_id = ?1
-            OR id IN (SELECT profile_id FROM profile_shares WHERE user_id = ?1)
-         ORDER BY name",
-    )?;
-    let rows = stmt.query_map([user_id], |r| {
-        Ok(ProfileRow {
-            id: r.get(0)?,
-            name: r.get(1)?,
-            owner_user_id: r.get(2)?,
-            description: r.get(3)?,
-            created_at: r.get(4)?,
-            updated_at: r.get(5)?,
-        })
-    })?;
-    utils::rows::collect_readable(rows).map_err(Into::into)
+pub fn delete(id: &str) -> Result<bool> {
+    Table::<ProfileRow>::delete(&id)
 }
 
-pub fn update(
-    conn: &Connection,
-    id: &str,
-    name: Option<&str>,
-    description: Option<&str>,
-) -> Result<bool> {
-    let n = conn.execute(
-        "UPDATE profiles
-            SET name        = COALESCE(?2, name),
-                description = COALESCE(?3, description),
-                updated_at  = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-          WHERE id = ?1",
-        rusqlite::params![id, name, description],
-    )?;
-    Ok(n > 0)
+pub fn share(profile_id: &str, user_id: &str, role: &str) -> Result<()> {
+    Table::<ShareRow>::upsert(&ShareRow {
+        profile_id: profile_id.to_owned(),
+        user_id: user_id.to_owned(),
+        role: Role::parse(role).map_err(|_| {
+            anyhow::anyhow!("invalid role '{role}' (expected 'viewer' or 'collaborator')")
+        })?,
+        shared_at: String::new(),
+    })
 }
 
-pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
-    let n = conn.execute("DELETE FROM profiles WHERE id = ?1", [id])?;
-    Ok(n > 0)
+pub fn unshare(profile_id: &str, user_id: &str) -> Result<bool> {
+    Table::<ShareRow>::delete(&(profile_id, user_id))
 }
 
-pub fn share(conn: &Connection, profile_id: &str, user_id: &str, role: &str) -> Result<()> {
-    if role != "viewer" && role != "collaborator" {
-        return Err(anyhow::anyhow!(
-            "invalid role '{role}' (expected 'viewer' or 'collaborator')"
-        ));
-    }
-    conn.execute(
-        "INSERT INTO profile_shares (profile_id, user_id, role) VALUES (?1, ?2, ?3)
-         ON CONFLICT(profile_id, user_id) DO UPDATE SET
-             role      = excluded.role,
-             shared_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
-        rusqlite::params![profile_id, user_id, role],
-    )?;
-    Ok(())
+pub fn list_shares(profile_id: &str) -> Result<Vec<ShareRow>> {
+    let mut rows = Table::<ProfileRow>::children::<ShareRow, _>(&profile_id)?;
+    rows.sort_by(|a, b| a.user_id.cmp(&b.user_id));
+    Ok(rows)
 }
 
-pub fn unshare(conn: &Connection, profile_id: &str, user_id: &str) -> Result<bool> {
-    let n = conn.execute(
-        "DELETE FROM profile_shares WHERE profile_id = ?1 AND user_id = ?2",
-        rusqlite::params![profile_id, user_id],
-    )?;
-    Ok(n > 0)
-}
-
-pub fn list_shares(conn: &Connection, profile_id: &str) -> Result<Vec<ShareRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT profile_id, user_id, role, shared_at
-         FROM profile_shares WHERE profile_id = ?1 ORDER BY user_id",
-    )?;
-    let rows = stmt.query_map([profile_id], |r| {
-        Ok(ShareRow {
-            profile_id: r.get(0)?,
-            user_id: r.get(1)?,
-            role: r.get(2)?,
-            shared_at: r.get(3)?,
-        })
-    })?;
-    utils::rows::collect_readable(rows).map_err(Into::into)
-}
-
-pub fn role_for_user(conn: &Connection, profile_id: &str, user_id: &str) -> Result<Option<String>> {
-    let owner: Option<String> = conn
-        .query_row(
-            "SELECT owner_user_id FROM profiles WHERE id = ?1",
-            [profile_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if owner.as_deref() == Some(user_id) {
+pub fn role_for_user(profile_id: &str, user_id: &str) -> Result<Option<String>> {
+    if get(profile_id)?.is_some_and(|p| p.owner_user_id == user_id) {
         return Ok(Some("owner".to_owned()));
     }
-    let role: Option<String> = conn
-        .query_row(
-            "SELECT role FROM profile_shares WHERE profile_id = ?1 AND user_id = ?2",
-            rusqlite::params![profile_id, user_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(role)
+    Ok(Table::<ShareRow>::get(&(profile_id, user_id))?.map(|s| s.role.as_str().to_owned()))
 }
 
-pub fn set_active(conn: &Connection, user_id: &str, profile_id: &str) -> Result<()> {
-    conn.execute(
-        "INSERT INTO user_active_profile (user_id, profile_id) VALUES (?1, ?2)
-         ON CONFLICT(user_id) DO UPDATE SET
-             profile_id = excluded.profile_id,
-             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
-        rusqlite::params![user_id, profile_id],
-    )?;
-    Ok(())
+pub fn set_active(user_id: &str, profile_id: &str) -> Result<()> {
+    Table::<ActiveProfileRow>::upsert(&ActiveProfileRow {
+        user_id: user_id.to_owned(),
+        profile_id: profile_id.to_owned(),
+        updated_at: String::new(),
+    })
 }
 
-pub fn get_active(conn: &Connection, user_id: &str) -> Result<Option<String>> {
-    conn.query_row(
-        "SELECT profile_id FROM user_active_profile WHERE user_id = ?1",
-        [user_id],
-        |r| r.get::<_, String>(0),
-    )
-    .optional()
-    .map_err(Into::into)
+pub fn get_active(user_id: &str) -> Result<Option<String>> {
+    Ok(Table::<ActiveProfileRow>::get(&user_id)?.map(|row| row.profile_id))
+}
+
+pub fn set_credential(profile_id: &str, key: &str, value: &str) -> Result<()> {
+    Table::<ProfileCredentialRow>::upsert(&ProfileCredentialRow {
+        profile_id: profile_id.to_owned(),
+        key: key.to_owned(),
+        value: value.to_owned(),
+        updated_at: String::new(),
+    })
+}
+
+pub fn credential(profile_id: &str, key: &str) -> Result<Option<String>> {
+    Ok(Table::<ProfileCredentialRow>::get(&(profile_id, key))?.map(|row| row.value))
 }

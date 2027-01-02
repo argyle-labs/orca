@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod cutover;
 pub mod mcp;
 mod render;
 mod schema;
@@ -24,7 +25,8 @@ pub const API_DIR: &str = "api";
 pub const MCP_DIR: &str = "mcp";
 pub const CLI_DIR: &str = "cli";
 pub const SEAMS_DIR: &str = "seams";
-pub const DOC_DIRS: [&str; 4] = [API_DIR, MCP_DIR, CLI_DIR, SEAMS_DIR];
+pub const CUTOVER_DIR: &str = "dev/api-cutover-gaps";
+pub const DOC_DIRS: [&str; 5] = [API_DIR, MCP_DIR, CLI_DIR, SEAMS_DIR, CUTOVER_DIR];
 
 #[must_use]
 pub fn page_name(name: &str) -> String {
@@ -38,6 +40,7 @@ pub fn parse_spec(spec_json: &str) -> anyhow::Result<SpecDocument> {
 #[derive(Debug)]
 pub struct Sources<'a> {
     pub api_spec: &'a str,
+    pub legacy_spec: &'a str,
     pub live_spec: &'a SpecDocument,
     pub mcp_tools: &'a [mcp::DocTool],
     pub cli: &'a orca::clap::Command,
@@ -50,14 +53,14 @@ pub fn render_tree(sources: &Sources<'_>) -> anyhow::Result<DocTree> {
         (MCP_DIR, mcp::render(sources.live_spec, sources.mcp_tools)),
         (CLI_DIR, cli::render(sources.cli)),
         (SEAMS_DIR, seams::render(sources.seams)),
+        (
+            CUTOVER_DIR,
+            cutover::render(
+                &parse_spec(sources.api_spec)?,
+                &parse_spec(sources.legacy_spec)?,
+            )?,
+        ),
     ]))
-}
-
-pub fn read_tree(root: &Path) -> anyhow::Result<DocTree> {
-    DOC_DIRS
-        .iter()
-        .map(|dir| Ok((*dir, read(&root.join(dir))?)))
-        .collect()
 }
 
 pub fn write_tree(root: &Path, tree: &DocTree) -> anyhow::Result<()> {

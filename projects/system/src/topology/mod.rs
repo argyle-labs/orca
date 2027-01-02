@@ -36,7 +36,7 @@ fn should_run_incore_proxmox(existing: &[TopologyClaim], proxmox_capable: bool) 
 }
 
 fn assign_claim_uuids(claims: &mut [TopologyClaim]) {
-    let res = db::pool::with_pooled_or_open(|conn| {
+    let res = db::pool::Db::process().write(|conn| {
         for c in claims.iter_mut() {
             match identities::claim_identity::resolve_or_mint(
                 conn,

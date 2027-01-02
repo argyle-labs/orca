@@ -1,0 +1,11 @@
+{
+  "FieldConstraints.format": "0.2.28",
+  "FieldConstraints.maxItems": "0.2.28",
+  "FieldConstraints.maxLength": "0.2.28",
+  "FieldConstraints.maximum": "0.2.28",
+  "FieldConstraints.minItems": "0.2.28",
+  "FieldConstraints.minLength": "0.2.28",
+  "FieldConstraints.minimum": "0.2.28",
+  "FieldConstraints.options": "0.2.28",
+  "FieldConstraints.pattern": "0.2.28"
+}

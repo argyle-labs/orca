@@ -8,6 +8,7 @@
   "Settings.secretSources": "0.2.25",
   "Settings.timezone": "v1",
   "Settings.trustedProxies": "0.2.28",
+  "Settings.vaultPolicies": "0.2.28",
   "Settings.webauthnOrigin": "0.2.28",
   "Settings.webauthnRpId": "0.2.28"
 }

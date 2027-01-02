@@ -1281,11 +1281,7 @@ mod tests {
             let WsChunk::Open { session } = serde_json::from_value(reply).unwrap() else {
                 panic!("expected Open");
             };
-            db::pool::with_pooled_or_open(|conn| {
-                conn.execute("UPDATE endpoints SET insecure = 0", [])?;
-                Ok(())
-            })
-            .unwrap();
+            crate::tls_policy::change_endpoint(principal, |e| e.insecure = Some(false));
             let err = handle_cap_full(
                 "ws.send",
                 json!({"session": session, "text": "x"}),
@@ -1313,11 +1309,7 @@ mod tests {
                 panic!("expected Open");
             };
             assert_eq!(session_count(principal), 1);
-            db::pool::with_pooled_or_open(|conn| {
-                conn.execute("UPDATE endpoints SET enabled = 0", [])?;
-                Ok(())
-            })
-            .unwrap();
+            crate::tls_policy::change_endpoint(principal, |e| e.enabled = false);
             done.recv().unwrap();
             assert_eq!(session_count(principal), 0);
         });

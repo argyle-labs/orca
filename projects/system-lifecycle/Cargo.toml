@@ -10,9 +10,11 @@ name = "system_lifecycle"
 path = "src/lib.rs"
 
 [dependencies]
+settings = { workspace = true }
 mesh = { workspace = true }
 orca-inventory = { workspace = true }
 containers = { workspace = true }
+container-runtime = { workspace = true }
 system-plugins = { workspace = true }
 system-storage = { workspace = true }
 backup = { workspace = true }
@@ -36,7 +38,6 @@ db = { workspace = true, default-features = true }
 identities = { workspace = true }
 notifications = { workspace = true, default-features = true }
 futures = { workspace = true }
-rusqlite = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
@@ -51,7 +52,7 @@ regex = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "process"] }
+rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 system = { workspace = true, features = ["test-util"] }

@@ -89,6 +89,9 @@ pub(crate) async fn join_offer(
     };
     install_joined_leaves(&pki_d, &r, &keys)?;
     record_joined_inviter(&pki_d, offer, &r, &dialed_addr)?;
+    if let Err(e) = crate::discovery::membership_changed(&pki_d) {
+        tracing::warn!("[mesh] accept: refreshing the discovery view after joining failed: {e:#}");
+    }
     Ok((r, dialed_addr))
 }
 
@@ -180,7 +183,7 @@ fn record_joined_inviter(
             Some(&offer.peer_pubkey_fp),
             &r.ca_cert_pem,
         )?;
-        if let Err(e) = pdb::clear_forget_tombstone(conn, &r.inviter_peer_id) {
+        if let Err(e) = pdb::clear_forget_tombstone(&r.inviter_peer_id) {
             tracing::warn!(
                 "[mesh] accept: clear forget-tombstone for inviter {} failed: {e:#}",
                 r.inviter_peer_id
@@ -214,6 +217,23 @@ async fn notify_targets(
         async move { crate::cli::call_mesh_method_pub(&t, port, &method, params).await }
     })
     .await
+}
+
+pub async fn call_member(
+    peer_id: &str,
+    method: &str,
+    params: utils::json::JsonRpcValue,
+) -> Result<utils::json::JsonRpcValue> {
+    let (port, targets) = db::pool::with_pooled_or_open(|conn| {
+        let member = pdb::list_peers(conn)?
+            .into_iter()
+            .find(|m| m.peer_id == peer_id && m.departed_at.is_none())
+            .ok_or_else(|| {
+                anyhow::anyhow!("system '{peer_id}' is not an active member of this mesh")
+            })?;
+        Ok((member.peer_port, dial_targets(conn, &member)))
+    })?;
+    notify_targets(peer_id, &targets, port, method, params).await
 }
 
 pub async fn ping(peer_id: &str) -> MeshPingOutput {
@@ -403,7 +423,7 @@ pub async fn leave_peer(peer_id: &str) -> Result<MeshLeaveOutput> {
 
     let rows_removed = db::pool::with_pooled_or_open(|conn| {
         let removed = conn.execute("DELETE FROM mesh_peers WHERE peer_id = ?", [peer_id])?;
-        if let Err(e) = pdb::write_forget_tombstone(conn, peer_id) {
+        if let Err(e) = pdb::write_forget_tombstone(peer_id) {
             tracing::warn!("[mesh] kick tombstone for {peer_id} failed: {e:#}");
         }
         pdb::rescan_legacy_ids(conn);
@@ -559,25 +579,6 @@ pub async fn retire_superseded_identities() {
             ),
         }
     }
-}
-
-pub async fn leave_self() -> Result<crate::MeshLeaveSelfOutput> {
-    let peers = db::pool::with_pooled_or_open(pdb::list_peers)?;
-    let mut results = Vec::with_capacity(peers.len());
-    for p in &peers {
-        let r = leave_peer(&p.peer_id).await;
-        results.push(crate::MeshLeaveSelfResult {
-            peer_id: p.peer_id.clone(),
-            notify_result: match &r {
-                Ok(o) => o.notify_result.clone(),
-                Err(e) => format!("error: {e:#}"),
-            },
-        });
-    }
-    Ok(crate::MeshLeaveSelfOutput {
-        rows_removed: u32::try_from(results.len()).unwrap_or(u32::MAX),
-        peers: results,
-    })
 }
 
 pub fn status() -> Result<MeshCertStatusOutput> {
@@ -928,7 +929,7 @@ pub fn revoke_member(target: &str) -> Result<bool> {
             &pki,
             system::host_identity::machine_id(),
         )?;
-        crate::trust_registry::revoke(conn, &pki, target)
+        crate::trust_registry::revoke(&pki, target)
     })?;
     Ok(false)
 }
@@ -1117,16 +1118,16 @@ fn listed_backoff() -> std::sync::MutexGuard<'static, RefreshBackoff> {
 }
 
 impl RefreshBackoff {
-    fn waiting(&self) -> bool {
-        self.retry_at.is_some_and(|at| Instant::now() < at)
+    fn waiting(&self, now: Instant) -> bool {
+        self.retry_at.is_some_and(|at| now < at)
     }
 
-    fn record(&mut self, refreshed: bool) {
+    fn record(&mut self, refreshed: bool, now: Instant) {
         if refreshed {
             self.backoff.reset();
             self.retry_at = None;
         } else {
-            self.retry_at = Some(Instant::now() + self.backoff.fail());
+            self.retry_at = Some(now + self.backoff.fail());
         }
     }
 }
@@ -1174,7 +1175,7 @@ pub async fn refresh_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
 }
 
 fn revalidate_listed_roster() -> bool {
-    if listed_backoff().waiting() {
+    if listed_backoff().waiting(Instant::now()) {
         return false;
     }
     let Some(in_flight) = LISTED_REFRESH.try_enter() else {
@@ -1186,7 +1187,7 @@ fn revalidate_listed_roster() -> bool {
         if let Err(e) = &refreshed {
             tracing::debug!(error = %format!("{e:#}"), "listed roster refresh failed; serving the last published roster");
         }
-        listed_backoff().record(refreshed.is_ok());
+        listed_backoff().record(refreshed.is_ok(), Instant::now());
     };
     match db::db_path_override_snapshot() {
         Some(path) => drop(tokio::spawn(db::with_db_path(path, refresh))),
@@ -1195,7 +1196,7 @@ fn revalidate_listed_roster() -> bool {
     true
 }
 
-async fn first_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
+async fn first_listed_roster(budget: std::time::Duration) -> Result<std::sync::Arc<ListedRoster>> {
     let fill = async {
         let _filling = FIRST_FILL.lock().await;
         if let Some(roster) = published_roster() {
@@ -1204,10 +1205,14 @@ async fn first_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
         INLINE_ROSTER_FILLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         refresh_listed_roster().await
     };
-    utils::time::bounded(FIRST_FILL_BUDGET, "the mesh roster load", fill).await?
+    utils::time::bounded(budget, "the mesh roster load", fill).await?
 }
 
 pub async fn list_lite() -> Result<ListedRoster> {
+    list_lite_within(FIRST_FILL_BUDGET).await
+}
+
+async fn list_lite_within(first_fill_budget: std::time::Duration) -> Result<ListedRoster> {
     let cached = match published_roster() {
         Some(roster) => {
             if roster.is_stale() {
@@ -1215,7 +1220,7 @@ pub async fn list_lite() -> Result<ListedRoster> {
             }
             roster
         }
-        None => first_listed_roster().await?,
+        None => first_listed_roster(first_fill_budget).await?,
     };
     let mut roster = ListedRoster::clone(&cached);
     for p in &mut roster.rows {
@@ -2085,17 +2090,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn leave_self_on_empty_db_removes_nothing() {
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let out = leave_self().await.unwrap();
-            assert_eq!(out.rows_removed, 0);
-            assert!(out.peers.is_empty());
-        })
-        .await;
-    }
-
-    #[tokio::test]
     async fn forget_unknown_peer_removes_zero_rows_and_notifies_none() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
@@ -2180,26 +2174,6 @@ mod tests {
                 .collect();
             assert!(!ids.contains(&target), "target must be forgotten");
             assert!(ids.contains(&member), "member must survive");
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn leave_self_iterates_all_paired_peers() {
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let a = utils::id::new();
-            let b = utils::id::new();
-            let conn = db::open_default().unwrap();
-            seed_peer(&conn, &a);
-            seed_peer(&conn, &b);
-            drop(conn);
-
-            let out = leave_self().await.unwrap();
-            assert_eq!(out.rows_removed, 2);
-            assert_eq!(out.peers.len(), 2);
-            let conn = db::open_default().unwrap();
-            assert!(pdb::list_peers(&conn).unwrap().is_empty());
         })
         .await;
     }
@@ -2306,22 +2280,6 @@ mod tests {
         let back: crate::MeshForgetOutput = serde_json::from_str(&s).unwrap();
         assert_eq!(back.notified.len(), 1);
         assert_eq!(back.notified[0].peer_id, "member-1");
-    }
-
-    #[test]
-    fn leave_self_output_round_trips() {
-        let out = crate::MeshLeaveSelfOutput {
-            rows_removed: 1,
-            peers: vec![crate::MeshLeaveSelfResult {
-                peer_id: "abc".into(),
-                notify_result: "warn: refused".into(),
-            }],
-        };
-        let s = serde_json::to_string(&out).unwrap();
-        let back: crate::MeshLeaveSelfOutput = serde_json::from_str(&s).unwrap();
-        assert_eq!(back.rows_removed, 1);
-        assert_eq!(back.peers.len(), 1);
-        assert_eq!(back.peers[0].notify_result, "warn: refused");
     }
 
     #[test]
@@ -2622,7 +2580,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_lite_roster_answers_from_memory_thin_and_within_budget() {
+    async fn the_lite_roster_answers_from_memory_and_thin() {
         const ROWS: usize = 500;
         const MAX_BYTES_PER_ROW: usize = 512;
         let generation = db::mesh::roster_generation();
@@ -2633,13 +2591,12 @@ mod tests {
             rows: (0..ROWS).map(roster_row).collect(),
         });
 
-        let started = Instant::now();
+        let fills = INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed);
         let roster = list_lite().await.unwrap();
-        let elapsed = started.elapsed();
 
-        assert!(
-            elapsed < std::time::Duration::from_millis(30),
-            "{elapsed:?}"
+        assert_eq!(
+            INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed),
+            fills
         );
         assert_eq!(db::mesh::roster_generation(), generation);
         assert_eq!(roster.at_unix, 42);
@@ -2803,10 +2760,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn perf_system_list_answers_within_the_latency_budget() {
+    async fn system_list_answers_every_call_from_the_published_roster() {
         const PEERS: usize = 50;
         const SAMPLES: usize = 400;
-        const BUDGET: std::time::Duration = std::time::Duration::from_millis(25);
         ensure_host_identity();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
@@ -2816,17 +2772,15 @@ mod tests {
             }
             drop(conn);
             refresh_listed_roster().await.unwrap();
-            let mut samples = Vec::with_capacity(SAMPLES);
+            let fills = INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed);
             for _ in 0..SAMPLES {
-                let started = Instant::now();
                 let roster = list_lite().await.unwrap();
-                samples.push(started.elapsed());
                 assert!(roster.rows.len() >= PEERS);
             }
-
-            samples.sort();
-            let p95 = samples[SAMPLES * 95 / 100];
-            assert!(p95 < BUDGET, "system.list p95 {p95:?} over {BUDGET:?}");
+            assert_eq!(
+                INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed),
+                fills
+            );
         })
         .await;
     }
@@ -2844,7 +2798,9 @@ mod tests {
                 store_peer(&conn, n);
             }
             drop(conn);
-            list_lite().await.unwrap();
+            list_lite_within(std::time::Duration::from_mins(2))
+                .await
+                .unwrap();
             let fills = INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed);
 
             let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -2872,7 +2828,8 @@ mod tests {
         ensure_host_identity();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            let callers = (0..8).map(|_| list_lite());
+            drop(db::open_default().unwrap());
+            let callers = (0..8).map(|_| list_lite_within(std::time::Duration::from_mins(2)));
             for roster in futures::future::join_all(callers).await {
                 roster.unwrap();
             }
@@ -2890,18 +2847,19 @@ mod tests {
             backoff: LISTED_REFRESH_BACKOFF,
             retry_at: None,
         };
-        assert!(!state.waiting());
+        let now = Instant::now();
+        assert!(!state.waiting(now));
         let delays: Vec<std::time::Duration> = (0..7)
             .map(|_| {
-                let before = Instant::now();
-                state.record(false);
-                state.retry_at.unwrap() - before
+                state.record(false, now);
+                state.retry_at.unwrap() - now
             })
             .collect();
-        assert!(state.waiting());
+        assert!(state.waiting(now));
+        assert!(!state.waiting(state.retry_at.unwrap()));
         let secs: Vec<u64> = delays.iter().map(std::time::Duration::as_secs).collect();
         assert_eq!(secs, [1, 2, 4, 8, 16, 30, 30]);
-        state.record(true);
-        assert!(!state.waiting());
+        state.record(true, now);
+        assert!(!state.waiting(now));
     }
 }

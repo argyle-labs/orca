@@ -1,12 +1,13 @@
 use anyhow::Result;
 use contract::api::{Finding, Health, HealthState, Mutation, parse_json};
+use contract::diagnostics::finding;
 use contract::network::PeerKind;
 use contract::patch::Apply;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
 use contract::resource::{ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, Watchable};
 use contract::route::{self, RealizeOutcome, RealizeTarget, RouteCapabilities, RouteError};
-use contract::{OrcaError, ToolCtx};
+use contract::{OrcaError, Severity, ToolCtx};
 use utils::BoxFuture;
 use utils::id::Id;
 use utils::json::JsonRpcValue;
@@ -154,7 +155,7 @@ pub struct RouteKey {
 
 impl Watchable for WorkloadRoute {
     fn changes() -> Box<dyn ChangeFeed> {
-        db::replicate::changes(&["endpoints"])
+        db::changes::changes(&["endpoints"])
     }
 }
 
@@ -512,52 +513,54 @@ impl WorkloadRoute {
         let unrealized = self
             .names()
             .filter(|(kind, _)| !realizers.supports(kind.as_str()))
-            .map(|(kind, value)| Finding {
-                id: format!("route.unrealized.{}", kind.as_str()),
-                cause: format!(
-                    "No plugin realizes {} routes, so `{value}` is not published.",
-                    kind.label()
-                ),
-                remediation: vec![
-                    ManualSteps::new("No installed plugin publishes this kind of name")
-                        .step(
-                            "Install a realizer",
-                            "Install a plugin that publishes this kind of name, such as a DNS or proxy plugin.",
-                        )
-                        .into(),
-                ],
-                dismissed: false,
+            .map(|(kind, value)| {
+                finding(
+                    "unrealized",
+                    kind.as_str(),
+                    Severity::Warn,
+                    format!(
+                        "No plugin realizes {} routes, so `{value}` is not published.",
+                        kind.label()
+                    ),
+                    "",
+                )
+                .fix(ManualSteps::new("No installed plugin publishes this kind of name").step(
+                    "Install a realizer",
+                    "Install a plugin that publishes this kind of name, such as a DNS or proxy plugin.",
+                ))
             });
-        let no_upstream = (self.publishes() && self.lan.is_none()).then(|| Finding {
-            id: "route.no_upstream".to_owned(),
-            cause: "The route has names but no LAN address to point them at.".to_owned(),
-            remediation: vec![
-                ManualSteps::new("orca does not know where this workload listens")
-                    .step(
-                        "Set the LAN address",
-                        format!("orca routes patch --id {} --lan HOST", self.id),
-                    )
-                    .into(),
-            ],
-            dismissed: false,
+        let no_upstream = (self.publishes() && self.lan.is_none()).then(|| {
+            finding(
+                "no-upstream",
+                self.id.to_string(),
+                Severity::Warn,
+                "The route has names but no LAN address to point them at.",
+                "",
+            )
+            .fix(
+                ManualSteps::new("orca does not know where this workload listens").step(
+                    "Set the LAN address",
+                    format!("orca routes patch --id {} --lan HOST", self.id),
+                ),
+            )
         });
         let findings: Vec<Finding> = unrealized.chain(no_upstream).collect();
         self.with_findings(findings)
     }
 
     fn with_failures(self, outcomes: &[RealizeOutcome]) -> Self {
-        let failed = outcomes.iter().filter(|o| !o.ok).map(|o| Finding {
-            id: format!("route.realize.{}", o.provider),
-            cause: format!("`{}` could not apply the route: {}", o.provider, o.detail),
-            remediation: vec![
-                ManualSteps::new("The realizer refused the change")
-                    .step(
-                        "Retry the route",
-                        format!("orca routes patch --id {} --dry-run", self.id),
-                    )
-                    .into(),
-            ],
-            dismissed: false,
+        let failed = outcomes.iter().filter(|o| !o.ok).map(|o| {
+            finding(
+                "realize-failed",
+                o.provider.clone(),
+                Severity::Crit,
+                format!("`{}` could not apply the route: {}", o.provider, o.detail),
+                "",
+            )
+            .fix(ManualSteps::new("The realizer refused the change").step(
+                "Retry the route",
+                format!("orca routes patch --id {} --dry-run", self.id),
+            ))
         });
         let findings: Vec<Finding> = self
             .health
@@ -841,13 +844,13 @@ mod tests {
                     .unwrap(),
             );
             assert_eq!(route.health.state, HealthState::Degraded);
-            let ids: Vec<&str> = route
+            let subjects: Vec<&str> = route
                 .health
                 .findings
                 .iter()
-                .map(|f| f.id.as_str())
+                .map(|f| f.subject.as_str())
                 .collect();
-            assert_eq!(ids, vec!["route.unrealized.public_fqdn"]);
+            assert_eq!(subjects, vec!["public_fqdn"]);
             assert!(!route.health.findings[0].remediation.is_empty());
             clear(&["dns"]);
         });

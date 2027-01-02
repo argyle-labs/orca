@@ -121,6 +121,8 @@ fn raise_notification(dry_run: bool, summary: &[String]) {
     let input = RaiseInput {
         key: NOTIFY_KEY.to_owned(),
         source: NOTIFY_SOURCE.to_owned(),
+        kind: String::new(),
+        subject: String::new(),
         source_ref: None,
         severity: Severity::Warn,
         actionable: dry_run,
@@ -140,12 +142,12 @@ async fn tick() -> anyhow::Result<()> {
         debug!("[containers.reconcile] no runtime adapters registered; skipping tick");
         return Ok(());
     }
-    let policy = db::pool::with_pooled_or_open(|conn| {
-        Ok(remediation::policy(conn).unwrap_or_else(|e| {
-            warn!("[containers.reconcile] could not read remediation policy ({e}); defaulting to notify");
-            RemediationPolicy::default()
-        }))
-    })?;
+    let policy = remediation::policy().unwrap_or_else(|e| {
+        warn!(
+            "[containers.reconcile] could not read remediation policy ({e}); defaulting to notify"
+        );
+        RemediationPolicy::default()
+    });
     let breaker_store = reconciler::default_breaker_store();
     let out = reconcile_pass(policy, adapters, breaker_store.as_ref()).await;
 
@@ -255,6 +257,7 @@ mod tests {
             restart_count: 0,
             exit_code: None,
             startup: None,
+            security: container_runtime::ContainerSecurity::default(),
         }
     }
 

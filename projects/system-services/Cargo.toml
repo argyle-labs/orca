@@ -10,6 +10,7 @@ name = "system_services"
 path = "src/lib.rs"
 
 [dependencies]
+settings = { workspace = true }
 system = { workspace = true }
 clap = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }

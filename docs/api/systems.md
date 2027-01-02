@@ -235,6 +235,7 @@ Delete systems; `dryRun` returns the plan.
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
 | `id` | query | `string (uuid)` | yes |  |
+| `wipe` | query | `LeaveWipe or null` | no | `secrets` also wipes the secrets; `all` also wipes every plugin and credential table. |
 | `mesh` | query | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `dryRun` | query | `boolean` | no |  |
 
@@ -444,6 +445,39 @@ Record one of the crontab of systems by `id`.
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
+### `systems_discovered_list`
+
+List the discovered of one of systems by `id`, paged.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/systems/{id}/discovered` | `systems_discovered_list` | — |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `id` | query | `string (uuid)` | yes |  |
+| `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
+
+#### Response 200 (`Page_for_MeshDiscoveryRowDto`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
+| `items` | `MeshDiscoveryRowDto[]` | yes | Rows for this page (already limited to the effective page size). |
+| `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
+| `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
 ### `systems_forget_create`
 
 Record one of the forget of systems by `id`.
@@ -553,6 +587,42 @@ Record one of the grant of systems by `id`.
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
+### `systems_init_create`
+
+Record one of the init of systems by `id`.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/init` | `systems_init_create` | — |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`PostArgs_for_SystemKey_and_Singleton`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string (uuid)` | yes |  |
+
+#### Response 200 (`Mutation_for_MeshFounding`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `MeshFounding` | no | A mesh founded on this system: its id, and this system as the first secure member. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
 ### `systems_join_token_create`
 
 Record one of the join_token of systems by `id`.
@@ -581,6 +651,76 @@ Record one of the join_token of systems by `id`.
 | `kind` | `"applied"` | no |  |
 | `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
 | `value` | `MeshUpdateOutput` | no | Tagged result of `system.mesh.update`, one variant per action. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
+### `systems_migrate-runtime_create`
+
+Record one of the migrate-runtime of systems by `id`.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/migrate-runtime` | `systems_migrate-runtime_create` | step-up |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`PostArgs_for_SystemKey_and_MigrateRuntimeArgs`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string (uuid)` | yes |  |
+| `runtime` | `RuntimeKind` | yes | Which container runtime backs an adapter / container row. `RuntimeKind` is the single discriminator the reconciler keys on when it picks a remediation primitive (e.g. `docker start` vs `pct start` vs `machinectl start`). Adding a new runtime in the future means adding a variant here, implementing [`RuntimeAdapter`] for it, and teaching [`detect_available_runtimes`] to probe for it. One of: `docker`, `lxc`, `podman`, `nspawn`. |
+
+#### Response 200 (`Mutation_for_HardeningApplied`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `HardeningApplied` | no | What an approved hardening change did on each step. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
+### `systems_offers_list`
+
+List the offers of one of systems by `id`, paged.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/systems/{id}/offers` | `systems_offers_list` | — |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `id` | query | `string (uuid)` | yes |  |
+| `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
+
+#### Response 200 (`Page_for_MeshPendingOfferDto`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
+| `items` | `MeshPendingOfferDto[]` | yes | Rows for this page (already limited to the effective page size). |
+| `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
+| `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
 
 #### Errors
 
@@ -1281,42 +1421,6 @@ List the status of one of systems by `id`, paged.
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
-### `systems_sync_create`
-
-Record one of the sync of systems by `id`.
-
-| Method | Path | Operation | Needs |
-|---|---|---|---|
-| `POST` | `/v1/systems/{id}/sync` | `systems_sync_create` | — |
-
-#### Parameters
-
-| Name | In | Type | Required | Description |
-|---|---|---|---|---|
-| `id` | path | `string` | yes |  |
-| `dryRun` | query | `boolean` | no |  |
-
-#### Request (`PostArgs_for_SystemKey_and_Singleton`)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string (uuid)` | yes |  |
-
-#### Response 200 (`Mutation_for_MeshUpdateOutput`)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `"applied"` | no |  |
-| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
-| `value` | `MeshUpdateOutput` | no | Tagged result of `system.mesh.update`, one variant per action. |
-
-#### Errors
-
-| Status | Description | Type |
-|---|---|---|
-| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
-| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
-
 ### `systems_unpin_create`
 
 Record one of the unpin of systems by `id`.
@@ -1557,14 +1661,25 @@ Result of [`system_fetch_release_asset`]. `asset_b64` is base64-STANDARD of the 
 
 ### `Finding`
 
-Something about a resource that needs attention, with its cause and the actions that resolve it.
+One diagnosed condition, deduplicated by `(source, kind, subject)`. Stored as an alert that resolves in place once the condition clears.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cause` | `string` | yes |  |
-| `dismissed` | `boolean` | no | Dismissed by an operator; dismissing is a PATCH on the resource. |
-| `id` | `string` | yes |  |
-| `remediation` | `Remediation[]` | no |  |
+| `detail` | `string` | no |  |
+| `kind` | `FindingKind` | yes | What is wrong; one of the kinds its source declared. |
+| `remediation` | `Remediation[]` | no | The ways out. An automatic one is applied by planning its tool and applying the plan with `activities.patch`. |
+| `severity` | `DiagnosticSeverity` | yes | How serious a [`Finding`] is. Ordered least→most severe. One of: `ok`, `info`, `warn`, `crit`. |
+| `source` | `string` | no |  |
+| `subject` | `string` | yes |  |
+
+### `HardeningApplied`
+
+What an approved hardening change did on each step.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `steps` | `HardenOutcome[]` | no |  |
 
 ### `LeafCertState`
 
@@ -1612,6 +1727,21 @@ Result of `system.join`: the membership accept payload.
 | `meshId` | `string` | no |  |
 | `secure` | `boolean` | no |  |
 
+### `MeshDiscoveryRowDto`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `addr` | `string` | yes |  |
+| `can_invite` | `boolean` | yes |  |
+| `candidate_id` | `string or null` | no | The UUIDv7 this host minted for the discovered candidate when it first saw it; the id to join it by when it advertises none. Absent from a daemon that predates candidate ids. |
+| `discovery_state` | `string` | yes | mDNS-advertised membership: `"unclaimed"` or `"mesh:<mesh_id>"`. Named `discovery_state` (not `state`) so it doesn't collide with the `#[serde(tag = "state")]` discriminant on [`MeshMember`], which would otherwise clobber the `"discovered"` tag and break state filtering. |
+| `first_seen_at` | `integer (int64)` | yes |  |
+| `hostname` | `string` | yes |  |
+| `id` | `string or null` | no | The discovered system's id, when it advertises one. |
+| `last_seen_at` | `integer (int64)` | yes |  |
+| `port` | `integer (uint16)` | yes |  |
+| `pubkey_fp` | `string` | yes |  |
+
 ### `MeshForgetOutput`
 
 | Field | Type | Required | Description |
@@ -1620,6 +1750,16 @@ Result of `system.join`: the membership accept payload.
 | `peerId` | `string` | yes |  |
 | `rowsRemoved` | `integer (uint32)` | yes | Rows deleted on THIS host across mesh_peers/mesh_discovery/offers. |
 
+### `MeshFounding`
+
+A mesh founded on this system: its id, and this system as the first secure member.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `founder` | `string` | yes |  |
+| `hostname` | `string` | yes |  |
+| `meshId` | `string` | yes |  |
+
 ### `MeshInstanceAddress`
 
 | Field | Type | Required | Description |
@@ -1627,6 +1767,22 @@ Result of `system.join`: the membership accept payload.
 | `kind` | `string` | yes |  |
 | `kind_label` | `string` | yes |  |
 | `value` | `string` | yes |  |
+
+### `MeshPendingOfferDto`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `created_at` | `integer (int64)` | yes |  |
+| `direction` | `string` | yes |  |
+| `expires_at` | `integer (int64)` | yes |  |
+| `inviter_peer_id` | `string or null` | no |  |
+| `mesh_id` | `string or null` | no |  |
+| `offer_id` | `string` | yes |  |
+| `peer_addr` | `string` | yes |  |
+| `peer_hostname` | `string` | yes |  |
+| `peer_port` | `integer (uint16)` | yes |  |
+| `peer_pubkey_fp` | `string` | yes |  |
+| `ttl_secs` | `integer (int64)` | yes |  |
 
 ### `MeshPortStatus`
 
@@ -1691,7 +1847,6 @@ Tagged result of `system.mesh.update`, one variant per action.
 | `inviterPort` | `integer (uint16)` | no |  |
 | `meshId` | `string` | no |  |
 | `peer_id` | `string` | no |  |
-| `peers` | `PeerSyncReport[]` | no |  |
 | `require_bound` | `boolean` | no |  |
 | `rowsRemoved` | `integer (uint32)` | no | Rows removed from `mesh_pending_offers`. |
 | `secure` | `boolean` | no |  |

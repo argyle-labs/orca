@@ -142,15 +142,15 @@ fn caller_name(ctx: &ToolCtx) -> String {
 }
 
 pub(crate) fn load(id: &Id) -> Result<Account> {
-    db::pool::Db::process().read(|c| store::require(c, id))
+    store::require(id)
 }
 
-fn insert_foreign_holder(c: &db::Conn, holder: &AccountHolder) -> Result<()> {
-    let account = store::require(c, &holder.account_id)?;
+fn insert_foreign_holder(holder: &AccountHolder) -> Result<()> {
+    let account = store::require(&holder.account_id)?;
     if account.unit_id == holder.consumer_unit_id {
         bail!("the owning unit cannot also hold its own account");
     }
-    store::insert_holder(c, holder)
+    store::insert_holder(holder)
 }
 
 fn now() -> utils::time::Timestamp {
@@ -171,7 +171,7 @@ pub(crate) fn audit_failure<T>(
 }
 
 async fn scrub_for(secret_ref: &str) -> Scrub {
-    match crate::secrets::get_secret(secret_ref).await {
+    match crate::secrets::get_secret(secret_ref, None).await {
         Ok((_, value)) => Scrub::of([&value]),
         Err(_) => Scrub::of([]),
     }
@@ -243,23 +243,24 @@ async fn create(draft: AccountDraft) -> Result<Account> {
         updated_at: created_at,
         owner_user_id: draft.owner_user_id,
     };
-    db::pool::Db::process().tx(|c| {
-        secrets::ensure_write_allowed(c, &account.secret_ref)?;
-        if secrets::get(c, &account.secret_ref)?.is_none() {
-            bail!("no secret named '{}'", account.secret_ref);
-        }
-        if let Some(clash) =
-            store::conflict(c, &account.unit_id, &account.name, &account.secret_ref)?
+    db::table::in_transaction(|_| {
+        db::pool::Db::process()
+            .read(|c| {
+                secrets::ensure_write_allowed(c, &account.secret_ref)?;
+                secrets::get(c, &account.secret_ref)
+            })?
+            .ok_or_else(|| anyhow!("no secret named '{}'", account.secret_ref))?;
+        if let Some(clash) = store::conflict(&account.unit_id, &account.name, &account.secret_ref)?
         {
             bail!(clash);
         }
-        store::insert(c, &account)
+        store::insert(&account)
     })?;
     if !account.managed {
         return Ok(account);
     }
     let created = async {
-        let (_, value) = crate::secrets::get_secret(&account.secret_ref).await?;
+        let (_, value) = crate::secrets::get_secret(&account.secret_ref, None).await?;
         let scrub = Scrub::of([&value]);
         rotate::provider_named(&account.provider)?
             .create(CreateRequest {
@@ -274,7 +275,7 @@ async fn create(draft: AccountDraft) -> Result<Account> {
     }
     .await;
     if let Err(e) = created {
-        return match db::pool::Db::process().write(|c| store::delete(c, &account.id)) {
+        return match store::delete(&account.id) {
             Ok(_) => Err(e),
             Err(db) => Err(anyhow!(
                 "{e:#}; the pending account record {} could not be removed: {db:#}",
@@ -284,15 +285,13 @@ async fn create(draft: AccountDraft) -> Result<Account> {
     }
     account.state = AccountState::Active;
     account.updated_at = now();
-    db::pool::Db::process()
-        .write(|c| store::update(c, &account))
-        .map_err(|e| {
-            anyhow!(
-                "the account was created on unit {} but its orca record {} is still pending: {e:#}",
-                account.unit_id,
-                account.id
-            )
-        })?;
+    store::update(&account).map_err(|e| {
+        anyhow!(
+            "the account was created on unit {} but its orca record {} is still pending: {e:#}",
+            account.unit_id,
+            account.id
+        )
+    })?;
     Ok(account)
 }
 
@@ -338,30 +337,24 @@ async fn update(id: &Id, changes: AccountChanges, ctx: &ToolCtx) -> Result<Accou
         tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account.id, owner_from = ?owner_from, owner_to = ?account.owner_user_id, "account owner change");
     }
     account.updated_at = now();
-    db::pool::Db::process()
-        .write(|c| store::update(c, &account))
-        .map_err(|e| {
-            if applied_on_unit {
-                anyhow!(
-                    "unit {} was updated but the orca record for account {} was not: {e:#}",
-                    account.unit_id,
-                    account.id
-                )
-            } else {
-                e
-            }
-        })?;
+    store::update(&account).map_err(|e| {
+        if applied_on_unit {
+            anyhow!(
+                "unit {} was updated but the orca record for account {} was not: {e:#}",
+                account.unit_id,
+                account.id
+            )
+        } else {
+            e
+        }
+    })?;
     Ok(account)
 }
 
 async fn delete(id: &Id) -> Result<Account> {
     let account = load(id)?;
-    let (holders, running) = db::pool::Db::process().read(|c| {
-        Ok((
-            store::holders_of(c, &account.id)?,
-            store::running_rotation(c, &account.id)?,
-        ))
-    })?;
+    let holders = store::holders_of(&account.id)?;
+    let running = store::running_rotation(&account.id)?;
     if let Some(r) = running {
         bail!(
             "account {} has an unfinished rotation {}; recover it first",
@@ -395,27 +388,24 @@ async fn delete(id: &Id) -> Result<Account> {
             .await
             .map_err(|e| anyhow!(scrub.error(&e)))?;
     }
-    db::pool::Db::process()
-        .write(|c| store::delete(c, &account.id))
-        .map_err(|e| {
-            if account.managed {
-                anyhow!(
-                    "account {} was deleted from unit {} but its orca record remains: {e:#}",
-                    account.id,
-                    account.unit_id
-                )
-            } else {
-                e
-            }
-        })?;
+    store::delete(&account.id).map_err(|e| {
+        if account.managed {
+            anyhow!(
+                "account {} was deleted from unit {} but its orca record remains: {e:#}",
+                account.id,
+                account.unit_id
+            )
+        } else {
+            e
+        }
+    })?;
     Ok(account)
 }
 
 impl ResourceStore<Self> for Account {
     fn all(_ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
         Box::pin(async {
-            let accounts = db::pool::Db::process()
-                .read(|c| store::list(c, &store::AccountFilter::default()))?;
+            let accounts = store::list(&store::AccountFilter::default())?;
             Ok((accounts, Vec::new()))
         })
     }
@@ -616,7 +606,7 @@ impl SubResource for AccountBind {
                     setting: setting.to_string(),
                     created_at: now(),
                 };
-                db::pool::Db::process().tx(|c| insert_foreign_holder(c, &holder))?;
+                db::table::in_transaction(|_| insert_foreign_holder(&holder))?;
                 Ok(holder)
             }
             .await;
@@ -653,8 +643,7 @@ impl SubResource for AccountUnbind {
                     )],
                 ));
             }
-            let deleted = db::pool::Db::process()
-                .write(|c| store::delete_holder(c, &key.id, &body.consumer_unit_id, &body.setting));
+            let deleted = store::delete_holder(&key.id, &body.consumer_unit_id, &body.setting);
             let deleted = audit_failure(ctx, "account holder delete", key.id.as_str(), deleted)?;
             tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %key.id, unit_id = %body.consumer_unit_id, setting = %body.setting, deleted, "account holder delete");
             Ok(Mutation::Applied {
@@ -674,7 +663,7 @@ impl SubList for AccountHolders {
         _ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Page<AccountHolder>>> {
         Box::pin(async move {
-            let holders = db::pool::Db::process().read(|c| store::holders_of(c, &key.id))?;
+            let holders = store::holders_of(&key.id)?;
             Ok(Page::from_slice(holders, &page))
         })
     }
@@ -690,7 +679,7 @@ impl SubList for AccountRotations {
         _ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Page<Rotation>>> {
         Box::pin(async move {
-            let rotations = db::pool::Db::process().read(|c| store::rotations_of(c, &key.id))?;
+            let rotations = store::rotations_of(&key.id)?;
             Ok(Page::from_slice(rotations, &page))
         })
     }

@@ -15,7 +15,7 @@ The per-resource reference is generated in [`docs/cli/`](cli/). `orca --help`
 and `orca <resource> --help` always match the running build.
 
 Commands removed or renamed by the `/v1` cutover are in
-[api-cutover-gaps/README.md](dev/api-cutover-gaps/README.md).
+api-cutover-gaps/README.md.
 
 ## Output
 
@@ -31,21 +31,8 @@ local daemon only.
 
 ## Local commands
 
-| Command | What |
-|---|---|
-| `orca` | print help |
-| `orca serve` | web UI + REST + MCP-over-HTTP on `:12000` / `:12443` |
-| `orca mcp-serve` | MCP stdio server; resource tools call the daemon over `/v1` |
-| `orca daemon` | run the orca daemon in the foreground (SIGUSR1 park / SIGUSR2 reclaim) |
-| `orca dev` | isolated dev daemon from the working checkout |
-| `orca dev-serve` | serve a locally built linux binary for fleet hot-reload |
-| `orca install` | install orca on this host: binary, PKI, agent hosts, daemon supervisor |
-| `orca uninstall` | uninstall orca from this host (`--action kill` reaps stale processes) |
-| `orca mesh` | mesh bootstrap, pairing and trust on this host |
-| `orca hook` | handlers invoked by agent host hooks |
-| `orca openapi emit` | print orca's OpenAPI 3 spec to stdout |
-| `orca admin` | local-only user recovery and privileged appliers (never exposed over REST/MCP) |
-| `orca secrets inject` / `orca secrets run` | resolve secret references into a file or a child's environment |
+Process entrypoints and host bootstrap (`serve`, `daemon`, `install`, `mesh`, `docs` and the rest) are
+listed with their flags in the generated [CLI reference](cli/index.md).
 
 An unknown first argument fails with `unknown command '<name>'`. Plugins add no
 CLI commands.

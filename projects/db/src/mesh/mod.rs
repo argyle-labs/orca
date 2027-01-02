@@ -22,7 +22,7 @@ pub fn roster_generation() -> u64 {
 
 pub fn roster_written() {
     ROSTER_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    crate::replicate::announce("mesh_peers");
+    crate::changes::announce("mesh_peers");
 }
 
 pub(crate) fn watch_roster_writes(conn: &mut Connection) {

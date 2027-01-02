@@ -1,5 +1,8 @@
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use contract::OrcaError;
+use db::Conn;
+use db::consistent::{Consistent, WriteOutcome};
+use db::table::{Tx, Where};
 
 #[orca::object(no_schema, eq, verbatim)]
 pub struct User {
@@ -26,8 +29,10 @@ pub struct UserAuth {
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, table = "users", lww = "updated_at", unique = "username_lower", peer_writable = "email", peer_delete = peer_may_delete, verify = peer_row_username_is_valid),
+    replicate(crate = ::orca, tier = "consistent", table = "users", mutable = "password_hash,role,password_updated_at,updated_at,email,disabled", unique = "username_lower", verify = user_holds, delete = "verified")
 )]
+#[derive(orca::SqlRow)]
+#[sql(table = "users", key = "id")]
 pub struct ReplicaUser {
     pub id: String,
     pub username: String,
@@ -43,6 +48,8 @@ pub struct ReplicaUser {
     #[orca(default)]
     pub user_handle: Option<Vec<u8>>,
 }
+
+type Users = Consistent<ReplicaUser>;
 
 pub const NO_LOCAL_PASSWORD: &str = "!";
 
@@ -67,7 +74,11 @@ impl std::fmt::Debug for NewUser<'_> {
     }
 }
 
-pub fn insert(conn: &Connection, user: &NewUser<'_>) -> Result<User> {
+pub fn insert(conn: &Conn, user: &NewUser<'_>) -> Result<User> {
+    insert_with_email(conn, user, None)
+}
+
+pub fn insert_with_email(conn: &Conn, user: &NewUser<'_>, email: Option<&str>) -> Result<User> {
     let NewUser {
         id,
         username,
@@ -79,75 +90,109 @@ pub fn insert(conn: &Connection, user: &NewUser<'_>) -> Result<User> {
         is_valid_username(username),
         "username may use only letters, digits, '.', '_' and '-'"
     );
-    let username_lower = username.to_lowercase();
-    conn.execute(
-        "INSERT INTO users
-            (id, username, username_lower, password_hash, role,
-             created_at, password_updated_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?6)",
-        params![id, username, username_lower, password_hash, role, now],
-    )?;
-    db::replication_ops::note_write(
-        conn,
-        "users",
-        "username_lower",
-        &username_lower,
-        utils::time::now_millis_since_epoch(),
-    )?;
-    db::replicate::notify_write("users");
-    Ok(User {
+    if find_auth_by_username(conn, username)?.is_some() {
+        return Err(
+            OrcaError::conflict(format!("a user named `{username}` already exists")).into(),
+        );
+    }
+    plausible(email)?;
+    let handle = db::random::bytes::<32>()?.to_vec();
+    let row = ReplicaUser {
         id: id.to_owned(),
         username: username.to_owned(),
+        username_lower: username.to_lowercase(),
+        password_hash: password_hash.to_owned(),
         role: role.to_owned(),
         created_at: now.to_owned(),
         password_updated_at: now.to_owned(),
-        email: None,
+        updated_at: now.to_owned(),
+        email: email.map(str::to_owned),
         disabled: false,
-    })
-}
-
-pub fn find_by_id(conn: &Connection, id: &str) -> Result<Option<User>> {
-    let r = conn
-        .query_row(
-            "SELECT id, username, role, created_at, password_updated_at, email, disabled
-             FROM users WHERE id = ?1",
-            params![id],
-            row_user,
-        )
-        .optional()?;
-    Ok(r)
-}
-
-pub fn find_auth_by_username(conn: &Connection, username: &str) -> Result<Option<UserAuth>> {
-    let key = username.to_lowercase();
-    let r = conn
-        .query_row(
-            "SELECT id, username, role, password_hash, disabled
-             FROM users WHERE username_lower = ?1",
-            params![key],
-            |r| {
-                Ok(UserAuth {
-                    id: r.get(0)?,
-                    username: r.get(1)?,
-                    role: r.get(2)?,
-                    password_hash: r.get(3)?,
-                    disabled: r.get(4)?,
-                })
-            },
-        )
-        .optional()?;
-    Ok(r)
-}
-
-pub fn set_password_hash(conn: &Connection, id: &str, new_hash: &str, now: &str) -> Result<bool> {
-    let n = conn.execute(
-        "UPDATE users SET password_hash = ?2, password_updated_at = ?3, updated_at = ?3 WHERE id = ?1",
-        params![id, new_hash, now],
-    )?;
-    if n > 0 {
-        db::replicate::notify_write("users");
+        user_handle: Some(handle),
+    };
+    let outcome = Users::insert(&row)?;
+    if outcome == WriteOutcome::Conflict {
+        return Err(OrcaError::conflict(format!(
+            "user `{username}` was not written: its name or id is already in use"
+        ))
+        .into());
     }
-    Ok(n > 0)
+    outcome.require(format_args!("user `{username}`"))?;
+    Ok(public(row))
+}
+
+fn public(row: ReplicaUser) -> User {
+    User {
+        id: row.id,
+        username: row.username,
+        role: row.role,
+        created_at: row.created_at,
+        password_updated_at: row.password_updated_at,
+        email: row.email,
+        disabled: row.disabled,
+    }
+}
+
+fn stored(conn: &Conn, id: &str) -> Result<Option<ReplicaUser>> {
+    Tx::on(conn).get::<ReplicaUser, _>(id)
+}
+
+fn matching(conn: &Conn, filter: &Where<ReplicaUser>) -> Result<Vec<ReplicaUser>> {
+    let mut rows = Tx::on(conn).matching::<ReplicaUser>(filter)?;
+    rows.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    Ok(rows)
+}
+
+fn counted(conn: &Conn, filter: &Where<ReplicaUser>) -> Result<i64> {
+    Ok(i64::try_from(Tx::on(conn).count::<ReplicaUser>(filter)?)?)
+}
+
+fn auth(row: ReplicaUser) -> UserAuth {
+    UserAuth {
+        id: row.id,
+        username: row.username,
+        role: row.role,
+        password_hash: row.password_hash,
+        disabled: row.disabled,
+    }
+}
+
+fn rewrite(
+    conn: &Conn,
+    id: &str,
+    refused: &str,
+    change: impl FnOnce(&mut ReplicaUser),
+) -> Result<bool> {
+    let Some(mut user) = stored(conn, id)? else {
+        return Ok(false);
+    };
+    change(&mut user);
+    match Users::update(&user)? {
+        WriteOutcome::Applied => Ok(true),
+        WriteOutcome::Missing => Ok(false),
+        WriteOutcome::Rejected => anyhow::bail!("{refused}"),
+        outcome @ WriteOutcome::Conflict => {
+            outcome.require(format_args!("user {id}")).map(|()| false)
+        }
+    }
+}
+
+pub fn find_by_id(conn: &Conn, id: &str) -> Result<Option<User>> {
+    Ok(stored(conn, id)?.map(public))
+}
+
+pub fn find_auth_by_username(conn: &Conn, username: &str) -> Result<Option<UserAuth>> {
+    let filter = Where::<ReplicaUser>::new()
+        .is(ReplicaUserColumn::UsernameLower, &username.to_lowercase())?;
+    Ok(matching(conn, &filter)?.into_iter().next().map(auth))
+}
+
+pub fn set_password_hash(conn: &Conn, id: &str, new_hash: &str, now: &str) -> Result<bool> {
+    rewrite(conn, id, "the password was not changed", |user| {
+        new_hash.clone_into(&mut user.password_hash);
+        now.clone_into(&mut user.password_updated_at);
+        now.clone_into(&mut user.updated_at);
+    })
 }
 
 #[must_use]
@@ -166,194 +211,201 @@ pub fn is_plausible_email(s: &str) -> bool {
     !local.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
 }
 
-pub fn set_email(conn: &Connection, id: &str, email: Option<&str>, now: &str) -> Result<bool> {
-    if let Some(addr) = email
-        && !is_plausible_email(addr)
-    {
-        anyhow::bail!("not a plausible email address");
-    }
-    let n = conn.execute(
-        "UPDATE users SET email = ?2, updated_at = ?3 WHERE id = ?1",
-        params![id, email, now],
-    )?;
-    if n > 0 {
-        db::replicate::notify_write("users");
-    }
-    Ok(n > 0)
+fn plausible(email: Option<&str>) -> Result<()> {
+    anyhow::ensure!(
+        email.is_none_or(is_plausible_email),
+        "not a plausible email address"
+    );
+    Ok(())
+}
+
+pub fn set_email(conn: &Conn, id: &str, email: Option<&str>, now: &str) -> Result<bool> {
+    let edit = UserEdit {
+        email: Some(email),
+        ..UserEdit::default()
+    };
+    self::edit(conn, id, &edit, now)
 }
 
 pub const ASSIGNABLE_ROLES: &[&str] = &["read-only", "user", "admin", "super-admin"];
 
-pub fn set_role(conn: &Connection, id: &str, role: &str, now: &str) -> Result<bool> {
-    anyhow::ensure!(
-        ASSIGNABLE_ROLES.contains(&role),
-        "unknown role '{role}': must be one of {}",
-        ASSIGNABLE_ROLES.join(", ")
-    );
-    if role != "super-admin" {
-        let demoting_a_super_admin = conn
-            .query_row(
-                "SELECT role = 'super-admin' FROM users WHERE id = ?1",
-                params![id],
-                |r| r.get::<_, bool>(0),
-            )
-            .optional()?
-            .unwrap_or(false);
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UserEdit<'a> {
+    pub role: Option<&'a str>,
+    pub disabled: Option<bool>,
+    pub email: Option<Option<&'a str>>,
+}
+
+pub fn edit(conn: &Conn, id: &str, edit: &UserEdit<'_>, now: &str) -> Result<bool> {
+    if let Some(role) = edit.role {
         anyhow::ensure!(
-            !demoting_a_super_admin || count_super_admins(conn)? > 1,
-            "refusing to demote the last super-admin on this system"
+            ASSIGNABLE_ROLES.contains(&role),
+            "unknown role '{role}': must be one of {}",
+            ASSIGNABLE_ROLES.join(", ")
         );
     }
-    let n = conn.execute(
-        "UPDATE users SET role = ?2, updated_at = ?3 WHERE id = ?1",
-        params![id, role, now],
-    )?;
-    if n > 0 {
-        db::replicate::notify_write("users");
+    plausible(edit.email.flatten())?;
+    let refused = if edit.disabled == Some(true) {
+        "refusing to disable the last super-admin on this system"
+    } else if edit.role.is_some() {
+        "refusing to demote the last super-admin on this system"
+    } else {
+        "the user was not changed"
+    };
+    rewrite(conn, id, refused, |user| {
+        if let Some(role) = edit.role {
+            role.clone_into(&mut user.role);
+        }
+        if let Some(disabled) = edit.disabled {
+            user.disabled = disabled;
+        }
+        if let Some(email) = edit.email {
+            user.email = email.map(str::to_owned);
+        }
+        now.clone_into(&mut user.updated_at);
+    })
+}
+
+pub fn set_role(conn: &Conn, id: &str, role: &str, now: &str) -> Result<bool> {
+    let edit = UserEdit {
+        role: Some(role),
+        ..UserEdit::default()
+    };
+    self::edit(conn, id, &edit, now)
+}
+
+pub fn set_disabled(conn: &Conn, id: &str, disabled: bool, now: &str) -> Result<bool> {
+    let edit = UserEdit {
+        disabled: Some(disabled),
+        ..UserEdit::default()
+    };
+    self::edit(conn, id, &edit, now)
+}
+
+pub fn count(conn: &Conn) -> Result<i64> {
+    counted(conn, &Where::new())
+}
+
+pub fn count_admins(conn: &Conn) -> Result<i64> {
+    Ok(counted(
+        conn,
+        &Where::<ReplicaUser>::new().is(ReplicaUserColumn::Role, "admin")?,
+    )? + counted(
+        conn,
+        &Where::<ReplicaUser>::new().is(ReplicaUserColumn::Role, "super-admin")?,
+    )?)
+}
+
+pub fn count_super_admins(conn: &Conn) -> Result<i64> {
+    counted(
+        conn,
+        &Where::<ReplicaUser>::new()
+            .is(ReplicaUserColumn::Role, "super-admin")?
+            .is(ReplicaUserColumn::Disabled, &false)?,
+    )
+}
+
+fn is_admin_tier(user: &ReplicaUser) -> bool {
+    matches!(user.role.as_str(), "admin" | "super-admin")
+}
+
+fn is_active_super_admin(user: &ReplicaUser) -> bool {
+    user.role == "super-admin" && !user.disabled
+}
+
+fn user_holds(conn: &Conn, before: Option<&ReplicaUser>, row: Option<&ReplicaUser>) -> bool {
+    match (before, row) {
+        (_, Some(row)) if !username_is_canonical(row) => false,
+        (Some(before), Some(row)) => {
+            !is_active_super_admin(before)
+                || is_active_super_admin(row)
+                || count_super_admins(conn).is_ok_and(|n| n >= 1)
+        }
+        (Some(before), None) => !is_last_of_a_tier(conn, before),
+        (None, _) => true,
     }
-    Ok(n > 0)
 }
 
-pub fn set_disabled(conn: &Connection, id: &str, disabled: bool, now: &str) -> Result<bool> {
-    if disabled {
-        let disabling_a_super_admin = conn
-            .query_row(
-                "SELECT role = 'super-admin' AND disabled = 0 FROM users WHERE id = ?1",
-                params![id],
-                |r| r.get::<_, bool>(0),
-            )
-            .optional()?
-            .unwrap_or(false);
-        anyhow::ensure!(
-            !disabling_a_super_admin || count_super_admins(conn)? > 1,
-            "refusing to disable the last super-admin on this system"
-        );
-    }
-    let n = conn.execute(
-        "UPDATE users SET disabled = ?2, updated_at = ?3 WHERE id = ?1",
-        params![id, disabled, now],
-    )?;
-    if n > 0 {
-        db::replicate::notify_write("users");
-    }
-    Ok(n > 0)
-}
-
-pub fn count(conn: &Connection) -> Result<i64> {
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
-    Ok(n)
-}
-
-pub fn count_admins(conn: &Connection) -> Result<i64> {
-    let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM users WHERE role IN ('admin','super-admin')",
-        [],
-        |r| r.get(0),
-    )?;
-    Ok(n)
-}
-
-pub fn count_super_admins(conn: &Connection) -> Result<i64> {
-    let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM users WHERE role = 'super-admin' AND disabled = 0",
-        [],
-        |r| r.get(0),
-    )?;
-    Ok(n)
-}
-
-fn peer_row_username_is_valid(_conn: &Connection, row: &ReplicaUser) -> bool {
+fn username_is_canonical(row: &ReplicaUser) -> bool {
     is_valid_username(&row.username) && row.username_lower == row.username.to_lowercase()
 }
 
-fn peer_may_delete(conn: &Connection, username_lower: &str) -> bool {
-    conn.query_row(
-        "SELECT (role IN ('admin','super-admin')
-                 AND (SELECT COUNT(*) FROM users WHERE role IN ('admin','super-admin')) <= 1)
-             OR (role = 'super-admin'
-                 AND (SELECT COUNT(*) FROM users WHERE role = 'super-admin') <= 1)
-         FROM users WHERE username_lower = ?1",
-        params![username_lower],
-        |r| r.get::<_, bool>(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .is_some_and(|last_of_a_tier| !last_of_a_tier)
+fn is_last_of_a_tier(conn: &Conn, user: &ReplicaUser) -> bool {
+    let last_admin = is_admin_tier(user) && count_admins(conn).is_ok_and(|n| n <= 1);
+    let last_super_admin =
+        is_active_super_admin(user) && count_super_admins(conn).is_ok_and(|n| n <= 1);
+    last_admin || last_super_admin
 }
 
-pub fn delete_by_id(conn: &Connection, id: &str) -> Result<bool> {
-    let username_lower: Option<String> = conn
-        .query_row(
-            "SELECT username_lower FROM users WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let n = conn.execute("DELETE FROM users WHERE id = ?1", params![id])?;
-    if n > 0 {
-        if let Some(key) = username_lower {
-            db::replication_ops::note_delete(
-                conn,
-                "users",
-                "username_lower",
-                &key,
-                utils::time::now_millis_since_epoch(),
-            )?;
-        }
-        db::replicate::notify_write("users");
+pub fn delete_by_id(conn: &Conn, id: &str) -> Result<bool> {
+    if stored(conn, id)?.is_none() {
+        return Ok(false);
     }
-    Ok(n > 0)
+    match Users::delete(id)? {
+        WriteOutcome::Applied => Ok(true),
+        WriteOutcome::Missing => Ok(false),
+        WriteOutcome::Rejected => {
+            anyhow::bail!("refusing to delete the last admin on this system")
+        }
+        outcome @ WriteOutcome::Conflict => {
+            outcome.require(format_args!("user {id}")).map(|()| false)
+        }
+    }
 }
 
 pub type UserRow = (String, String, String, String);
 
-pub fn list_full(conn: &Connection) -> Result<Vec<UserRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, username, role, updated_at
-         FROM users ORDER BY created_at ASC",
-    )?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+pub fn list_full(conn: &Conn) -> Result<Vec<UserRow>> {
+    Ok(matching(conn, &Where::new())?
+        .into_iter()
+        .map(|u| (u.id, u.username, u.role, u.updated_at))
+        .collect())
 }
 
-pub fn first_admin(conn: &Connection) -> Result<Option<User>> {
-    let r = conn
-        .query_row(
-            "SELECT id, username, role, created_at, password_updated_at, email, disabled
-             FROM users WHERE role IN ('admin','super-admin') ORDER BY created_at ASC LIMIT 1",
-            [],
-            row_user,
-        )
-        .optional()?;
-    Ok(r)
+pub fn first_admin(conn: &Conn) -> Result<Option<User>> {
+    Ok(matching(conn, &Where::new())?
+        .into_iter()
+        .find(is_admin_tier)
+        .map(public))
 }
 
-pub fn list(conn: &Connection) -> Result<Vec<User>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, username, role, created_at, password_updated_at, email, disabled
-         FROM users ORDER BY created_at ASC",
-    )?;
-    let rows = stmt.query_map([], row_user)?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-}
-
-fn row_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
-    Ok(User {
-        id: r.get(0)?,
-        username: r.get(1)?,
-        role: r.get(2)?,
-        created_at: r.get(3)?,
-        password_updated_at: r.get(4)?,
-        email: r.get(5)?,
-        disabled: r.get(6)?,
-    })
+pub fn list(conn: &Conn) -> Result<Vec<User>> {
+    Ok(matching(conn, &Where::new())?
+        .into_iter()
+        .map(public)
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use db::testing::test_conn;
+    use rusqlite::params;
+
+    fn in_solo_db(test: impl FnOnce(&Conn)) {
+        db::consistent::testing::solo();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        drop(db::open_unencrypted(&path).unwrap());
+        db::with_thread_db_path(&path, || test(&db::open_unencrypted(&path).unwrap()));
+    }
+
+    fn add(conn: &Conn, id: &str, username: &str, role: &str) -> Result<User> {
+        insert(
+            conn,
+            &NewUser {
+                id,
+                username,
+                password_hash: "h",
+                role,
+                now: "2026-01-01T00:00:00Z",
+            },
+        )
+    }
+
+    fn handle(conn: &Conn, id: &str) -> Vec<u8> {
+        stored(conn, id).unwrap().unwrap().user_handle.unwrap()
+    }
 
     #[test]
     fn usernames_are_ascii_letters_digits_and_dot_dash_underscore() {
@@ -376,414 +428,135 @@ mod tests {
     }
 
     #[test]
-    fn a_peer_row_with_an_invalid_username_is_rejected() {
-        let (src, dst) = two_hosts();
-        set_email(&src, "u1", Some("a@example.test"), "2026-02-01T00:00:00Z").unwrap();
-        let bundle = peer_bundle(&src, |r| {
-            r.insert("username".into(), "Sc\u{430}tt".into());
+    fn the_store_rejects_a_row_whose_username_is_not_canonical() {
+        in_solo_db(|conn| {
+            let user = add(conn, "u1", "Scott", "user").unwrap();
+            let mut row = stored(conn, &user.id).unwrap().unwrap();
+            row.id = "u2".into();
+            row.user_handle = Some(vec![7; 32]);
+            row.username = "Sc\u{430}tt".into();
+            row.username_lower = "sc\u{430}tt".into();
+            assert_eq!(Users::insert(&row).unwrap(), WriteOutcome::Rejected);
+            row.username = "Other".into();
+            row.username_lower = "mismatch".into();
+            assert_eq!(Users::insert(&row).unwrap(), WriteOutcome::Rejected);
+            assert_eq!(count(conn).unwrap(), 1);
         });
-        db::replicate::merge_bundle(&dst, bundle).unwrap();
-        let got = find_by_id(&dst, "u1").unwrap().unwrap();
-        assert_eq!(got.username, "Scott");
-        assert_eq!(got.email, None);
     }
 
     #[test]
     fn insert_refuses_an_invalid_username() {
-        let conn = test_conn().unwrap();
-        assert!(
-            insert(
-                &conn,
-                &NewUser {
-                    id: "u1",
-                    username: "\u{430}lice",
-                    password_hash: "h",
-                    role: "user",
-                    now: "t0"
-                }
-            )
-            .is_err()
-        );
-        assert!(
-            insert(
-                &conn,
-                &NewUser {
-                    id: "u1",
-                    username: "al ice",
-                    password_hash: "h",
-                    role: "user",
-                    now: "t0"
-                }
-            )
-            .is_err()
-        );
-        assert_eq!(count(&conn).unwrap(), 0);
+        in_solo_db(|conn| {
+            assert!(add(conn, "u1", "\u{430}lice", "user").is_err());
+            assert!(add(conn, "u1", "al ice", "user").is_err());
+            assert_eq!(count(conn).unwrap(), 0);
+        });
     }
 
     #[test]
     fn case_insensitive_unique_and_lookup() {
-        let conn = test_conn().unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u1",
-                username: "Scott",
-                password_hash: "h1",
-                role: "admin",
-                now: "t0",
-            },
-        )
-        .unwrap();
-        assert!(
-            insert(
-                &conn,
-                &NewUser {
-                    id: "u2",
-                    username: "scott",
-                    password_hash: "h2",
-                    role: "member",
-                    now: "t0"
-                }
-            )
-            .is_err()
-        );
+        in_solo_db(|conn| {
+            add(conn, "u1", "Scott", "admin").unwrap();
+            assert!(add(conn, "u2", "scott", "user").is_err());
+            let mut twin = stored(conn, "u1").unwrap().unwrap();
+            twin.id = "u3".into();
+            twin.user_handle = Some(vec![7; 32]);
+            assert_ne!(Users::insert(&twin).unwrap(), WriteOutcome::Applied);
 
-        let by_upper = find_auth_by_username(&conn, "SCOTT").unwrap().unwrap();
-        let by_mixed = find_auth_by_username(&conn, "sCoTt").unwrap().unwrap();
-        assert_eq!(by_upper.id, "u1");
-        assert_eq!(by_mixed.id, "u1");
-        assert_eq!(by_upper.username, "Scott");
-    }
-
-    #[expect(
-        clippy::disallowed_types,
-        reason = "replication bundle rows are untyped JSON"
-    )]
-    fn peer_bundle(
-        src: &Connection,
-        edit: impl Fn(&mut orca::serde_json::Map<String, orca::serde_json::Value>),
-    ) -> std::collections::BTreeMap<String, orca::serde_json::Value> {
-        let mut bundle = db::replicate::export_all(src).unwrap();
-        for row in bundle.get_mut("users").unwrap().as_array_mut().unwrap() {
-            edit(row.as_object_mut().unwrap());
-        }
-        bundle
-    }
-
-    fn two_hosts() -> (Connection, Connection) {
-        let src = test_conn().unwrap();
-        let dst = test_conn().unwrap();
-        for c in [&src, &dst] {
-            insert(
-                c,
-                &NewUser {
-                    id: "u1",
-                    username: "Scott",
-                    password_hash: "hash-v1",
-                    role: "member",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
-            .unwrap();
-        }
-        (src, dst)
-    }
-
-    #[test]
-    fn each_user_has_a_random_handle_a_peer_cannot_rewrite() {
-        let (src, dst) = two_hosts();
-        let handle = |c: &Connection| {
-            c.query_row("SELECT user_handle FROM users WHERE id = 'u1'", [], |r| {
-                r.get::<_, Vec<u8>>(0)
-            })
-            .unwrap()
-        };
-        let before = handle(&dst);
-        assert_eq!(before.len(), 32);
-        assert_ne!(before, handle(&src));
-        let bundle = peer_bundle(&src, |r| {
-            r.insert("user_handle".into(), orca::serde_json::json!([1, 2, 3]));
-            r.insert("updated_at".into(), "2026-02-01T00:00:00Z".into());
+            let by_upper = find_auth_by_username(conn, "SCOTT").unwrap().unwrap();
+            let by_mixed = find_auth_by_username(conn, "sCoTt").unwrap().unwrap();
+            assert_eq!(by_upper.id, "u1");
+            assert_eq!(by_mixed.id, "u1");
+            assert_eq!(by_upper.username, "Scott");
         });
-        db::replicate::merge_bundle(&dst, bundle).unwrap();
-        assert_eq!(handle(&dst), before);
     }
 
     #[test]
-    fn peer_cannot_change_role_or_password_hash() {
-        let (src, dst) = two_hosts();
-        set_email(&src, "u1", Some("a@example.test"), "2026-02-01T00:00:00Z").unwrap();
-        let bundle = peer_bundle(&src, |r| {
-            r.insert("role".into(), "admin".into());
-            r.insert("password_hash".into(), "attacker".into());
+    fn each_user_has_a_random_handle_that_never_changes() {
+        in_solo_db(|conn| {
+            add(conn, "u1", "alice", "admin").unwrap();
+            add(conn, "u2", "bob", "user").unwrap();
+            let before = handle(conn, "u1");
+            assert_eq!(before.len(), 32);
+            assert_ne!(before, handle(conn, "u2"));
+            let mut row = stored(conn, "u1").unwrap().unwrap();
+            row.user_handle = Some(vec![1, 2, 3]);
+            drop(Users::update(&row));
+            assert_eq!(handle(conn, "u1"), before);
         });
-        db::replicate::merge_bundle(&dst, bundle).unwrap();
-        let got = find_auth_by_username(&dst, "scott").unwrap().unwrap();
-        assert_eq!(got.role, "member");
-        assert_eq!(got.password_hash, "hash-v1");
     }
 
     #[test]
-    fn local_email_change_replicates_out() {
-        let (src, dst) = two_hosts();
-        set_email(&src, "u1", Some("a@example.test"), "2026-02-01T00:00:00Z").unwrap();
-        db::replicate::merge_bundle(&dst, db::replicate::export_all(&src).unwrap()).unwrap();
-        assert_eq!(
-            find_by_id(&dst, "u1").unwrap().unwrap().email.as_deref(),
-            Some("a@example.test")
-        );
-    }
-
-    #[test]
-    fn refused_last_admin_delete_never_fires_later() {
-        let src = test_conn().unwrap();
-        let dst = test_conn().unwrap();
-        for c in [&src, &dst] {
-            insert(
-                c,
-                &NewUser {
-                    id: "root",
-                    username: "root",
-                    password_hash: "h",
-                    role: "admin",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
-            .unwrap();
-        }
-        assert!(delete_by_id(&src, "root").unwrap());
-        let bundle = || db::replicate::export_all(&src).unwrap();
-        db::replicate::merge_bundle(&dst, bundle()).unwrap();
-        assert!(find_by_id(&dst, "root").unwrap().is_some());
-        insert(
-            &dst,
-            &NewUser {
-                id: "second",
-                username: "second",
-                password_hash: "h",
-                role: "admin",
-                now: "2026-01-02T00:00:00Z",
-            },
-        )
-        .unwrap();
-        db::replicate::merge_bundle(&dst, bundle()).unwrap();
-        assert!(find_by_id(&dst, "root").unwrap().is_some());
-    }
-
-    #[test]
-    fn peer_cannot_introduce_a_new_user() {
-        let src = test_conn().unwrap();
-        insert(
-            &src,
-            &NewUser {
-                id: "u9",
-                username: "mallory",
-                password_hash: "h",
-                role: "admin",
-                now: "2026-01-01T00:00:00Z",
-            },
-        )
-        .unwrap();
-        let dst = test_conn().unwrap();
-        let n =
-            db::replicate::merge_bundle(&dst, db::replicate::export_all(&src).unwrap()).unwrap();
-        assert_eq!(n, 0);
-        assert!(find_auth_by_username(&dst, "mallory").unwrap().is_none());
-    }
-
-    #[test]
-    fn local_admin_write_changes_protected_fields() {
-        let (_, dst) = two_hosts();
-        assert!(set_password_hash(&dst, "u1", "hash-v2", "2026-02-01T00:00:00Z").unwrap());
-        assert_eq!(
-            find_auth_by_username(&dst, "scott")
-                .unwrap()
-                .unwrap()
-                .password_hash,
-            "hash-v2"
-        );
-    }
-
-    #[test]
-    fn future_or_unparseable_lww_rejected() {
-        for bad in ["9999-01-01T00:00:00Z", "not-a-time"] {
-            let (src, dst) = two_hosts();
-            let bundle = peer_bundle(&src, |r| {
-                r.insert("email".into(), "e@example.test".into());
-                r.insert("updated_at".into(), bad.into());
-            });
-            assert_eq!(db::replicate::merge_bundle(&dst, bundle).unwrap(), 0);
-            assert_eq!(find_by_id(&dst, "u1").unwrap().unwrap().email, None);
-        }
-    }
-
-    #[test]
-    fn peer_cannot_rename_a_user_and_rejection_names_the_peer() {
-        let (src, dst) = two_hosts();
-        let bundle = peer_bundle(&src, |r| {
-            r.insert("username".into(), "Mallory".into());
-            r.insert("username_lower".into(), "mallory".into());
-            r.insert("updated_at".into(), "2026-02-01T00:00:00Z".into());
+    fn a_user_is_never_renamed() {
+        in_solo_db(|conn| {
+            add(conn, "u1", "Scott", "admin").unwrap();
+            let mut row = stored(conn, "u1").unwrap().unwrap();
+            row.username = "Mallory".into();
+            row.username_lower = "mallory".into();
+            drop(Users::update(&row));
+            assert!(find_auth_by_username(conn, "mallory").unwrap().is_none());
+            assert_eq!(find_by_id(conn, "u1").unwrap().unwrap().username, "Scott");
         });
-        ::replicate::replicate_table::with_merge_peer("peer-rename", || {
-            db::replicate::merge_bundle(&dst, bundle).unwrap()
+    }
+
+    #[test]
+    fn password_and_role_writes_land() {
+        in_solo_db(|conn| {
+            add(conn, "u0", "root", "admin").unwrap();
+            add(conn, "u1", "scott", "user").unwrap();
+            assert!(set_password_hash(conn, "u1", "hash-v2", "2026-02-01T00:00:00Z").unwrap());
+            assert!(set_role(conn, "u1", "admin", "2026-02-01T00:00:00Z").unwrap());
+            let got = find_auth_by_username(conn, "scott").unwrap().unwrap();
+            assert_eq!(got.password_hash, "hash-v2");
+            assert_eq!(got.role, "admin");
         });
-        assert!(find_auth_by_username(&dst, "mallory").unwrap().is_none());
-        assert_eq!(find_by_id(&dst, "u1").unwrap().unwrap().username, "Scott");
-        assert!(
-            ::replicate::replicate_table::rejection_counts().contains_key(&(
-                "peer-rename".into(),
-                "users".into(),
-                "peer change to protected fields dropped".into()
-            ))
-        );
     }
 
     #[test]
-    fn digit_only_lww_never_wins() {
-        let (src, dst) = two_hosts();
-        let bundle = peer_bundle(&src, |r| {
-            r.insert("email".into(), "e@example.test".into());
-            r.insert("updated_at".into(), "9".into());
+    fn the_last_admin_is_never_deleted() {
+        in_solo_db(|conn| {
+            add(conn, "root", "root", "admin").unwrap();
+            let err = delete_by_id(conn, "root").unwrap_err();
+            assert!(err.to_string().contains("last admin"), "{err}");
+            assert!(find_by_id(conn, "root").unwrap().is_some());
+            add(conn, "second", "second", "admin").unwrap();
+            assert!(delete_by_id(conn, "root").unwrap());
+            assert!(find_by_id(conn, "root").unwrap().is_none());
+            assert!(delete_by_id(conn, "second").is_err());
         });
-        assert_eq!(db::replicate::merge_bundle(&dst, bundle).unwrap(), 0);
     }
 
     #[test]
-    fn cross_row_unique_poison_is_skipped_not_fatal() {
-        let dst = test_conn().unwrap();
-        insert(
-            &dst,
-            &NewUser {
-                id: "X",
-                username: "scott",
-                password_hash: "h",
-                role: "admin",
-                now: "2026-01-01T00:00:00Z",
-            },
-        )
-        .unwrap();
-        insert(
-            &dst,
-            &NewUser {
-                id: "Y",
-                username: "bob",
-                password_hash: "h",
-                role: "member",
-                now: "2026-01-01T00:00:00Z",
-            },
-        )
-        .unwrap();
-        insert(
-            &dst,
-            &NewUser {
-                id: "Z",
-                username: "carol",
-                password_hash: "h",
-                role: "member",
-                now: "2026-01-01T00:00:00Z",
-            },
-        )
-        .unwrap();
-
-        let src = test_conn().unwrap();
-        insert(
-            &src,
-            &NewUser {
-                id: "Y",
-                username: "scott",
-                password_hash: "h",
-                role: "admin",
-                now: "2026-03-01T00:00:00Z",
-            },
-        )
-        .unwrap();
-        insert(
-            &src,
-            &NewUser {
-                id: "Z",
-                username: "carol",
-                password_hash: "h",
-                role: "member",
-                now: "2026-03-01T00:00:00Z",
-            },
-        )
-        .unwrap();
-        let bundle = db::replicate::export_all(&src).unwrap();
-
-        let merged = db::replicate::merge_bundle(&dst, bundle).unwrap();
-        assert_eq!(merged, 1, "clean row lands; poison row skipped");
-        assert_eq!(
-            find_auth_by_username(&dst, "scott").unwrap().unwrap().id,
-            "X",
-            "poison row skipped, local row untouched"
-        );
+    fn the_last_super_admin_is_never_deleted() {
+        in_solo_db(|conn| {
+            add(conn, "s1", "root", "super-admin").unwrap();
+            add(conn, "a1", "alice", "admin").unwrap();
+            assert!(delete_by_id(conn, "s1").is_err());
+            assert!(find_by_id(conn, "s1").unwrap().is_some());
+        });
     }
 
     #[test]
-    fn delete_records_op_keyed_by_username_lower() {
-        let conn = test_conn().unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u1",
-                username: "Scott",
-                password_hash: "h",
-                role: "admin",
-                now: "t0",
-            },
-        )
-        .unwrap();
-        assert!(delete_by_id(&conn, "u1").unwrap());
-        assert!(find_by_id(&conn, "u1").unwrap().is_none(), "row is gone");
-        let (entity, op): (String, String) = conn
-            .query_row(
-                "SELECT entity, op FROM replication_ops WHERE key_val = 'scott'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(entity, "users");
-        assert_eq!(op, "delete");
+    fn deleting_a_member_or_a_missing_user() {
+        in_solo_db(|conn| {
+            add(conn, "a1", "root", "admin").unwrap();
+            add(conn, "u1", "scott", "user").unwrap();
+            assert!(delete_by_id(conn, "u1").unwrap());
+            assert!(find_auth_by_username(conn, "scott").unwrap().is_none());
+            assert!(!delete_by_id(conn, "u1").unwrap());
+        });
     }
 
     #[test]
-    fn recreate_after_delete_supersedes_the_delete_op() {
-        let conn = test_conn().unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u1",
-                username: "scott",
-                password_hash: "h1",
-                role: "admin",
-                now: "t0",
-            },
-        )
-        .unwrap();
-        delete_by_id(&conn, "u1").unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u2",
-                username: "scott",
-                password_hash: "h2",
-                role: "admin",
-                now: "t1",
-            },
-        )
-        .unwrap();
-        let op: String = conn
-            .query_row(
-                "SELECT op FROM replication_ops WHERE key_val = 'scott'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(op, "upsert", "re-create flips the tombstone");
-        db::replication_ops::apply_pending_deletes(&conn).unwrap();
-        let got = find_auth_by_username(&conn, "scott").unwrap().unwrap();
-        assert_eq!(got.id, "u2", "resurrected account survives");
+    fn a_deleted_username_can_be_taken_again() {
+        in_solo_db(|conn| {
+            add(conn, "a1", "root", "admin").unwrap();
+            add(conn, "u1", "scott", "user").unwrap();
+            assert!(delete_by_id(conn, "u1").unwrap());
+            add(conn, "u2", "scott", "user").unwrap();
+            let got = find_auth_by_username(conn, "scott").unwrap().unwrap();
+            assert_eq!(got.id, "u2");
+        });
     }
 
     #[test]
@@ -799,101 +572,75 @@ mod tests {
 
     #[test]
     fn set_email_round_trips_and_validates() {
-        let conn = test_conn().unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u1",
-                username: "example",
-                password_hash: "h",
-                role: "member",
-                now: "t0",
-            },
-        )
-        .unwrap();
-        assert_eq!(find_by_id(&conn, "u1").unwrap().unwrap().email, None);
+        in_solo_db(|conn| {
+            add(conn, "u1", "example", "user").unwrap();
+            assert_eq!(find_by_id(conn, "u1").unwrap().unwrap().email, None);
 
-        assert!(set_email(&conn, "u1", Some("a@example.test"), "t1").unwrap());
-        assert_eq!(
-            find_by_id(&conn, "u1").unwrap().unwrap().email.as_deref(),
-            Some("a@example.test")
-        );
+            assert!(set_email(conn, "u1", Some("a@example.test"), "t1").unwrap());
+            assert_eq!(
+                find_by_id(conn, "u1").unwrap().unwrap().email.as_deref(),
+                Some("a@example.test")
+            );
 
-        assert!(set_email(&conn, "u1", Some("bogus"), "t2").is_err());
-        assert_eq!(
-            find_by_id(&conn, "u1").unwrap().unwrap().email.as_deref(),
-            Some("a@example.test")
-        );
+            assert!(set_email(conn, "u1", Some("bogus"), "t2").is_err());
+            assert_eq!(
+                find_by_id(conn, "u1").unwrap().unwrap().email.as_deref(),
+                Some("a@example.test")
+            );
 
-        assert!(set_email(&conn, "u1", None, "t3").unwrap());
-        assert_eq!(find_by_id(&conn, "u1").unwrap().unwrap().email, None);
+            assert!(set_email(conn, "u1", None, "t3").unwrap());
+            assert_eq!(find_by_id(conn, "u1").unwrap().unwrap().email, None);
+            assert!(!set_email(conn, "no-such-id", None, "t4").unwrap());
+        });
     }
 
     #[test]
     fn set_role_round_trips_and_rejects_unknown_roles() {
-        let conn = test_conn().unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u1",
-                username: "alice",
-                password_hash: "h",
-                role: "admin",
-                now: "t0",
-            },
-        )
-        .unwrap();
+        in_solo_db(|conn| {
+            add(conn, "u1", "alice", "admin").unwrap();
+            assert!(set_role(conn, "u1", "super-admin", "t1").unwrap());
+            assert_eq!(find_by_id(conn, "u1").unwrap().unwrap().role, "super-admin");
 
-        assert!(set_role(&conn, "u1", "super-admin", "t1").unwrap());
-        assert_eq!(
-            find_by_id(&conn, "u1").unwrap().unwrap().role,
-            "super-admin"
-        );
+            let err = set_role(conn, "u1", "wizard", "t2").unwrap_err();
+            assert!(err.to_string().contains("unknown role"), "{err}");
+            assert_eq!(find_by_id(conn, "u1").unwrap().unwrap().role, "super-admin");
 
-        let err = set_role(&conn, "u1", "wizard", "t2").unwrap_err();
-        assert!(err.to_string().contains("unknown role"), "{err}");
-        assert_eq!(
-            find_by_id(&conn, "u1").unwrap().unwrap().role,
-            "super-admin"
-        );
-
-        assert!(!set_role(&conn, "no-such-id", "admin", "t3").unwrap());
+            assert!(!set_role(conn, "no-such-id", "admin", "t3").unwrap());
+        });
     }
 
     #[test]
     fn set_role_refuses_to_demote_the_last_super_admin() {
-        let conn = test_conn().unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u1",
-                username: "alice",
-                password_hash: "h",
-                role: "super-admin",
-                now: "t0",
-            },
-        )
-        .unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u2",
-                username: "bob",
-                password_hash: "h",
-                role: "admin",
-                now: "t0",
-            },
-        )
-        .unwrap();
+        in_solo_db(|conn| {
+            add(conn, "u1", "alice", "super-admin").unwrap();
+            add(conn, "u2", "bob", "admin").unwrap();
 
-        let err = set_role(&conn, "u1", "admin", "t1").unwrap_err();
-        assert!(err.to_string().contains("last super-admin"), "{err}");
+            let err = set_role(conn, "u1", "admin", "t1").unwrap_err();
+            assert!(err.to_string().contains("last super-admin"), "{err}");
+            assert_eq!(find_by_id(conn, "u1").unwrap().unwrap().role, "super-admin");
 
-        assert!(set_role(&conn, "u2", "super-admin", "t2").unwrap());
-        assert!(set_role(&conn, "u1", "admin", "t3").unwrap());
+            assert!(set_role(conn, "u2", "super-admin", "t2").unwrap());
+            assert!(set_role(conn, "u1", "admin", "t3").unwrap());
+        });
     }
 
-    fn seed_credentials(conn: &Connection, uid: &str) {
+    #[test]
+    fn set_disabled_refuses_to_disable_the_last_super_admin() {
+        in_solo_db(|conn| {
+            add(conn, "u1", "alice", "super-admin").unwrap();
+            add(conn, "u2", "bob", "user").unwrap();
+
+            let err = set_disabled(conn, "u1", true, "t1").unwrap_err();
+            assert!(err.to_string().contains("last super-admin"), "{err}");
+            assert!(!find_by_id(conn, "u1").unwrap().unwrap().disabled);
+
+            assert!(set_disabled(conn, "u2", true, "t2").unwrap());
+            assert!(find_by_id(conn, "u2").unwrap().unwrap().disabled);
+            assert!(set_disabled(conn, "u2", false, "t3").unwrap());
+        });
+    }
+
+    fn seed_credentials(conn: &Conn, uid: &str) {
         conn.execute(
             "INSERT INTO api_tokens (id, name, token_hash, role, created_at, user_id)
              VALUES ('tA', 'admin-tok', 'hA', 'admin', 't0', ?1),
@@ -909,7 +656,7 @@ mod tests {
         .unwrap();
     }
 
-    fn token_roles(conn: &Connection, uid: &str) -> Vec<String> {
+    fn token_roles(conn: &Conn, uid: &str) -> Vec<String> {
         let mut stmt = conn
             .prepare("SELECT role FROM api_tokens WHERE user_id = ?1 ORDER BY role")
             .unwrap();
@@ -919,7 +666,7 @@ mod tests {
             .unwrap()
     }
 
-    fn active_sessions(conn: &Connection, uid: &str) -> i64 {
+    fn active_sessions(conn: &Conn, uid: &str) -> i64 {
         conn.query_row(
             "SELECT COUNT(*) FROM sessions WHERE user_id = ?1 AND revoked_at IS NULL",
             params![uid],
@@ -930,82 +677,46 @@ mod tests {
 
     #[test]
     fn demotion_deletes_admin_tokens_and_revokes_sessions() {
-        let conn = test_conn().unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u1",
-                username: "alice",
-                password_hash: "h",
-                role: "admin",
-                now: "t0",
-            },
-        )
-        .unwrap();
-        seed_credentials(&conn, "u1");
-        assert!(set_role(&conn, "u1", "user", "t1").unwrap());
-        assert_eq!(token_roles(&conn, "u1"), vec!["read".to_owned()]);
-        assert_eq!(active_sessions(&conn, "u1"), 0);
+        in_solo_db(|conn| {
+            add(conn, "u0", "root", "admin").unwrap();
+            add(conn, "u1", "alice", "admin").unwrap();
+            seed_credentials(conn, "u1");
+            assert!(set_role(conn, "u1", "user", "t1").unwrap());
+            assert_eq!(token_roles(conn, "u1"), vec!["read".to_owned()]);
+            assert_eq!(active_sessions(conn, "u1"), 0);
+        });
     }
 
     #[test]
     fn demotion_within_admin_tier_keeps_admin_tokens_but_revokes_sessions() {
-        let conn = test_conn().unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u0",
-                username: "root",
-                password_hash: "h",
-                role: "super-admin",
-                now: "t0",
-            },
-        )
-        .unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u1",
-                username: "alice",
-                password_hash: "h",
-                role: "super-admin",
-                now: "t0",
-            },
-        )
-        .unwrap();
-        seed_credentials(&conn, "u1");
-        assert!(set_role(&conn, "u1", "admin", "t1").unwrap());
-        assert_eq!(
-            token_roles(&conn, "u1"),
-            vec!["admin".to_owned(), "read".to_owned()]
-        );
-        assert_eq!(active_sessions(&conn, "u1"), 0);
+        in_solo_db(|conn| {
+            add(conn, "u0", "root", "super-admin").unwrap();
+            add(conn, "u1", "alice", "super-admin").unwrap();
+            seed_credentials(conn, "u1");
+            assert!(set_role(conn, "u1", "admin", "t1").unwrap());
+            assert_eq!(
+                token_roles(conn, "u1"),
+                vec!["admin".to_owned(), "read".to_owned()]
+            );
+            assert_eq!(active_sessions(conn, "u1"), 0);
+        });
     }
 
     #[test]
     fn promotion_leaves_tokens_and_sessions_alone() {
-        let conn = test_conn().unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u1",
-                username: "alice",
-                password_hash: "h",
-                role: "user",
-                now: "t0",
-            },
-        )
-        .unwrap();
-        seed_credentials(&conn, "u1");
-        assert!(set_role(&conn, "u1", "admin", "t1").unwrap());
-        assert_eq!(
-            token_roles(&conn, "u1"),
-            vec!["admin".to_owned(), "read".to_owned()]
-        );
-        assert_eq!(active_sessions(&conn, "u1"), 1);
+        in_solo_db(|conn| {
+            add(conn, "u1", "alice", "user").unwrap();
+            seed_credentials(conn, "u1");
+            assert!(set_role(conn, "u1", "admin", "t1").unwrap());
+            assert_eq!(
+                token_roles(conn, "u1"),
+                vec!["admin".to_owned(), "read".to_owned()]
+            );
+            assert_eq!(active_sessions(conn, "u1"), 1);
+        });
     }
 
-    fn allowed_roles(conn: &Connection) -> Vec<String> {
+    fn allowed_roles(conn: &Conn) -> Vec<String> {
         let sql: String = conn
             .query_row(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'",
@@ -1029,15 +740,11 @@ mod tests {
         for from in &roles {
             for to in &roles {
                 let conn = test_conn().unwrap();
-                insert(
-                    &conn,
-                    &NewUser {
-                        id: "u1",
-                        username: "alice",
-                        password_hash: "h",
-                        role: from,
-                        now: "t0",
-                    },
+                conn.execute(
+                    "INSERT INTO users (id, username, username_lower, password_hash, role,
+                                        created_at, password_updated_at, updated_at)
+                     VALUES ('u1', 'alice', 'alice', 'h', ?1, 't0', 't0', 't0')",
+                    params![from],
                 )
                 .unwrap();
                 seed_credentials(&conn, "u1");
@@ -1062,93 +769,12 @@ mod tests {
     }
 
     #[test]
-    fn replicated_role_write_applies_the_same_revocation() {
-        let conn = test_conn().unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u1",
-                username: "alice",
-                password_hash: "h",
-                role: "admin",
-                now: "t0",
-            },
-        )
-        .unwrap();
-        seed_credentials(&conn, "u1");
-        conn.execute(
-            "INSERT INTO users (id, username, username_lower, password_hash, role,
-                                created_at, password_updated_at, updated_at)
-             VALUES ('u1', 'alice', 'alice', 'h', 'read-only', 't0', 't0', 't9')
-             ON CONFLICT(id) DO UPDATE SET role = excluded.role, updated_at = excluded.updated_at",
-            [],
-        )
-        .unwrap();
-        assert_eq!(token_roles(&conn, "u1"), vec!["read".to_owned()]);
-        assert_eq!(active_sessions(&conn, "u1"), 0);
-    }
-
-    #[test]
     fn password_update_bumps_timestamp() {
-        let conn = test_conn().unwrap();
-        insert(
-            &conn,
-            &NewUser {
-                id: "u1",
-                username: "alice",
-                password_hash: "h1",
-                role: "member",
-                now: "t0",
-            },
-        )
-        .unwrap();
-        assert!(set_password_hash(&conn, "u1", "h2", "t1").unwrap());
-        let u = find_by_id(&conn, "u1").unwrap().unwrap();
-        assert_eq!(u.password_updated_at, "t1");
-    }
-
-    #[test]
-    fn replicated_delete_removes_the_user_on_a_second_store() {
-        let (src, dst) = two_hosts();
-        insert(
-            &dst,
-            &NewUser {
-                id: "a1",
-                username: "root",
-                password_hash: "h",
-                role: "admin",
-                now: "2026-01-01T00:00:00Z",
-            },
-        )
-        .unwrap();
-        assert!(delete_by_id(&src, "u1").unwrap());
-        ::replicate::replicate_table::with_merge_peer("peer-a", || {
-            db::replicate::merge_bundle(&dst, db::replicate::export_all(&src).unwrap()).unwrap()
+        in_solo_db(|conn| {
+            add(conn, "u1", "alice", "user").unwrap();
+            assert!(set_password_hash(conn, "u1", "h2", "t1").unwrap());
+            let u = find_by_id(conn, "u1").unwrap().unwrap();
+            assert_eq!(u.password_updated_at, "t1");
         });
-        assert!(find_auth_by_username(&dst, "scott").unwrap().is_none());
-    }
-
-    #[test]
-    fn replicated_delete_never_removes_the_last_admin() {
-        let src = test_conn().unwrap();
-        let dst = test_conn().unwrap();
-        for c in [&src, &dst] {
-            insert(
-                c,
-                &NewUser {
-                    id: "a1",
-                    username: "root",
-                    password_hash: "h",
-                    role: "admin",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
-            .unwrap();
-        }
-        assert!(delete_by_id(&src, "a1").unwrap());
-        ::replicate::replicate_table::with_merge_peer("peer-a", || {
-            db::replicate::merge_bundle(&dst, db::replicate::export_all(&src).unwrap()).unwrap()
-        });
-        assert!(find_auth_by_username(&dst, "root").unwrap().is_some());
     }
 }

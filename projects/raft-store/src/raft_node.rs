@@ -41,9 +41,12 @@ async fn main() -> anyhow::Result<()> {
     let pki_dir = PathBuf::from(next()?);
     let expected = expected_members(&next()?)?;
     let (every, keep) = (next()?.parse()?, next()?.parse()?);
+    let system = expected.get(&id).cloned().context(USAGE)?;
     let config = NodeConfig::new(id, addr, dir)
+        .with_system(system)
         .with_compaction(every, keep)
-        .with_expected_members(expected);
+        .with_expected_members(expected)
+        .with_probe();
     let transport = RaftTransport::Tls(RaftTls::from_mesh_pki(&pki_dir)?);
     let node = RaftNode::start(config, transport).await?;
     let mut stdout = tokio::io::stdout();

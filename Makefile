@@ -1,4 +1,4 @@
-.PHONY: build install install-hooks deploy dev run watch watch-server watch-test clean prune docker-usage docker-prune docker-clean check release draft publish promote audit lint lint-no-compile format format-check test test-changed ci-local coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install \
+.PHONY: build install install-hooks deploy dev run watch watch-server watch-test clean prune docker-usage docker-prune docker-clean check release draft publish promote audit lint lint-no-compile format format-check test test-changed ci-local coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install specs \
   ci release-build release-build-host release-sdk-ts release-sdk-kotlin release-checksums release-stage release-publish release-clean
 
 INSTALL_PATH := $(HOME)/.local/bin/orca
@@ -36,14 +36,6 @@ build:
 
 build-headless:
 	bash scripts/build-host.sh --headless
-
-sync:
-	cargo build --manifest-path projects/server/Cargo.toml
-	$(CARGO_TARGET)/debug/orca spec sync --all
-
-specs:
-	cargo build --manifest-path projects/server/Cargo.toml
-	$(CARGO_TARGET)/debug/orca spec sync --all
 
 kill-dev:
 	@echo "→ killing dev processes..."
@@ -133,6 +125,9 @@ else ifneq ($(MIGRATION_SLUG),)
 else
 	@$(INSTALL_PATH) db migrate
 endif
+
+specs:
+	@cargo run --locked -q -p orca-server --bin orca -- spec stamp
 
 $(MIGRATION_VERBS):
 	@:

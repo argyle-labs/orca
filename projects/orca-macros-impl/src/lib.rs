@@ -7,6 +7,7 @@ pub mod endpoint_resource;
 pub mod endpoint_resource_attr;
 pub mod endpoint_tool;
 pub mod enum_strings;
+pub mod inference;
 pub mod listing;
 pub mod object;
 pub mod orca_error;
@@ -15,6 +16,7 @@ pub mod orca_seam;
 pub mod patching;
 pub mod plugin_struct;
 pub mod replicated;
+pub mod rules;
 pub mod snake_aliases;
 pub mod sql_row;
 pub mod table_schema;
@@ -89,16 +91,36 @@ pub fn default_crate_path() -> syn::Path {
 )]
 fn calling_crate() -> Option<CallingCrate> {
     let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
-    let text = std::fs::read_to_string(std::path::Path::new(&dir).join("Cargo.toml")).ok()?;
+    let dir = std::path::PathBuf::from(dir);
+    let text = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?;
     Some(CallingCrate {
+        dir,
         manifest: text.parse().ok()?,
         crate_name: std::env::var("CARGO_CRATE_NAME").ok(),
     })
 }
 
 struct CallingCrate {
+    dir: std::path::PathBuf,
     manifest: toml::Table,
     crate_name: Option<String>,
+}
+
+const _: &str = include_str!("../../../schema.lock");
+
+pub(crate) struct SchemaLock {
+    pub lock: toml::Table,
+}
+
+pub(crate) fn schema_lock() -> Option<SchemaLock> {
+    let caller = calling_crate()?;
+    let path = caller
+        .dir
+        .ancestors()
+        .map(|dir| dir.join("schema.lock"))
+        .find(|path| path.is_file())?;
+    let lock = std::fs::read_to_string(path).ok()?.parse().ok()?;
+    Some(SchemaLock { lock })
 }
 
 fn anchor_extern_name(manifest: &toml::Table) -> Option<String> {
@@ -292,6 +314,25 @@ pub fn crate_path(dependency: &str) -> TokenStream2 {
             let lib = syn::Ident::new(&lib, Span::call_site());
             quote!(::#lib::#ident)
         }
+    }
+}
+
+#[must_use]
+pub fn table_db_path() -> TokenStream2 {
+    let declared = calling_crate().is_some_and(|caller| {
+        caller
+            .manifest
+            .get("dependencies")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|deps| {
+                deps.iter()
+                    .any(|(key, spec)| key == "db" && depends_on(key, spec, "orca-db"))
+            })
+    });
+    if declared {
+        quote!(::db)
+    } else {
+        crate_path("db")
     }
 }
 

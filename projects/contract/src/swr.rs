@@ -244,6 +244,17 @@ impl<T> Cached<T> {
         .into()
     }
 
+    pub fn listed(&self, no_providers: bool, what: &str) -> anyhow::Result<Arc<T>>
+    where
+        T: Default,
+    {
+        match &self.value {
+            Some(value) => Ok(Arc::clone(value)),
+            None if no_providers => Ok(Arc::default()),
+            None => Err(self.missing(what)),
+        }
+    }
+
     #[must_use]
     pub const fn last_refresh_failed(&self) -> bool {
         self.error.is_some()
@@ -720,6 +731,8 @@ mod tests {
         assert_eq!(typed.kind, crate::ErrorKind::Unavailable);
         assert_eq!(typed.code, Some(crate::ErrorCode::CacheWarming));
         assert_eq!(typed.message, "probe: warming");
+        assert!(cold.listed(false, "probe").is_err());
+        assert_eq!(*cold.listed(true, "probe").unwrap(), 0);
     }
 
     #[tokio::test(start_paused = true)]

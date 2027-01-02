@@ -18,10 +18,9 @@ use zeroize::Zeroizing;
 use super::mesh_listener::{close_tls, negotiated_codec, respond_and_close};
 use super::{
     AddressChannel, HostAddressingSnapshot, MESH_DEV_DISABLE_METHOD, MESH_DEV_ENABLE_METHOD,
-    MESH_DEV_SYNC_METHOD, MESH_EXEC_METHOD, MESH_PING_METHOD, MESH_REPLICATE_EXPORT_METHOD,
-    MESH_REPLICATE_PUSH_METHOD, MESH_REPLICATE_ROOTS_METHOD, MeshDevDisableResult,
+    MESH_DEV_SYNC_METHOD, MESH_EXEC_METHOD, MESH_PING_METHOD, MeshDevDisableResult,
     MeshDevEnableResult, MeshDevSyncResult, MeshExecParams, MeshExecResult, MeshPingResult,
-    ReplicatePushResult, ReplicateRootsResult, pki_dir,
+    pki_dir,
 };
 use db::mesh as pdb;
 
@@ -330,9 +329,6 @@ async fn dispatch(request: Request, peer_cn: &str) -> RpcResponse {
             Ok(r) => value_response(id, &r),
             Err(e) => RpcResponse::err(id, exec_error_object(&e)),
         },
-        MESH_REPLICATE_EXPORT_METHOD => respond(id, m, handle_replicate_export(peer_cn, request)),
-        MESH_REPLICATE_PUSH_METHOD => respond(id, m, handle_replicate_push(peer_cn, request)),
-        MESH_REPLICATE_ROOTS_METHOD => respond(id, m, handle_replicate_roots()),
         MESH_HAS_CA_KEY_METHOD => has_ca_key_response(id, m, &request),
         crate::power_state::MESH_POWER_STATE_METHOD => {
             respond(id, m, handle_power_state(peer_cn, request))
@@ -352,11 +348,31 @@ async fn dispatch(request: Request, peer_cn: &str) -> RpcResponse {
                 .map(|removed| serde_json::json!({ "rows_removed": removed })),
         ),
         MESH_REFRESH_CERT_METHOD => respond(id, m, handle_refresh_cert(peer_cn, request)),
+        secrets::holders::RESOLVE_TOOL => {
+            respond(id, m, handle_secret_resolve(peer_cn, request).await)
+        }
         other => RpcResponse::err(
             id,
             ErrorObject::method_not_found(&format!("mesh method '{other}' not supported")),
         ),
     }
+}
+
+async fn handle_secret_resolve(
+    peer_cn: &str,
+    request: Request,
+) -> Result<secrets::holders::HolderResolved> {
+    let Some(params) = request.params else {
+        refuse!("{} requires params", secrets::holders::RESOLVE_TOOL);
+    };
+    refuse_unless!(
+        db::pool::with_pooled_or_open(|conn| pdb::is_active_member(conn, peer_cn))?,
+        "{} refused: peer {peer_cn} is not a verified member of this mesh",
+        secrets::holders::RESOLVE_TOOL
+    );
+    let forwarded: secrets::holders::HolderResolveRequest = serde_json::from_value(params)
+        .with_context(|| format!("parse {} params", secrets::holders::RESOLVE_TOOL))?;
+    auth::secret_holders::serve_forwarded(peer_cn, forwarded).await
 }
 
 fn handle_push_ca_key(peer_cn: &str, codec: Codec, frame: &[u8]) -> Result<()> {
@@ -766,6 +782,7 @@ fn authorize_role_gated(
         username: user.username,
         role,
         can_mutate: false,
+        tool_domain: None,
     })
 }
 
@@ -904,67 +921,6 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
         tool: params.tool,
         result,
     })
-}
-
-fn handle_replicate_roots() -> Result<ReplicateRootsResult> {
-    let roots = db::pool::with_pooled_or_open(db::replicate::roots)?;
-    Ok(ReplicateRootsResult { roots })
-}
-
-#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
-struct ReplicateExportParams {
-    nonce: String,
-}
-
-fn handle_replicate_export(peer_cn: &str, request: Request) -> Result<pki::SignedEnvelope> {
-    let params: ReplicateExportParams = match request.params {
-        Some(v) => serde_json::from_value(v).context("parse mesh/replicate-export params")?,
-        None => refuse!("mesh/replicate-export requires a request nonce"),
-    };
-    refuse_unless!(
-        valid_ca_holder_nonce(&params.nonce),
-        "mesh/replicate-export refused: invalid request nonce"
-    );
-    let entities =
-        db::pool::with_pooled_or_open(|conn| db::replicate_engine::export_for(conn, peer_cn))?;
-    crate::transport::sign_bundle(
-        entities,
-        MESH_REPLICATE_EXPORT_METHOD,
-        peer_cn,
-        &params.nonce,
-    )
-}
-
-fn handle_replicate_push(peer_cn: &str, request: Request) -> Result<ReplicatePushResult> {
-    let envelope: pki::SignedEnvelope = match request.params {
-        Some(v) => serde_json::from_value(v).context("parse mesh/replicate-push params")?,
-        None => refuse!("mesh/replicate-push requires params"),
-    };
-    let now = utils::time::now().unix_seconds();
-    let entities = db::pool::with_pooled_or_open(|conn| {
-        refuse_unless!(
-            pdb::is_active_member(conn, peer_cn)?,
-            "mesh/replicate-push refused: peer {peer_cn} is not a verified member of this mesh"
-        );
-        if envelope.binding.is_none()
-            && crate::trust_registry::unbound_allowed(conn, &pki_dir(), peer_cn)
-        {
-            let pinned = pdb::pinned_pubkey_fp(conn, peer_cn)?.ok_or_else(|| {
-                PeerRefusal::from(format!(
-                    "mesh/replicate-push refused: peer {peer_cn} has no pinned bootstrap fp"
-                ))
-            })?;
-            return crate::transport::verify_legacy_bundle(&envelope, &pinned);
-        }
-        let bundle: super::ReplicateBundle =
-            admit_bound_from_member(conn, &envelope, MESH_REPLICATE_PUSH_METHOD, peer_cn, now)?;
-        Ok(bundle.entities)
-    })?;
-    let merged = db::replicate_engine::merge_into_local(peer_cn, entities)?;
-    if merged > 0 {
-        tracing::info!("[replicate.push.recv] merged {merged} row(s) from {peer_cn}");
-    }
-    Ok(ReplicatePushResult { merged })
 }
 
 fn handle_push_ca_state(peer_cn: &str, codec: Codec, frame: &[u8]) -> Result<()> {
@@ -1484,7 +1440,6 @@ mod tests {
                     serde_json::json!({ "id": peer, "self_only": true }),
                 ),
                 exec("systems.roster.create", serde_json::json!({ "id": peer })),
-                req_no_params(MESH_REPLICATE_ROOTS_METHOD),
                 req_with_params(
                     crate::power_state::MESH_POWER_STATE_METHOD,
                     serde_json::json!({ "state": "awake" }),
@@ -1494,14 +1449,15 @@ mod tests {
                 rt.block_on(dispatch(r, &peer));
             }
             assert_eq!(crate::power::keep_awake::last_activity_unix(), 0);
-            let idle_since = std::time::SystemTime::now() - std::time::Duration::from_hours(1);
+            let now = std::time::SystemTime::now();
+            let idle_since = now - std::time::Duration::from_hours(1);
             let decision = crate::power::idle::decide(&crate::power::idle::Inputs {
                 sleep_after_idle: Some(std::time::Duration::from_mins(30)),
                 work: &[],
                 user_idle_since: Some(idle_since),
                 orca_active_unix: crate::power::keep_awake::last_activity_unix(),
                 awake_since_unix: 0,
-                now: std::time::SystemTime::now(),
+                now,
             });
             assert_eq!(decision, crate::power::idle::Decision::Sleep);
         });
@@ -1567,13 +1523,6 @@ mod tests {
     }
 
     #[test]
-    fn replicate_push_without_params_errors() {
-        let err =
-            handle_replicate_push("peer-a", req_no_params(MESH_REPLICATE_PUSH_METHOD)).unwrap_err();
-        assert!(err.to_string().contains("requires params"), "got: {err}");
-    }
-
-    #[test]
     fn push_ca_key_with_malformed_params_errors() {
         let err = handle_push_ca_key(
             "peer-a",
@@ -1603,19 +1552,6 @@ mod tests {
         .unwrap_err();
         assert!(
             err.to_string().contains("parse mesh/push-ca-state params"),
-            "got: {err}"
-        );
-    }
-
-    #[test]
-    fn replicate_push_with_malformed_params_errors() {
-        let err = handle_replicate_push(
-            "peer-a",
-            req_with_params(MESH_REPLICATE_PUSH_METHOD, serde_json::json!({ "foo": 1 })),
-        )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains("parse mesh/replicate-push params"),
             "got: {err}"
         );
     }
@@ -1864,6 +1800,7 @@ mod tests {
                     username: "host_admin".into(),
                     role: "admin".into(),
                     can_mutate: true,
+                    tool_domain: None,
                 });
         host.set_local_transport(true);
         host.set_second_factor(true);
@@ -1954,6 +1891,7 @@ mod tests {
                 username: "root".into(),
                 role: "admin".into(),
                 can_mutate: true,
+                tool_domain: None,
             };
             let mint = |tool: &str| {
                 crate::caller_token::mint(
@@ -2237,6 +2175,7 @@ mod tests {
                 username: "root".into(),
                 role: "admin".into(),
                 can_mutate: true,
+                tool_domain: None,
             };
             let args =
                 serde_json::json!({ "action": "invoke", "tool": PLUGIN_ANY_TOOL, "args": {} });
@@ -2359,6 +2298,7 @@ mod tests {
                 username: "root".into(),
                 role: "admin".into(),
                 can_mutate: true,
+                tool_domain: None,
             };
             let custody = "system.update";
             let args = serde_json::json!({});
@@ -2548,39 +2488,6 @@ mod tests {
             )
             .unwrap();
             assert_eq!(removed, 0);
-        });
-    }
-
-    #[test]
-    fn replicate_push_refused_without_pinned_fp() {
-        with_db(async {
-            let env = pki::SignedEnvelope {
-                payload: "{}".into(),
-                signer_pubkey_b64: "AA==".into(),
-                signature_b64: "AA==".into(),
-                binding: None,
-            };
-            let err = handle_replicate_push(
-                "peer-nopin",
-                req_with_params(
-                    MESH_REPLICATE_PUSH_METHOD,
-                    serde_json::to_value(&env).unwrap(),
-                ),
-            )
-            .unwrap_err();
-            assert!(
-                err.to_string().contains("not a verified member"),
-                "got: {err}"
-            );
-        });
-    }
-
-    #[test]
-    fn replicate_roots_on_empty_db_returns_roots_map() {
-        with_db(async {
-            let r = handle_replicate_roots().unwrap();
-            let v = serde_json::to_value(&r).unwrap();
-            assert!(v.get("roots").is_some(), "missing roots: {v}");
         });
     }
 
@@ -2906,7 +2813,7 @@ mod tests {
                 "",
             )
             .unwrap();
-            pdb::write_forget_tombstone(&conn, &cn).unwrap();
+            pdb::write_forget_tombstone(&cn).unwrap();
             drop(conn);
 
             let err = handle_refresh_cert(
@@ -3518,209 +3425,6 @@ mod tests {
         )
         .unwrap();
         key
-    }
-
-    fn bound_bundle(
-        key: &ed25519_dalek::SigningKey,
-        sender: &str,
-        receiver: &str,
-        now: i64,
-    ) -> pki::SignedEnvelope {
-        bound_bundle_with(
-            key,
-            sender,
-            receiver,
-            now,
-            std::collections::BTreeMap::new(),
-        )
-    }
-
-    fn bound_bundle_with(
-        key: &ed25519_dalek::SigningKey,
-        sender: &str,
-        receiver: &str,
-        now: i64,
-        entities: std::collections::BTreeMap<String, Value>,
-    ) -> pki::SignedEnvelope {
-        let body = super::super::ReplicateBundle {
-            peer_id: sender.to_owned(),
-            issued_at: now,
-            entities,
-        };
-        pki::sign_bound_envelope(
-            key,
-            &body,
-            pki::EnvelopeRoute {
-                method: MESH_REPLICATE_PUSH_METHOD,
-                sender,
-                receiver,
-            },
-            &utils::id::new(),
-            now + 60,
-        )
-        .unwrap()
-    }
-
-    fn push_bundle(cn: &str, env: &pki::SignedEnvelope) -> String {
-        match handle_replicate_push(
-            cn,
-            req_with_params(
-                MESH_REPLICATE_PUSH_METHOD,
-                serde_json::to_value(env).unwrap(),
-            ),
-        ) {
-            Ok(_) => "accepted".into(),
-            Err(e) => format!("{e:#}"),
-        }
-    }
-
-    #[test]
-    fn a_bound_replicate_push_is_merged_once() {
-        with_db(async {
-            let cn = utils::id::new();
-            let key = member_key(&cn);
-            let env = bound_bundle(
-                &key,
-                &cn,
-                system::host_identity::machine_id(),
-                utils::time::now().unix_seconds(),
-            );
-            assert_eq!(push_bundle(&cn, &env), "accepted");
-            let again = push_bundle(&cn, &env);
-            assert!(again.contains("replay"), "{again}");
-        });
-    }
-
-    #[test]
-    fn a_replicate_push_for_another_receiver_expired_tampered_or_unbound_is_refused() {
-        with_db(async {
-            let cn = utils::id::new();
-            let key = member_key(&cn);
-            let me = system::host_identity::machine_id();
-            let now = utils::time::now().unix_seconds();
-            let other = push_bundle(&cn, &bound_bundle(&key, &cn, &utils::id::new(), now));
-            assert!(other.contains(DENIED), "{other}");
-            assert!(!other.contains("another receiver"), "{other}");
-            assert!(pki::receiver_time_in(&other).is_some(), "{other}");
-            let expired = push_bundle(&cn, &bound_bundle(&key, &cn, me, now - 3_600));
-            assert!(expired.contains(DENIED), "{expired}");
-            let mut tampered = bound_bundle(&key, &cn, me, now);
-            tampered.payload = tampered.payload.replacen('{', "{\"x\":1,", 1);
-            let tampered = push_bundle(&cn, &tampered);
-            assert!(tampered.contains(DENIED), "{tampered}");
-            let mut unbound = bound_bundle(&key, &cn, me, now);
-            unbound.binding = None;
-            pdb::mark_bound_envelopes(&db::open_default().unwrap(), &cn).unwrap();
-            let unbound = push_bundle(&cn, &unbound);
-            assert!(unbound.contains(DENIED), "{unbound}");
-        });
-    }
-
-    #[serial_test::serial(env)]
-    #[test]
-    fn a_revocation_arriving_by_replicate_push_purges_the_key_without_a_restart() {
-        in_ca_home("revoked-by-push.db", || {
-            let pki = pki_dir();
-            pki::init_mesh_ca(&pki, "holder").unwrap();
-            system::host_identity::init(&pki).ok();
-            let me = system::host_identity::machine_id();
-            let conn = db::open_default().unwrap();
-            pdb::set_secure(&conn, true).unwrap();
-            crate::trust_registry::grant(&conn, &pki, me).unwrap();
-            let scratch_dir = tempfile::tempdir().unwrap();
-            let scratch = db::open_unencrypted(&scratch_dir.path().join("holder.db")).unwrap();
-            crate::trust_registry::revoke(&scratch, &pki, me).unwrap();
-            let rows = serde_json::to_value(pdb::registry_entries(&scratch).unwrap()).unwrap();
-            let cn = utils::id::new();
-            let key = member_key(&cn);
-            let env = bound_bundle_with(
-                &key,
-                &cn,
-                me,
-                utils::time::now().unix_seconds(),
-                [("mesh_secure_registry".to_owned(), rows)].into(),
-            );
-            assert_eq!(push_bundle(&cn, &env), "accepted");
-            assert!(!pki::has_mesh_ca_key(&pki));
-            assert!(!pdb::get_secure(&conn).unwrap());
-        });
-    }
-
-    #[test]
-    fn an_unbound_replicate_push_is_accepted_only_from_a_pre_binding_member() {
-        with_db(async {
-            let cn = utils::id::new();
-            let key = member_key(&cn);
-            let me = system::host_identity::machine_id();
-            let now = utils::time::now().unix_seconds();
-            let mut unbound = bound_bundle(&key, &cn, me, now);
-            unbound.binding = None;
-            assert_eq!(push_bundle(&cn, &unbound), "accepted");
-            assert_eq!(
-                push_bundle(&cn, &bound_bundle(&key, &cn, me, now)),
-                "accepted"
-            );
-            let after = push_bundle(&cn, &unbound);
-            assert!(after.contains(DENIED), "{after}");
-        });
-    }
-
-    #[test]
-    fn a_replicate_push_from_a_departed_member_is_refused() {
-        with_db(async {
-            let cn = utils::id::new();
-            let key = member_key(&cn);
-            let conn = db::open_default().unwrap();
-            conn.execute(
-                "UPDATE mesh_peers SET departed_at = 1 WHERE peer_id = ?1",
-                [&cn],
-            )
-            .unwrap();
-            let env = bound_bundle(
-                &key,
-                &cn,
-                system::host_identity::machine_id(),
-                utils::time::now().unix_seconds(),
-            );
-            let out = push_bundle(&cn, &env);
-            assert!(out.contains("not a verified member"), "{out}");
-        });
-    }
-
-    #[serial_test::serial(env)]
-    #[test]
-    fn a_replicate_export_is_bound_to_the_requester_and_its_nonce() {
-        with_db(async {
-            let requester = utils::id::new();
-            let nonce = utils::id::new();
-            let env = handle_replicate_export(
-                &requester,
-                req_with_params(
-                    MESH_REPLICATE_EXPORT_METHOD,
-                    serde_json::json!({ "nonce": nonce }),
-                ),
-            )
-            .unwrap();
-            let me = system::host_identity::machine_id().to_owned();
-            let fp = pki::bootstrap_pubkey_fingerprint(
-                &pki::load_or_init_bootstrap_key(&pki_dir())
-                    .unwrap()
-                    .verifying_key(),
-            );
-            crate::transport::verify_export(&env, &fp, &me, &requester, &nonce).unwrap();
-            let err = crate::transport::verify_export(&env, &fp, &me, &utils::id::new(), &nonce)
-                .unwrap_err();
-            assert!(format!("{err:#}").contains("another receiver"), "{err:#}");
-            let err =
-                crate::transport::verify_export(&env, &fp, &me, &requester, &utils::id::new())
-                    .unwrap_err();
-            assert!(format!("{err:#}").contains("nonce"), "{err:#}");
-            let mut tampered = env;
-            tampered.payload = tampered.payload.replacen('{', "{\"x\":1,", 1);
-            let err = crate::transport::verify_export(&tampered, &fp, &me, &requester, &nonce)
-                .unwrap_err();
-            assert!(format!("{err:#}").contains("did not verify"), "{err:#}");
-        });
     }
 
     fn bound_refresh(cn: &str, key: &ed25519_dalek::SigningKey, receiver: &str, now: i64) -> Value {

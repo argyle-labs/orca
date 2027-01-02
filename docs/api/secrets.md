@@ -21,6 +21,7 @@ List secrets: paged, searchable, filterable and sortable.
 | `q` | query | `string or null` | no | Server-side search text. |
 | `filter` | query | `object` | no | Filter secrets. |
 | `sort` | query | `Sort_for_SecretSortKey or null` | no |  |
+| `watch` | query | `boolean` | no |  |
 
 #### Response 200 (`Page_for_OrcaSecret`)
 
@@ -45,6 +46,46 @@ Create secrets; `dryRun` returns the plan.
 | Method | Path | Operation | Needs |
 |---|---|---|---|
 | `POST` | `/v1/secrets` | `secrets_create` | — |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`SecretDraft`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `description` | `string or null` | no |  |
+| `grants` | `array or null` | no | Who may read the value. |
+| `name` | `string` | yes |  |
+| `path` | `string or null` | no | The value's path in its source; required for every source but `inline`. |
+| `source` | `string` | no | The source holding the value; `inline` when omitted. |
+| `value` | `string or null` | no | The value of an `inline` secret. Write-only: it is never returned. |
+
+#### Response 200 (`Mutation_for_OrcaSecret`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `OrcaSecret` | no | A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
+### `secrets_upsert`
+
+Create or replace secrets by its natural key; `dryRun` returns the plan.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PUT` | `/v1/secrets` | `secrets_upsert` | step-up |
 
 #### Parameters
 
@@ -301,14 +342,17 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 
 ### `Finding`
 
-Something about a resource that needs attention, with its cause and the actions that resolve it.
+One diagnosed condition, deduplicated by `(source, kind, subject)`. Stored as an alert that resolves in place once the condition clears.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cause` | `string` | yes |  |
-| `dismissed` | `boolean` | no | Dismissed by an operator; dismissing is a PATCH on the resource. |
-| `id` | `string` | yes |  |
-| `remediation` | `Remediation[]` | no |  |
+| `detail` | `string` | no |  |
+| `kind` | `FindingKind` | yes | What is wrong; one of the kinds its source declared. |
+| `remediation` | `Remediation[]` | no | The ways out. An automatic one is applied by planning its tool and applying the plan with `activities.patch`. |
+| `severity` | `DiagnosticSeverity` | yes | How serious a [`Finding`] is. Ordered least→most severe. One of: `ok`, `info`, `warn`, `crit`. |
+| `source` | `string` | no |  |
+| `subject` | `string` | yes |  |
 
 ### `SecretAccessGrant`
 

@@ -26,8 +26,7 @@ pub fn nudge() {
 }
 
 fn poll_interval() -> Duration {
-    db::pool::Db::process()
-        .read(repo::load)
+    repo::load()
         .ok()
         .flatten()
         .map_or(Duration::from_secs(DEFAULT_POLL_SECS), |r| {
@@ -36,11 +35,7 @@ fn poll_interval() -> Duration {
 }
 
 async fn tick() -> bool {
-    let configured = db::pool::Db::process()
-        .read(repo::load)
-        .ok()
-        .flatten()
-        .is_some();
+    let configured = repo::load().ok().flatten().is_some();
     let Ok(config) = db::startup::shared_config() else {
         return false;
     };
@@ -329,7 +324,7 @@ fn judged(
 
 pub fn check(conn: &Connection, d: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
     judged(
-        repo::load(conn)?.as_ref(),
+        repo::load()?.as_ref(),
         &|op| secrets::exec_secret_op(conn, &secrets::Principal::Core, op),
         d,
     )
@@ -342,7 +337,7 @@ pub fn receive(client: &str, d: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
         client,
         Instant::now(),
         || {
-            let repo = db.read(repo::load)?;
+            let repo = repo::load()?;
             judged(
                 repo.as_ref(),
                 &|op| secrets::exec_secret_op_pooled(&secrets::Principal::Core, op),

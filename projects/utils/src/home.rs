@@ -47,9 +47,7 @@ impl HomeEnv {
 
     #[must_use]
     pub fn diverts_to_sandbox(&self, requested: &Path) -> bool {
-        self.cargo_test
-            && !requested.starts_with(std::env::temp_dir())
-            && self.home_state_dir().is_some()
+        self.cargo_test && !requested.starts_with(std::env::temp_dir())
     }
 
     #[must_use]
@@ -198,6 +196,17 @@ mod tests {
         );
         assert!(home.cargo_test);
         assert_eq!(home.orca_home(), Some(temp));
+    }
+
+    #[test]
+    fn a_test_run_diverts_an_orca_home_outside_temp_without_home() {
+        let home = HomeEnv::resolve(Some(PathBuf::from("/srv/orca")), None, true);
+        let resolved = home.orca_home().expect("sandbox home");
+        assert!(
+            resolved.starts_with(std::env::temp_dir()),
+            "{}",
+            resolved.display()
+        );
     }
 
     #[cfg(feature = "test-scope")]

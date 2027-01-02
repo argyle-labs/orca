@@ -6,9 +6,7 @@ pub const RETAIN_PER_JOB: i64 = 1440;
 pub const RETAIN_SETTING: &str = "retention.scheduler_runs_per_job";
 
 pub fn retain_per_job(conn: &Connection) -> i64 {
-    crate::settings::get(conn, RETAIN_SETTING)
-        .ok()
-        .flatten()
+    crate::config_store::setting(conn, RETAIN_SETTING)
         .and_then(|v| v.trim().parse::<i64>().ok())
         .filter(|n| *n > 0)
         .unwrap_or(RETAIN_PER_JOB)
@@ -213,7 +211,11 @@ mod tests {
     #[test]
     fn retention_honors_settings_override() {
         let conn = test_conn().unwrap();
-        crate::settings::set(&conn, RETAIN_SETTING, "3").unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            params![RETAIN_SETTING, "3"],
+        )
+        .unwrap();
         assert_eq!(retain_per_job(&conn), 3);
         for i in 0..10 {
             record(
@@ -242,9 +244,17 @@ mod tests {
     #[test]
     fn retention_ignores_invalid_setting() {
         let conn = test_conn().unwrap();
-        crate::settings::set(&conn, RETAIN_SETTING, "not-a-number").unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            params![RETAIN_SETTING, "not-a-number"],
+        )
+        .unwrap();
         assert_eq!(retain_per_job(&conn), RETAIN_PER_JOB);
-        crate::settings::set(&conn, RETAIN_SETTING, "0").unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            params![RETAIN_SETTING, "0"],
+        )
+        .unwrap();
         assert_eq!(retain_per_job(&conn), RETAIN_PER_JOB);
     }
 }

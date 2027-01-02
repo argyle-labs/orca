@@ -305,3 +305,15 @@ fn a_missing_workspace_root_fails() {
         "{err}"
     );
 }
+
+#[test]
+fn generation_resolves_paths_from_the_given_manifest_dir() {
+    let first = workspace(SERVER_ON_A, A_ON_ORCA, &[("a/src/lib.rs", "")]);
+    let second = workspace(SERVER_ON_A, A_ON_ORCA, &[("a/src/lib.rs", "")]);
+    let generated = run(&second).expect("generates");
+    assert!(!generated.watched.is_empty());
+    for path in &generated.watched {
+        assert!(path.starts_with(second.path()), "{}", path.display());
+        assert!(!path.starts_with(first.path()), "{}", path.display());
+    }
+}

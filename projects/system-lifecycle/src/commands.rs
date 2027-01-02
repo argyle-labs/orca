@@ -1146,8 +1146,7 @@ fn apply_plugin_signatures(raw: &str, log: &mut UpdateLog) {
         ));
         return;
     };
-    let written = db::pool::Db::process()
-        .write(|c| db::settings::set(c, SIGNATURE_POLICY_KEY, policy.as_str()))
+    let written = settings::set(SIGNATURE_POLICY_KEY, policy.as_str())
         .map(|()| format!("plugin signature policy set to {}", policy.as_str()));
     log.record(written, "write plugin signature policy");
 }
@@ -1158,7 +1157,7 @@ async fn apply_host_identity(args: &SystemUpdateArgs, log: &mut UpdateLog) -> Id
         applied.hostname = apply_hostname(name, log).await;
     }
     if let Some(v) = non_blank(args.fqdn.as_deref()) {
-        match db::open_default().and_then(|c| db::settings::set(&c, "host.fqdn", v)) {
+        match settings::set("host.fqdn", v) {
             Ok(()) => {
                 applied.fqdn = Some(v.to_owned());
                 log.notes.push(format!("fqdn set to {v}"));
@@ -1167,14 +1166,12 @@ async fn apply_host_identity(args: &SystemUpdateArgs, log: &mut UpdateLog) -> Id
         }
     }
     if let Some(enabled) = args.local_login {
-        let written = db::open_default()
-            .and_then(|c| db::settings::set(&c, "auth.local_login_enabled", &enabled.to_string()))
-            .map(|()| {
-                format!(
-                    "local login {}",
-                    if enabled { "enabled" } else { "disabled" }
-                )
-            });
+        let written = settings::set("auth.local_login_enabled", &enabled.to_string()).map(|()| {
+            format!(
+                "local login {}",
+                if enabled { "enabled" } else { "disabled" }
+            )
+        });
         log.record(written, "local_login set failed");
     }
     for (label, val) in [
@@ -1184,8 +1181,8 @@ async fn apply_host_identity(args: &SystemUpdateArgs, log: &mut UpdateLog) -> Id
         ("tailscale_v6", args.tailscale_v6.as_deref()),
     ] {
         if let Some(v) = non_blank(val) {
-            match db::open_default()
-                .and_then(|c| db::host_addressing::upsert_host_addressing(&c, label, v, "manual"))
+            match db::pool::Db::process()
+                .write(|c| db::host_addressing::upsert_host_addressing(c, label, v, "manual"))
             {
                 Ok(()) => {
                     applied.addressing_set.push(format!("{label}={v}"));
@@ -1203,9 +1200,7 @@ async fn apply_hostname(name: &str, log: &mut UpdateLog) -> Option<String> {
         log.errors.push(format!("hostname set failed: {e}"));
         return None;
     }
-    if let Ok(conn) = db::open_default()
-        && let Err(e) = db::settings::set(&conn, "host.display_name", name)
-    {
+    if let Err(e) = settings::set("host.display_name", name) {
         log.errors
             .push(format!("write host.display_name setting: {e}"));
     }
@@ -1235,18 +1230,13 @@ fn refresh_host_addressing(args: &SystemUpdateArgs, ctx: &contract::ToolCtx, log
     if !args.has_host_action(HostAction::RefreshHost) {
         return;
     }
-    match db::open_default() {
-        Ok(conn) => {
-            if let Ok(hook) = ctx.service::<Arc<dyn system::host::HostRefreshHook + Send + Sync>>()
-                && let Err(e) = hook.refresh(&conn)
-            {
-                log.errors.push(format!("host refresh hook failed: {e}"));
-            }
-            log.notes
-                .push("host addressing channels re-detected".to_owned());
-        }
-        Err(e) => log.errors.push(format!("host refresh db open failed: {e}")),
+    if let Ok(hook) = ctx.service::<Arc<dyn system::host::HostRefreshHook + Send + Sync>>()
+        && let Err(e) = hook.refresh()
+    {
+        log.errors.push(format!("host refresh hook failed: {e}"));
     }
+    log.notes
+        .push("host addressing channels re-detected".to_owned());
 }
 
 async fn apply_os_packages(args: &SystemUpdateArgs, log: &mut UpdateLog) -> Option<String> {
@@ -1510,17 +1500,17 @@ async fn list_version_page(
 }
 
 fn current_hostname() -> Option<String> {
-    db::open_default()
+    settings::get("host.display_name")
         .ok()
-        .and_then(|c| db::settings::get(&c, "host.display_name").ok().flatten())
+        .flatten()
         .filter(|v| !v.trim().is_empty())
         .or_else(|| Some(system::host::os_hostname()))
 }
 
 fn current_fqdn() -> Option<String> {
-    db::open_default()
+    settings::get("host.fqdn")
         .ok()
-        .and_then(|c| db::settings::get(&c, "host.fqdn").ok().flatten())
+        .flatten()
         .filter(|v| !v.trim().is_empty())
 }
 
@@ -1528,10 +1518,7 @@ pub(crate) fn fetch_capability(env: &contract::config::OrcaEnv) -> (bool, Option
     if !system::update::source_is_github() || !resolve_github_token(env).is_empty() {
         return (false, None);
     }
-    let Ok(conn) = db::open_default() else {
-        return (false, None);
-    };
-    let Ok(peers) = db::mesh::peerdb::list_peers(&conn) else {
+    let Ok(peers) = db::pool::Db::process().read(db::mesh::peerdb::list_peers) else {
         return (false, None);
     };
     if peers.iter().any(|p| p.departed_at.is_none()) {
@@ -1553,8 +1540,8 @@ async fn delegate_fetch_and_apply(
         .map(normalise_version);
     let target = build_target().to_owned();
 
-    let conn = db::open_default().context("open orca.db for peer enumeration")?;
-    let candidates: Vec<db::mesh::peerdb::PeerRow> = db::mesh::peerdb::list_peers(&conn)
+    let candidates: Vec<db::mesh::peerdb::PeerRow> = db::pool::Db::process()
+        .read(db::mesh::peerdb::list_peers)
         .context("list paired peers")?
         .into_iter()
         .filter(|p| p.departed_at.is_none())
@@ -3075,9 +3062,7 @@ mod tests {
     }
 
     fn seed_local_id(id: &str) {
-        db::pool::Db::process()
-            .write(|c| db::settings::set(c, db::config_store::LOCAL_SYSTEM_ID_SETTING, id))
-            .expect("seed local id");
+        settings::set(db::config_store::LOCAL_SYSTEM_ID_SETTING, id).expect("seed local id");
     }
 
     #[tokio::test]
@@ -3256,21 +3241,21 @@ mod tests {
         let dbp = scratch_db_path("secure-no-transport");
         let peer_id = utils::id::new();
         let err = db::with_db_path(dbp, async {
-            {
-                let conn = db::open_default().expect("open scoped db");
-                db::mesh::peerdb::upsert_peer(
-                    &conn,
-                    db::mesh::peerdb::PeerEndpoint {
-                        peer_id: &peer_id,
-                        hostname: "delta-host",
-                        addr: "10.0.0.9",
-                        port: 8099,
-                    },
-                    None,
-                    "",
-                )
+            db::pool::Db::process()
+                .write(|conn| {
+                    db::mesh::peerdb::upsert_peer(
+                        conn,
+                        db::mesh::peerdb::PeerEndpoint {
+                            peer_id: &peer_id,
+                            hostname: "delta-host",
+                            addr: "10.0.0.9",
+                            port: 8099,
+                        },
+                        None,
+                        "",
+                    )
+                })
                 .expect("insert peer");
-            }
             delegate_fetch_and_apply(
                 Delegated {
                     version: Some("0.0.9"),

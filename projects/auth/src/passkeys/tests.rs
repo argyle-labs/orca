@@ -743,6 +743,7 @@ fn stored(sign_count: i64) -> store::StoredPasskey {
         aaguid: String::new(),
         rp_id: "orca.example".into(),
         suspect: false,
+        version: 0,
         created_at: "t0".into(),
         last_used_at: None,
         updated_at: "t0".into(),
@@ -788,24 +789,17 @@ fn finish(raw_id: &[u8], count: u32) -> anyhow::Result<store::StoredPasskey> {
     )
 }
 
-struct FixedSealer;
-
-impl store::RowSealer for FixedSealer {
-    fn member(&self) -> anyhow::Result<String> {
-        Ok("member-a".to_owned())
-    }
-
-    fn seal(&self, _message: &[u8]) -> anyhow::Result<String> {
-        Ok("sealed".to_owned())
-    }
-}
-
 async fn with_db(test: impl Future<Output = ()>) {
-    store::install_sealer(Box::new(FixedSealer));
+    member_pki();
+    db::consistent::testing::solo();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
-    db::with_db_path(path, test).await;
+    db::with_db_path(path, async {
+        add_user(OWNER, "owner");
+        test.await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -826,58 +820,27 @@ async fn every_assertion_failure_is_the_same_refusal() {
 }
 
 #[tokio::test]
-async fn a_counter_that_does_not_grow_marks_the_passkey_suspect_until_confirmed() {
+async fn a_counter_that_does_not_grow_marks_the_passkey_suspect_for_good() {
     with_db(async {
         store::insert(stored(5)).unwrap();
         assert!(finish(CRED_ID, 5).is_err());
         let id = utils::encoding::base64url_encode(CRED_ID);
         assert!(store::get(&id).unwrap().unwrap().suspect);
         assert!(finish(CRED_ID, 6).is_err());
-        assert!(super::reconfirm(Some(&id), "u2").is_err());
-        assert!(!super::reconfirm(Some(&id), OWNER).unwrap().suspect);
-        assert_eq!(finish(CRED_ID, 6).unwrap().sign_count, 6);
+        assert!(store::get(&id).unwrap().unwrap().suspect);
     })
     .await;
 }
 
 fn member_pki() -> std::path::PathBuf {
     static PKI: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    PKI.get_or_init(|| {
-        let pki = contract::config::paths::pki_dir().unwrap();
-        if !pki::mesh_server_cert_path(&pki).exists() {
-            pki::init_mesh_ca(&pki, "member-a").unwrap();
-        }
-        pki
-    })
-    .clone()
-}
-
-fn other_member_pki(member: &str) -> tempfile::TempDir {
-    let shared = member_pki();
-    let other = tempfile::tempdir().unwrap();
-    for path in [pki::mesh_ca_cert_path, pki::mesh_ca_key_path] {
-        let to = path(other.path());
-        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-        std::fs::copy(path(&shared), to).unwrap();
-    }
-    std::fs::create_dir_all(pki::mesh_server_cert_path(other.path()).parent().unwrap()).unwrap();
-    pki::reissue_mesh_server_cert(other.path(), member).unwrap();
-    let now = utils::time::now_millis_since_epoch();
-    let ca_cert_pem = pki::read_pki_file(pki::mesh_ca_cert_path(&shared)).unwrap();
-    db::pool::Db::process()
-        .write(|c| {
-            c.execute(
-                "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at) VALUES (?1, ?1, ?2, ?3, ?3)",
-                rusqlite::params![member, ca_cert_pem, now],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    other
+    PKI.get_or_init(|| crate::testing::member_pki().unwrap())
+        .clone()
 }
 
 async fn in_db<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
     member_pki();
+    db::consistent::testing::solo();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
@@ -926,6 +889,7 @@ fn passkey(id: &str, user_id: &str) -> store::StoredPasskey {
         sign_count: 0,
         backup: PasskeyBackup::Ineligible,
         suspect: false,
+        version: 0,
         aaguid: String::new(),
         created_at: now.clone(),
         last_used_at: None,
@@ -938,33 +902,6 @@ fn passkey(id: &str, user_id: &str) -> store::StoredPasskey {
 
 fn sealed(row: store::StoredPasskey, ago_ms: i64) -> store::StoredPasskey {
     store::sealed_by(&store::PkiSealer(Some(member_pki())), row, at(ago_ms)).unwrap()
-}
-
-fn peer_runs(version: &str) {
-    db::pool::Db::process()
-        .write(|c| {
-            c.execute(
-                "INSERT OR IGNORE INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at)
-                 VALUES ('member-b', 'member-b', '', 0, 0)",
-                [],
-            )?;
-            db::replicate::note_peer_version(c, "member-b", version)
-        })
-        .unwrap();
-}
-
-fn replicate(rows: &[store::StoredPasskey]) {
-    peer_runs("0.2.28");
-    replicate_from_any_version(rows);
-}
-
-fn replicate_from_any_version(rows: &[store::StoredPasskey]) {
-    let bundle = std::iter::once((
-        "user_passkeys".to_owned(),
-        serde_json::to_value(rows).unwrap(),
-    ))
-    .collect();
-    db::replicate_engine::merge_into_local("member-b", bundle).unwrap();
 }
 
 #[tokio::test]
@@ -1055,7 +992,7 @@ async fn deleting_a_user_cascades_to_their_credentials() {
         store::insert(passkey("cred", &user)).unwrap();
         db::pool::Db::process()
             .write(|c| {
-                db::settings::secret_set(c, &crate::second_factor::active_key(&user), "s")?;
+                ::settings::secret::set(&crate::second_factor::active_key(&user), "s")?;
                 db::user_two_factor::put(
                     c,
                     &user,
@@ -1071,7 +1008,7 @@ async fn deleting_a_user_cascades_to_their_credentials() {
         let (secret, factor) = db::pool::Db::process()
             .read(|c| {
                 Ok((
-                    db::settings::secret_get(c, &crate::second_factor::active_key(&user))?,
+                    ::settings::secret::get(&crate::second_factor::active_key(&user))?,
                     db::user_two_factor::get(c, &user)?,
                 ))
             })
@@ -1083,210 +1020,151 @@ async fn deleting_a_user_cascades_to_their_credentials() {
 }
 
 #[tokio::test]
-async fn passkeys_neither_flow_to_nor_from_a_peer_below_0_2_28() {
+async fn any_member_may_flag_a_passkey_locally() {
     in_db(|| async {
         let user = new_user("alice");
-        peer_runs("0.2.25");
-        let row = sealed(passkey("cred", &user), 0);
-        replicate_from_any_version(std::slice::from_ref(&row));
-        assert!(store::get("cred").unwrap().is_none());
-        store::insert(passkey("mine", &user)).unwrap();
-        let sent = db::pool::Db::process()
-            .read(|c| db::replicate_engine::export_for(c, "member-b"))
-            .unwrap();
-        assert!(!sent.contains_key("user_passkeys"));
-        peer_runs("0.2.28");
-        replicate_from_any_version(std::slice::from_ref(&row));
-        assert_eq!(store::get("cred").unwrap(), Some(row));
-    })
-    .await;
-}
+        let row = store::insert(passkey("cred", &user)).unwrap();
+        let flagged = store::mark_suspect("cred").unwrap();
+        assert!(flagged.suspect);
+        assert_ne!(flagged.seal, row.seal);
+        assert_eq!(store::get("cred").unwrap(), Some(flagged));
 
-#[tokio::test]
-async fn a_sealed_passkey_replicates() {
-    in_db(|| async {
-        let user = new_user("alice");
-        let row = sealed(passkey("cred", &user), 0);
-        replicate(std::slice::from_ref(&row));
-        assert_eq!(store::get("cred").unwrap(), Some(row));
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn forged_unsigned_and_foreign_passkeys_are_refused() {
-    in_db(|| async {
-        let user = new_user("alice");
-        let mut forged = sealed(passkey("forged", &user), 0);
-        forged.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
-        let unsigned = passkey("unsigned", &user);
-        let foreign_pki = tempfile::tempdir().unwrap();
-        pki::init_mesh_ca(foreign_pki.path(), "member-z").unwrap();
-        let foreign = store::sealed_by(
-            &store::PkiSealer(Some(foreign_pki.path().to_path_buf())),
-            passkey("foreign", &user),
+        let theirs = store::sealed_by(
+            &store::PkiSealer(Some(other_member_pki("member-z").path().to_owned())),
+            passkey("theirs", &user),
             at(0),
         )
         .unwrap();
-        let stranger = sealed(passkey("stranger", "no-such-user"), 0);
-        replicate(&[forged, unsigned, foreign, stranger]);
-        for id in ["forged", "unsigned", "foreign", "stranger"] {
-            assert!(store::get(id).unwrap().is_none(), "{id} was accepted");
-        }
+        assert_eq!(upsert(&theirs), db::consistent::WriteOutcome::Applied);
+        let flagged = store::mark_suspect("theirs").unwrap();
+        assert!(flagged.suspect);
+        assert_eq!(store::get("theirs").unwrap(), Some(flagged));
     })
     .await;
 }
 
 #[tokio::test]
-async fn an_immutable_field_change_is_refused() {
+async fn forged_or_unsigned_passkeys_are_refused_at_apply() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let sealed = sealed(passkey("forged", &user), 0);
+        let mut forged = sealed.clone();
+        forged.public_key = "another key".into();
+        let mut unsigned = passkey("unsigned", &user);
+        unsigned.sealed_by = "member-a".into();
+        for row in [&forged, &unsigned] {
+            assert_eq!(
+                db::consistent::Consistent::<store::StoredPasskey>::insert(row).unwrap(),
+                db::consistent::WriteOutcome::Rejected
+            );
+            assert_eq!(store::get(&row.id).unwrap(), None);
+        }
+        assert_eq!(
+            db::consistent::Consistent::<store::StoredPasskey>::insert(&sealed).unwrap(),
+            db::consistent::WriteOutcome::Applied
+        );
+    })
+    .await;
+}
+
+fn upsert(row: &store::StoredPasskey) -> db::consistent::WriteOutcome {
+    db::consistent::Consistent::<store::StoredPasskey>::upsert(row).unwrap()
+}
+
+#[tokio::test]
+async fn a_resealed_passkey_cannot_change_its_public_key_at_apply() {
     in_db(|| async {
         let user = new_user("alice");
         let original = sealed(passkey("cred", &user), 1_000);
-        replicate(std::slice::from_ref(&original));
-        let mut rewritten = original.clone();
-        rewritten.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
-        rewritten.updated_at = at(0);
-        let mut rehandled = original.clone();
-        rehandled.user_handle = utils::encoding::base64url_encode(b"another");
-        rehandled.updated_at = at(0);
-        replicate(&[sealed(rewritten, 0), sealed(rehandled, 0)]);
+        assert_eq!(upsert(&original), db::consistent::WriteOutcome::Applied);
+        let mut rekeyed = original.clone();
+        rekeyed.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
+        assert_eq!(
+            upsert(&sealed(rekeyed, 0)),
+            db::consistent::WriteOutcome::Rejected
+        );
         assert_eq!(store::get("cred").unwrap(), Some(original));
     })
     .await;
 }
 
-fn rejected(reason: &str) -> u64 {
-    orca::replicate_table::rejection_counts()
-        .get(&(
-            "member-b".to_owned(),
-            "user_passkeys".to_owned(),
-            reason.to_owned(),
-        ))
-        .copied()
-        .unwrap_or_default()
-}
-
-const IMMUTABLE_CHANGE: &str = "peer change to immutable fields refused";
-const FOREIGN_RESEAL: &str = "re-seal by a member other than the original sealer refused";
-
-#[tokio::test]
-async fn a_backdated_conflicting_passkey_is_refused() {
-    in_db(|| async {
-        let alice = new_user("alice");
-        let original = sealed(passkey("cred", &alice), 1_000);
-        replicate(std::slice::from_ref(&original));
-        let mut forged = passkey("cred", &alice);
-        forged.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
-        forged.updated_at = at(0);
-        let before = rejected(IMMUTABLE_CHANGE);
-        replicate(&[sealed(forged, 60_000)]);
-        assert_eq!(rejected(IMMUTABLE_CHANGE), before + 1);
-        assert_eq!(store::get("cred").unwrap(), Some(original));
-    })
-    .await;
-}
-
-fn resealed_by_other(
-    original: &store::StoredPasskey,
-    other: &tempfile::TempDir,
-    suspect: bool,
-) -> store::StoredPasskey {
-    let mut resealed = original.clone();
-    resealed.suspect = suspect;
-    resealed.updated_at = at(0);
-    store::sealed_by(
-        &store::PkiSealer(Some(other.path().to_owned())),
-        resealed,
-        at(0),
-    )
-    .unwrap()
+fn used(mut row: store::StoredPasskey, sign_count: i64, ago_ms: i64) -> store::StoredPasskey {
+    row.sign_count = sign_count;
+    row.last_used_at = Some(at(ago_ms));
+    sealed(row, 0)
 }
 
 #[tokio::test]
-async fn a_re_seal_by_a_different_member_is_refused_unless_it_only_raises_suspect() {
-    in_db(|| async {
-        let alice = new_user("alice");
-        let mut original = passkey("cred", &alice);
-        original.updated_at = at(60_000);
-        let original = sealed(original, 60_000);
-        replicate(std::slice::from_ref(&original));
-        let other = other_member_pki("member-z");
-        let before = rejected(FOREIGN_RESEAL);
-        replicate(&[resealed_by_other(&original, &other, false)]);
-        assert_eq!(rejected(FOREIGN_RESEAL), before + 1);
-        assert_eq!(store::get("cred").unwrap(), Some(original.clone()));
-        let flagged = resealed_by_other(&original, &other, true);
-        replicate(std::slice::from_ref(&flagged));
-        assert_eq!(rejected(FOREIGN_RESEAL), before + 1);
-        assert!(store::get("cred").unwrap().unwrap().suspect);
-        let cleared = resealed_by_other(&flagged, &other_member_pki("member-y"), false);
-        replicate(&[cleared]);
-        assert_eq!(rejected(FOREIGN_RESEAL), before + 2);
-        assert!(store::get("cred").unwrap().unwrap().suspect);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn an_oversized_sign_count_is_refused() {
+async fn a_sign_count_out_of_range_or_jumping_is_refused_at_apply() {
     in_db(|| async {
         let user = new_user("alice");
-        let mut row = sealed(passkey("cred", &user), 0);
+        let mut first = passkey("big", &user);
+        first.sign_count = 1_000_001;
+        assert_eq!(
+            upsert(&sealed(first, 0)),
+            db::consistent::WriteOutcome::Rejected
+        );
+        let mut row = passkey("cred", &user);
+        row.sign_count = 10;
+        row.last_used_at = Some(at(10_000));
+        let row = sealed(row, 0);
+        assert_eq!(upsert(&row), db::consistent::WriteOutcome::Applied);
+        for count in [i64::from(u32::MAX) + 1, -1, 10 + 1_001] {
+            assert_eq!(
+                upsert(&used(row.clone(), count, 0)),
+                db::consistent::WriteOutcome::Rejected,
+                "sign_count {count}"
+            );
+        }
+        assert_eq!(
+            upsert(&used(row, 10 + 1_000, 0)),
+            db::consistent::WriteOutcome::Applied
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_sign_count_raise_needs_a_later_use() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let mut row = passkey("cred", &user);
         row.sign_count = 5;
-        row.updated_at = at(2_000);
-        replicate(std::slice::from_ref(&row));
-        row.sign_count = i64::MAX;
-        row.updated_at = at(1_000);
-        replicate(std::slice::from_ref(&row));
-        row.sign_count = 5 + 1_000_001;
-        row.updated_at = at(500);
-        replicate(std::slice::from_ref(&row));
-        assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 5);
+        row.last_used_at = Some(at(5_000));
+        let row = sealed(row, 0);
+        assert_eq!(upsert(&row), db::consistent::WriteOutcome::Applied);
+        let mut unused = row.clone();
+        unused.sign_count = 6;
+        unused.last_used_at = None;
+        for bad in [
+            sealed(unused, 0),
+            used(row.clone(), 6, 5_000),
+            used(row.clone(), 6, 9_000),
+        ] {
+            assert_eq!(upsert(&bad), db::consistent::WriteOutcome::Rejected);
+        }
+        assert_eq!(store::get("cred").unwrap(), Some(row));
     })
     .await;
 }
 
 #[tokio::test]
-async fn the_sign_count_merges_as_max() {
+async fn repeated_raises_cannot_outrun_the_per_write_bound() {
     in_db(|| async {
         let user = new_user("alice");
-        let mut row = sealed(passkey("cred", &user), 0);
-        row.sign_count = 5;
-        row.updated_at = at(2_000);
-        replicate(std::slice::from_ref(&row));
-        row.sign_count = 3;
-        row.updated_at = at(1_000);
-        replicate(std::slice::from_ref(&row));
-        assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 5);
-        row.sign_count = 9;
-        row.last_used_at = Some(at(500));
-        row.updated_at = at(500);
-        replicate(std::slice::from_ref(&row));
-        assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 9);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn repeated_peer_bumps_cannot_outrun_the_per_merge_bound() {
-    in_db(|| async {
-        let user = new_user("alice");
-        let mut row = sealed(passkey("cred", &user), 0);
+        let mut row = passkey("cred", &user);
         row.sign_count = 5;
         row.last_used_at = Some(at(100_000));
-        row.updated_at = at(100_000);
-        replicate(std::slice::from_ref(&row));
-        row.sign_count = 6;
-        row.updated_at = at(95_000);
-        replicate(std::slice::from_ref(&row));
-        assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 5);
-        for merge in 1..=5 {
-            row.sign_count += 1_001;
-            row.last_used_at = Some(at(90_000 - merge * 1_000));
-            row.updated_at = at(90_000 - merge * 1_000);
-            replicate(std::slice::from_ref(&row));
-            row.sign_count = store::get("cred").unwrap().unwrap().sign_count + 1_000;
-            replicate(std::slice::from_ref(&row));
+        let mut row = sealed(row, 0);
+        assert_eq!(upsert(&row), db::consistent::WriteOutcome::Applied);
+        for step in 1..=5 {
+            let ago = 90_000 - step * 1_000;
+            assert_eq!(
+                upsert(&used(row.clone(), row.sign_count + 1_001, ago)),
+                db::consistent::WriteOutcome::Rejected
+            );
+            row = used(row.clone(), row.sign_count + 1_000, ago);
+            assert_eq!(upsert(&row), db::consistent::WriteOutcome::Applied);
         }
         assert_eq!(
             store::get("cred").unwrap().unwrap().sign_count,
@@ -1296,107 +1174,204 @@ async fn repeated_peer_bumps_cannot_outrun_the_per_merge_bound() {
     .await;
 }
 
-async fn in_fresh_db<T, F: Future<Output = T>>(test: impl FnOnce() -> F) -> T {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("orca.db");
-    db::open_unencrypted(&path).unwrap();
-    db::with_db_path(path, test()).await
-}
-
-fn delete_op(
-    sealed_by: &str,
-    seal: &str,
-) -> std::collections::BTreeMap<String, utils::json::JsonRpcValue> {
-    std::iter::once((
-        "replication_ops".to_owned(),
-        serde_json::json!([{
-            "op_id": utils::id::new(),
-            "entity": "user_passkeys",
-            "key_col": "id",
-            "key_val": "cred",
-            "op": "delete",
-            "origin": "b",
-            "stamp_ms": utils::time::now_millis_since_epoch(),
-            "sealed_by": sealed_by,
-            "seal": seal,
-        }]),
-    ))
-    .collect()
-}
-
-fn apply_deletes() {
-    db::pool::Db::process()
-        .write(db::replication_ops::apply_pending_deletes)
-        .unwrap();
+#[tokio::test]
+async fn a_passkey_of_no_user_is_refused_at_apply() {
+    in_db(|| async {
+        let orphan = sealed(passkey("orphan", "no-such-user"), 0);
+        assert_eq!(upsert(&orphan), db::consistent::WriteOutcome::Rejected);
+        assert!(
+            !db::pool::Db::process()
+                .read(
+                    |c| Ok(db::consistent::ConsistentTables::registered().admits(
+                        c,
+                        "user_passkeys",
+                        &db::table::TableRow::written(&orphan)?
+                            .into_iter()
+                            .map(db::consistent::Cell::from)
+                            .collect::<Vec<_>>()
+                    ))
+                )
+                .unwrap()
+        );
+        assert_eq!(store::get("orphan").unwrap(), None);
+    })
+    .await;
 }
 
 #[tokio::test]
-async fn only_a_sealed_delete_removes_a_replicated_passkey() {
-    member_pki();
-    let user = utils::id::new();
-    let row = sealed(passkey("cred", &user), 0);
-    let sealed_ops = in_fresh_db(|| async {
-        add_user(&user, "alice");
-        replicate(std::slice::from_ref(&row));
-        assert!(store::delete("cred").unwrap());
-        db::pool::Db::process()
-            .read(db::replicate::export_all)
-            .unwrap()
-            .into_iter()
-            .filter(|(name, _)| name == "replication_ops")
-            .collect::<std::collections::BTreeMap<_, _>>()
-    })
-    .await;
-    in_fresh_db(|| async {
-        add_user(&user, "alice");
-        replicate(std::slice::from_ref(&row));
-        for (by, seal) in [("", ""), ("member-a", "{}")] {
-            db::replicate_engine::merge_into_local("member-b", delete_op(by, seal)).unwrap();
-            apply_deletes();
-            assert!(
-                store::get("cred").unwrap().is_some(),
-                "an unsealed delete by {by:?} landed"
-            );
+async fn unsealed_mutable_fields_are_refused_at_apply() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let row = sealed(passkey("cred", &user), 0);
+        assert_eq!(upsert(&row), db::consistent::WriteOutcome::Applied);
+        let mut renamed = sealed(row.clone(), 0);
+        renamed.name = "renamed".into();
+        let mut backed = sealed(row.clone(), 0);
+        backed.backup = PasskeyBackup::BackedUp;
+        let mut touched = sealed(row.clone(), 0);
+        touched.last_used_at = Some(at(0));
+        for bad in [renamed, backed, touched] {
+            assert_eq!(upsert(&bad), db::consistent::WriteOutcome::Rejected);
         }
-        db::replicate_engine::merge_into_local("member-b", sealed_ops).unwrap();
-        apply_deletes();
-        assert!(store::get("cred").unwrap().is_none());
+        assert_eq!(store::get("cred").unwrap(), Some(row));
+    })
+    .await;
+}
+
+fn other_member_pki(member: &str) -> tempfile::TempDir {
+    let shared = member_pki();
+    let other = tempfile::tempdir().unwrap();
+    for path in [pki::mesh_ca_cert_path, pki::mesh_ca_key_path] {
+        let to = path(other.path());
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(path(&shared), to).unwrap();
+    }
+    std::fs::create_dir_all(pki::mesh_server_cert_path(other.path()).parent().unwrap()).unwrap();
+    pki::reissue_mesh_server_cert(other.path(), member).unwrap();
+    let now = utils::time::now_millis_since_epoch();
+    let ca_cert_pem = pki::read_pki_file(pki::mesh_ca_cert_path(&shared)).unwrap();
+    db::pool::Db::process()
+        .write(|c| {
+            c.execute(
+                "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at) VALUES (?1, ?1, ?2, ?3, ?3)",
+                rusqlite::params![member, ca_cert_pem, now],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    other
+}
+
+fn resealed_by(
+    row: &store::StoredPasskey,
+    other: &tempfile::TempDir,
+    suspect: bool,
+) -> store::StoredPasskey {
+    let mut row = row.clone();
+    row.suspect = suspect;
+    store::sealed_by(&store::PkiSealer(Some(other.path().to_owned())), row, at(0)).unwrap()
+}
+
+#[tokio::test]
+async fn any_admitted_member_may_raise_suspect_but_none_may_lower_it() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let original = store::insert(passkey("cred", &user)).unwrap();
+        let flagged = resealed_by(&original, &other_member_pki("member-z"), true);
+        assert_eq!(upsert(&flagged), db::consistent::WriteOutcome::Applied);
+        assert!(store::get("cred").unwrap().unwrap().suspect);
+        for lowering in [
+            resealed_by(&flagged, &other_member_pki("member-y"), false),
+            sealed(
+                store::StoredPasskey {
+                    suspect: false,
+                    ..flagged.clone()
+                },
+                0,
+            ),
+        ] {
+            assert_eq!(upsert(&lowering), db::consistent::WriteOutcome::Rejected);
+        }
+        assert_eq!(store::get("cred").unwrap(), Some(flagged));
     })
     .await;
 }
 
 #[tokio::test]
-async fn only_the_registering_member_may_flag_a_passkey_and_a_peer_cannot_clear_it() {
+async fn a_sign_count_rollback_is_refused_at_apply() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let mut row = passkey("cred", &user);
+        row.sign_count = 10;
+        let row = sealed(row, 0);
+        assert_eq!(upsert(&row), db::consistent::WriteOutcome::Applied);
+        let mut rolled_back = row.clone();
+        rolled_back.sign_count = 9;
+        assert_eq!(
+            upsert(&sealed(rolled_back, 0)),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert_eq!(store::get("cred").unwrap(), Some(row));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn un_suspecting_a_passkey_is_refused_at_apply() {
+    in_db(|| async {
+        let user = new_user("alice");
+        store::insert(passkey("cred", &user)).unwrap();
+        let flagged = store::mark_suspect("cred").unwrap();
+        let mut cleared = flagged.clone();
+        cleared.suspect = false;
+        assert_eq!(
+            upsert(&sealed(cleared, 0)),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert_eq!(store::get("cred").unwrap(), Some(flagged));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn replaying_an_older_sealed_passkey_is_refused_at_apply() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let original = store::insert(passkey("cred", &user)).unwrap();
+        let flagged = store::mark_suspect("cred").unwrap();
+        assert_eq!(upsert(&original), db::consistent::WriteOutcome::Rejected);
+        let mut same_version = original;
+        same_version.sign_count = 1;
+        same_version.version = flagged.version - 1;
+        assert_eq!(
+            upsert(&sealed(same_version, 0)),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert_eq!(store::get("cred").unwrap(), Some(flagged));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unsealed_passkey_delete_is_refused_at_apply() {
     in_db(|| async {
         let user = new_user("alice");
         let row = store::insert(passkey("cred", &user)).unwrap();
-        let flagged = store::mark_suspect("cred").unwrap();
-        assert!(flagged.suspect);
-        let mut cleared = row;
-        cleared.suspect = false;
-        cleared.name = "renamed".into();
-        cleared.updated_at = at(-1_000);
-        replicate(&[cleared]);
-        let got = store::get("cred").unwrap().unwrap();
-        assert!(got.suspect);
-        assert_eq!(got.seal, flagged.seal);
-        assert_eq!(got.name, "renamed");
+        assert_eq!(
+            db::consistent::Consistent::<store::StoredPasskey>::delete(&"cred").unwrap(),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert_eq!(store::get("cred").unwrap(), Some(row));
+        let forged = db::consistent::DeleteSeal {
+            sealed_by: "member-a".into(),
+            sealed_at: at(0),
+            seal: "forged".into(),
+        };
+        assert_eq!(
+            db::consistent::Consistent::<store::StoredPasskey>::sealed_delete(&"cred", forged)
+                .unwrap(),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert!(store::get("cred").unwrap().is_some());
+    })
+    .await;
+}
 
-        let foreign_pki = tempfile::tempdir().unwrap();
-        pki::init_mesh_ca(foreign_pki.path(), "member-z").unwrap();
-        let mut theirs = passkey("theirs", &user);
-        theirs.sealed_by = "member-z".into();
-        db::pool::Db::process()
-            .write(|c| {
-                c.execute(
-                    "INSERT INTO user_passkeys (id, user_id, user_handle, rp_id, name, public_key, aaguid, created_at, updated_at, sealed_by, sealed_at, seal)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?8, '')",
-                    rusqlite::params![theirs.id, theirs.user_id, theirs.user_handle, theirs.rp_id, theirs.name, theirs.public_key, theirs.aaguid, theirs.created_at, theirs.sealed_by],
-                )?;
-                Ok(())
-            })
-            .unwrap();
-        assert!(store::mark_suspect("theirs").is_err());
+#[tokio::test]
+async fn a_deleted_passkey_cannot_be_reinserted_with_another_key() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let original = store::insert(passkey("cred", &user)).unwrap();
+        assert!(store::delete("cred").unwrap());
+        let mut rekeyed = passkey("cred", &user);
+        rekeyed.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
+        assert_eq!(
+            db::consistent::Consistent::<store::StoredPasskey>::insert(&sealed(rekeyed, 0))
+                .unwrap(),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert_eq!(upsert(&original), db::consistent::WriteOutcome::Rejected);
+        assert_eq!(store::get("cred").unwrap(), None);
     })
     .await;
 }
@@ -1426,4 +1401,35 @@ fn passkey_finishes_route_to_the_member_that_began_them() {
         assert_eq!((route.member_of)(&args).as_deref(), Some("member-a"));
         assert_eq!((route.member_of)(&serde_json::json!({})), None);
     }
+}
+
+#[tokio::test]
+async fn a_tombstone_past_the_offline_window_is_pruned_and_its_key_can_return() {
+    in_db(|| async {
+        let user = new_user("alice");
+        store::insert(passkey("cred", &user)).unwrap();
+        assert!(store::delete("cred").unwrap());
+        let now = utils::time::now().unix_seconds();
+        let insert = || {
+            db::consistent::Consistent::<store::StoredPasskey>::insert(&sealed(
+                passkey("cred", &user),
+                0,
+            ))
+            .unwrap()
+        };
+        db::consistent::prune_tombstones(now - 3_600).unwrap();
+        assert_eq!(insert(), db::consistent::WriteOutcome::Rejected);
+        db::pool::Db::process()
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE raft_tombstones SET buried_at = buried_at - 7200",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        db::consistent::prune_tombstones(now - 3_600).unwrap();
+        assert_eq!(insert(), db::consistent::WriteOutcome::Applied);
+    })
+    .await;
 }

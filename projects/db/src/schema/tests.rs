@@ -92,7 +92,8 @@ fn a_nullability_change_rebuilds_the_table_and_cannot_go_down() {
     let v3 = plan(&declared::<WidgetV3>(), &v2).unwrap();
     assert_eq!(
         v3.up,
-        "CREATE TABLE widgets__rebuild (\n    id TEXT PRIMARY KEY,\n    title TEXT NOT NULL,\n    count INTEGER DEFAULT 0\n);\n\
+        "-- orca:irreversible\n\
+         CREATE TABLE widgets__rebuild (\n    id TEXT PRIMARY KEY,\n    title TEXT NOT NULL,\n    count INTEGER DEFAULT 0\n);\n\
          INSERT INTO widgets__rebuild (id, title, count) SELECT id, title, count FROM widgets;\n\
          DROP TABLE widgets;\n\
          ALTER TABLE widgets__rebuild RENAME TO widgets;\n\
@@ -176,4 +177,61 @@ fn a_dropped_column_reads_as_its_default() {
         (row.id.as_str(), row.title.as_str(), row.count, row.note),
         ("w", "t", Some(3), None)
     );
+}
+
+#[orca::object(no_schema, copy, eq, rename_all = "kebab-case")]
+enum Shade {
+    Light,
+    Dark,
+}
+
+impl super::Column for Shade {
+    const KIND: super::ColumnKind = super::ColumnKind::Text;
+    const CHECK: Option<super::ColumnCheck> = Some(super::ColumnCheck::OneOf(&["light", "dark"]));
+}
+
+#[orca::object(table = "swatches")]
+struct SwatchV1 {
+    #[orca(key)]
+    id: String,
+    shade: Shade,
+    #[orca(default = 0)]
+    weight: i64,
+}
+
+#[orca::object(table = "swatches")]
+struct SwatchV2 {
+    #[orca(key)]
+    id: String,
+    shade: Shade,
+    #[orca(default = 0)]
+    weight: Option<i64>,
+}
+
+#[test]
+fn an_enum_column_keeps_its_check_through_a_rebuild() {
+    let created = plan(&declared::<SwatchV1>(), &Lock::default()).unwrap();
+    assert!(
+        created
+            .up
+            .contains("shade TEXT NOT NULL CHECK (shade IN ('light', 'dark'))"),
+        "{}",
+        created.up
+    );
+    let rebuilt = plan(&declared::<SwatchV2>(), &created.lock).unwrap();
+    assert!(rebuilt.up.contains("swatches__rebuild"), "{}", rebuilt.up);
+    assert!(
+        rebuilt
+            .up
+            .contains("shade TEXT NOT NULL CHECK (shade IN ('light', 'dark'))"),
+        "{}",
+        rebuilt.up
+    );
+}
+
+#[test]
+fn a_declared_table_without_a_migration_is_reported() {
+    let conn = crate::testing::test_conn().unwrap();
+    let missing = super::check_migrated(&conn).unwrap_err().to_string();
+    assert!(missing.contains("swatches."), "{missing}");
 }

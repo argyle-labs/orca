@@ -1,0 +1,12 @@
+{
+  "CiRunnerWorkload.cacheBudgetGb": "0.2.28",
+  "CiRunnerWorkload.cacheRoot": "0.2.28",
+  "CiRunnerWorkload.extraMounts": "0.2.28",
+  "CiRunnerWorkload.host": "0.2.28",
+  "CiRunnerWorkload.id": "0.2.28",
+  "CiRunnerWorkload.image": "0.2.28",
+  "CiRunnerWorkload.labels": "0.2.28",
+  "CiRunnerWorkload.privileged": "0.2.28",
+  "CiRunnerWorkload.rootJustification": "0.2.28",
+  "CiRunnerWorkload.runAs": "0.2.28"
+}

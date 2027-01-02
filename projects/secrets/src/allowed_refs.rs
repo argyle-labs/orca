@@ -1,5 +1,4 @@
 use anyhow::Result;
-use rusqlite::Connection;
 
 #[must_use]
 pub fn setting_key(backend: &str) -> String {
@@ -43,16 +42,16 @@ pub fn allows(allowlist: &[String], scope: &[String]) -> bool {
     })
 }
 
-pub fn load(conn: &Connection, backend: &str) -> Result<Vec<String>> {
-    Ok(db::settings::get(conn, &setting_key(backend))?
+pub fn load(backend: &str) -> Result<Vec<String>> {
+    Ok(settings::get(&setting_key(backend))?
         .map(|raw| parse(&raw))
         .unwrap_or_default())
 }
 
-pub fn store(conn: &Connection, backend: &str, entries: &[String]) -> Result<()> {
+pub fn store(backend: &str, entries: &[String]) -> Result<()> {
     validate_backend_name(backend)?;
     validate(entries)?;
-    db::settings::set(conn, &setting_key(backend), &entries.join(","))
+    settings::set(&setting_key(backend), &entries.join(","))
 }
 
 #[cfg(test)]
@@ -83,12 +82,13 @@ mod tests {
 
     #[test]
     fn stored_entries_load_back_in_order() {
-        let conn = db::testing::test_conn().unwrap();
-        store(&conn, "onepassword", &entries(&["orca/a", "orca/b"])).unwrap();
-        assert_eq!(
-            load(&conn, "onepassword").unwrap(),
-            entries(&["orca/a", "orca/b"])
-        );
-        assert!(load(&conn, "vault").unwrap().is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        drop(db::open_unencrypted(&path).unwrap());
+        db::with_thread_db_path(&path, || {
+            store("onepassword", &entries(&["orca/a", "orca/b"])).unwrap();
+            assert_eq!(load("onepassword").unwrap(), entries(&["orca/a", "orca/b"]));
+            assert!(load("vault").unwrap().is_empty());
+        });
     }
 }

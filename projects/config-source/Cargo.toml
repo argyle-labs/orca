@@ -10,6 +10,7 @@ name = "config_source"
 path = "src/lib.rs"
 
 [dependencies]
+settings = { workspace = true }
 orca = { workspace = true }
 contract = { workspace = true }
 db = { workspace = true, default-features = true }

@@ -139,6 +139,7 @@ Read plugins.
 | `name` | `string` | yes | The plugin's name, also the software it manages. |
 | `pin` | `string or null` | no | The version fleet updates hold this plugin at. |
 | `remedy` | `Remedy or null` | no | Cause and fixes when the plugin is installed but not loaded. |
+| `settings` | `JsonAny or null` | no | The plugin's settings, shaped by the type it declares. |
 | `sideloaded` | `boolean` | yes | Installed from a file rather than the catalog. |
 | `status` | `PluginLoadStatus` | yes | Whether a plugin is installed and loaded here. One of: `loaded`, `notInstalled`, `installedNotLoaded`, `manifest`. |
 | `toolCount` | `integer (uint)` | yes | How many tools the loaded plugin contributes. |
@@ -171,6 +172,7 @@ Set fields of plugins; `dryRun` returns the plan.
 |---|---|---|---|
 | `enabled` | `boolean or null` | no | Offer or withhold the plugin's tools. |
 | `pin` | `string or null` | no | Hold fleet updates at this version; an empty value releases the hold. |
+| `settings` | `JsonAny or null` | no | Replace the plugin's settings; validated against the type it declares. |
 | `version` | `string or null` | no | Update the plugin on this system to this version now. |
 
 #### Response 200 (`Mutation_for_Plugin`)
@@ -219,13 +221,13 @@ Delete plugins; `dryRun` returns the plan.
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
-### `plugins_data_list`
+### `plugins_files_get`
 
-List the data of one of plugins by `id`, paged.
+Get one of the files of one of plugins by `id`.
 
 | Method | Path | Operation | Needs |
 |---|---|---|---|
-| `GET` | `/v1/plugins/{id}/data` | `plugins_data_list` | — |
+| `GET` | `/v1/plugins/{id}/files` | `plugins_files_get` | — |
 
 #### Parameters
 
@@ -233,55 +235,19 @@ List the data of one of plugins by `id`, paged.
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
 | `id` | query | `string (uuid)` | yes |  |
-| `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
-| `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
+| `target` | query | `string` | yes | Rust target triple of the REQUESTER (e.g. `x86_64-unknown-linux-musl`). The holder may be a different arch, so the caller MUST specify the asset it needs. |
+| `version` | query | `string or null` | no | Explicit version/tag (leading `v` optional). Omit for the newest release. |
+| `prerelease` | query | `boolean` | no | Include prerelease (`-rc`) tags when resolving the newest release. |
 
-#### Response 200 (`Page_for_PluginDatum`)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
-| `items` | `PluginDatum[]` | yes | Rows for this page (already limited to the effective page size). |
-| `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
-| `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
-
-#### Errors
-
-| Status | Description | Type |
-|---|---|---|
-| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
-| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
-
-### `plugins_data_create`
-
-Record one of the data of plugins by `id`.
-
-| Method | Path | Operation | Needs |
-|---|---|---|---|
-| `POST` | `/v1/plugins/{id}/data` | `plugins_data_create` | — |
-
-#### Parameters
-
-| Name | In | Type | Required | Description |
-|---|---|---|---|---|
-| `id` | path | `string` | yes |  |
-| `dryRun` | query | `boolean` | no |  |
-
-#### Request (`PostArgs_for_PluginKey_and_PluginDataWrite`)
+#### Response 200 (`PluginAsset`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string (uuid)` | yes |  |
-| `key` | `string` | yes |  |
-| `value` | `string or null` | no | The JSON to store; omit it to remove the entry. |
-
-#### Response 200 (`Mutation_for_PluginDataWrite`)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `"applied"` | no |  |
-| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
-| `value` | `PluginDataWrite` | no | Set or remove one value a plugin stores. |
+| `asset_b64` | `string` | yes |  |
+| `minisig` | `string or null` | no | The release's `<asset>.minisig`, unchecked by the holder; the caller verifies it before installing. |
+| `sha256` | `string` | yes |  |
+| `size` | `integer (uint64)` | yes |  |
+| `version` | `string` | yes |  |
 
 #### Errors
 
@@ -386,14 +352,17 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 
 ### `Finding`
 
-Something about a resource that needs attention, with its cause and the actions that resolve it.
+One diagnosed condition, deduplicated by `(source, kind, subject)`. Stored as an alert that resolves in place once the condition clears.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cause` | `string` | yes |  |
-| `dismissed` | `boolean` | no | Dismissed by an operator; dismissing is a PATCH on the resource. |
-| `id` | `string` | yes |  |
-| `remediation` | `Remediation[]` | no |  |
+| `detail` | `string` | no |  |
+| `kind` | `FindingKind` | yes | What is wrong; one of the kinds its source declared. |
+| `remediation` | `Remediation[]` | no | The ways out. An automatic one is applied by planning its tool and applying the plan with `activities.patch`. |
+| `severity` | `DiagnosticSeverity` | yes | How serious a [`Finding`] is. Ordered least→most severe. One of: `ok`, `info`, `warn`, `crit`. |
+| `source` | `string` | no |  |
+| `subject` | `string` | yes |  |
 
 ### `PluginChanges`
 
@@ -403,26 +372,8 @@ The plugin fields to set; every omitted field is left as it is.
 |---|---|---|---|
 | `enabled` | `boolean or null` | no | Offer or withhold the plugin's tools. |
 | `pin` | `string or null` | no | Hold fleet updates at this version; an empty value releases the hold. |
+| `settings` | `JsonAny or null` | no | Replace the plugin's settings; validated against the type it declares. |
 | `version` | `string or null` | no | Update the plugin on this system to this version now. |
-
-### `PluginDataWrite`
-
-Set or remove one value a plugin stores.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `key` | `string` | yes |  |
-| `value` | `string or null` | no | The JSON to store; omit it to remove the entry. |
-
-### `PluginDatum`
-
-One value a plugin stored.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `key` | `string` | yes |  |
-| `updatedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
-| `value` | `string` | yes | The stored JSON, as text. |
 
 ### `PluginLoadError`
 

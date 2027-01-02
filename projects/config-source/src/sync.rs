@@ -26,8 +26,8 @@ pub fn local_system(conn: &Connection) -> Result<String> {
     Ok(id)
 }
 
-pub fn configured(conn: &Connection) -> Result<ConfigRepo> {
-    repo::load(conn)?
+pub fn configured() -> Result<ConfigRepo> {
+    repo::load()?
         .context("no config repo is configured; set one with `orca settings patch --config-repo`")
 }
 
@@ -170,7 +170,7 @@ pub fn settle_failure(conn: &Connection, head: &str, actor: &str, e: &anyhow::Er
 pub fn sync(actor: &str, env: &OrcaEnv) -> Result<SyncReport> {
     serialized(|| {
         let db = db::pool::Db::process();
-        let repo = db.read(configured)?;
+        let repo = configured()?;
         let git = open_git(&repo, env)?;
         let head = pull(&git, &repo, actor)?;
         let (previous, settled) =

@@ -1,6 +1,7 @@
 use anyhow::Result;
 use parking_lot::{ArcMutexGuard, Mutex as SlotLock, RawMutex};
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
+use std::cell::RefCell;
 use std::ops::Not as _;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -42,7 +43,10 @@ impl DbTarget {
                 &crate::db_key_path(live),
                 crate::legacy_key_path().as_deref(),
             ),
-            Self::Plain(_) => Ok(Connection::open(peer)?),
+            Self::Plain(_) => {
+                crate::refuse_live_db(peer, crate::live_db_allowed())?;
+                Ok(Connection::open(peer)?)
+            }
         }
     }
 }
@@ -298,7 +302,7 @@ impl Db {
     where
         F: FnOnce(&Connection) -> Result<R>,
     {
-        f(&*checkout_default()?)
+        on_default_connection(f)
     }
 
     pub async fn read_async<F, R>(self, f: F) -> Result<R>
@@ -318,7 +322,7 @@ impl Db {
     where
         F: FnOnce(&Connection) -> Result<R>,
     {
-        f(&*checkout_default()?)
+        on_default_connection(f)
     }
 
     pub async fn write_async<F, R>(self, f: F) -> Result<R>
@@ -334,26 +338,118 @@ impl Db {
         .await?
     }
 
+    pub async fn tx_async<F, R>(self, f: F) -> Result<R>
+    where
+        F: FnOnce(&Connection) -> Result<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        let path = crate::db_path_override_snapshot();
+        utils::task::blocking(
+            || "db transaction".to_owned(),
+            move || run_with_path_override(path, || self.tx(f)),
+        )
+        .await?
+    }
+
     pub fn tx<F, R>(self, f: F) -> Result<R>
     where
-        F: FnOnce(&Transaction<'_>) -> Result<R>,
+        F: FnOnce(&Connection) -> Result<R>,
     {
-        let mut conn = checkout_default()?;
-        let tx = conn.transaction()?;
-        let r = f(&tx)?;
-        tx.commit()?;
-        drop(conn);
-        Ok(r)
+        let target = default_target()?;
+        let f = match on_open_transaction(&target, f, in_savepoint) {
+            Ok(nested) => return nested,
+            Err(unstarted) => unstarted,
+        };
+        if transaction_is_open() {
+            return in_transaction(&*checkout(&target)?, f);
+        }
+        let _open = OpenTransaction::install(target.clone(), checkout(&target)?);
+        on_open_transaction(&target, f, in_transaction)
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("the open transaction was released early")))
     }
 }
 
-fn checkout_default() -> Result<PooledConnection> {
-    checkout(&crate::default_target(utils::env::var(
-        utils::home::ENV_ORCA_DB_PATH,
-    ))?)
+thread_local! {
+    static OPEN_TRANSACTION: RefCell<Option<(DbTarget, PooledConnection)>> =
+        const { RefCell::new(None) };
 }
 
-fn run_with_path_override<R>(path: Option<PathBuf>, f: impl FnOnce() -> R) -> R {
+struct OpenTransaction;
+
+impl OpenTransaction {
+    fn install(target: DbTarget, conn: PooledConnection) -> Self {
+        OPEN_TRANSACTION.with(|open| *open.borrow_mut() = Some((target, conn)));
+        Self
+    }
+}
+
+impl Drop for OpenTransaction {
+    fn drop(&mut self) {
+        let released = OPEN_TRANSACTION.with(|open| open.borrow_mut().take());
+        drop(released);
+    }
+}
+
+pub(crate) fn transaction_is_open() -> bool {
+    OPEN_TRANSACTION.with(|open| open.borrow().is_some())
+}
+
+fn on_open_transaction<F, R>(
+    target: &DbTarget,
+    f: F,
+    run: impl FnOnce(&Connection, F) -> R,
+) -> std::result::Result<R, F> {
+    OPEN_TRANSACTION.with(|open| match &*open.borrow() {
+        Some((open_target, conn)) if open_target == target => Ok(run(conn, f)),
+        _ => Err(f),
+    })
+}
+
+fn in_transaction<R>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    match f(conn) {
+        Ok(r) => {
+            conn.execute_batch("COMMIT;")?;
+            Ok(r)
+        }
+        Err(e) => {
+            conn.execute_batch("ROLLBACK;")?;
+            Err(e)
+        }
+    }
+}
+
+fn in_savepoint<R>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
+    conn.execute_batch("SAVEPOINT nested_tx;")?;
+    match f(conn) {
+        Ok(r) => {
+            conn.execute_batch("RELEASE nested_tx;")?;
+            Ok(r)
+        }
+        Err(e) => {
+            conn.execute_batch("ROLLBACK TO nested_tx; RELEASE nested_tx;")?;
+            Err(e)
+        }
+    }
+}
+
+fn on_default_connection<R>(f: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
+    let target = default_target()?;
+    match on_open_transaction(&target, f, |conn, f| f(conn)) {
+        Ok(reused) => reused,
+        Err(f) => f(&*checkout(&target)?),
+    }
+}
+
+fn default_target() -> Result<DbTarget> {
+    crate::default_target(utils::env::var(utils::home::ENV_ORCA_DB_PATH))
+}
+
+fn checkout_default() -> Result<PooledConnection> {
+    checkout(&default_target()?)
+}
+
+pub(crate) fn run_with_path_override<R>(path: Option<PathBuf>, f: impl FnOnce() -> R) -> R {
     match path {
         Some(p) => crate::with_thread_db_path(&p, f),
         None => f(),
@@ -425,6 +521,36 @@ mod tests {
                 .read(|c| Ok(c.query_row("SELECT COUNT(*) FROM seam_kv", [], |r| r.get(0))?))
                 .unwrap();
             assert_eq!(n, 1, "only the committed row 'c' should remain");
+        });
+    }
+
+    #[test]
+    fn a_plain_call_inside_an_open_transaction_on_a_cold_pool_reuses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("cold.db"), || {
+            let db = Db::process();
+            let seen: String = db
+                .tx(|tx| {
+                    tx.execute_batch(
+                        "CREATE TABLE seam_cold (k TEXT PRIMARY KEY);
+                         INSERT INTO seam_cold VALUES ('x');",
+                    )?;
+                    db.write(|c| Ok(c.execute("INSERT INTO seam_cold VALUES ('y')", [])?))?;
+                    let nested: Result<()> = db.tx(|c| {
+                        c.execute("INSERT INTO seam_cold VALUES ('z')", [])?;
+                        anyhow::bail!("nested rollback")
+                    });
+                    assert!(nested.is_err());
+                    db.read(|c| {
+                        Ok(c.query_row("SELECT group_concat(k) FROM seam_cold", [], |r| r.get(0))?)
+                    })
+                })
+                .unwrap();
+            assert_eq!(seen, "x,y");
+            let committed: i64 = db
+                .read(|c| Ok(c.query_row("SELECT COUNT(*) FROM seam_cold", [], |r| r.get(0))?))
+                .unwrap();
+            assert_eq!(committed, 2);
         });
     }
 

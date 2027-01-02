@@ -1,0 +1,12 @@
+{
+  "TopologyNode.edges": "0.2.28",
+  "TopologyNode.findings": "0.2.28",
+  "TopologyNode.id": "0.2.28",
+  "TopologyNode.kind": "0.2.28",
+  "TopologyNode.link": "0.2.28",
+  "TopologyNode.name": "0.2.28",
+  "TopologyNode.networks": "0.2.28",
+  "TopologyNode.status": "0.2.28",
+  "TopologyNode.system": "0.2.28",
+  "TopologyNode.vlan": "0.2.28"
+}

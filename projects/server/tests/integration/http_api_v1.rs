@@ -166,14 +166,14 @@ async fn admin_tokens_cannot_write_secrets() -> anyhow::Result<()> {
 #[tokio::test]
 async fn only_a_super_admin_token_reveals_a_secret() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
-    let conn = db::with_thread_db_path(&env.db_path, db::open_default)?;
-    conn.execute(
-        "INSERT INTO secrets (id, name, backend, ref_path, created_at, updated_at)
-         VALUES (?1, 's', 'inline', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
-        [SECRET_ID],
-    )?;
-    db::settings::secret_set(&conn, "s", "v")?;
-    drop(conn);
+    env.write(|conn| {
+        conn.execute(
+            "INSERT INTO secrets (id, name, backend, ref_path, created_at, updated_at)
+             VALUES (?1, 's', 'inline', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [SECRET_ID],
+        )?;
+        settings::secret::set("s", "v")
+    })?;
     for (token, expected) in [
         (mint_admin_token(&env)?, StatusCode::FORBIDDEN),
         (mint_super_admin_token(&env)?, StatusCode::OK),

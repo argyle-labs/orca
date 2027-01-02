@@ -1,56 +1,65 @@
+extern crate self as db;
+
 pub mod action_items;
 pub mod approvals;
 pub mod bulk_plans;
 pub mod cache;
+pub mod changes;
 pub mod config_store;
-pub mod endpoints_replication;
+pub mod consistent;
+pub mod endpoints;
 pub mod feature_flags;
 pub mod host_addressing;
 pub mod maintenance;
 pub mod mesh;
 pub mod metrics;
 pub mod openapi_specs;
-#[cfg(feature = "http")]
+#[cfg(all(feature = "http", feature = "config"))]
 pub mod openapi_specs_registry;
-#[cfg(feature = "http")]
-pub mod plugin_data;
 pub mod plugin_db_policy;
 pub mod plugin_installs;
 #[cfg(feature = "config")]
 pub mod plugin_manifest;
+#[cfg(feature = "http")]
+pub mod plugin_store;
 pub mod plugin_tables;
 pub mod plugin_tools;
 pub mod plugin_types;
+#[cfg(feature = "config")]
 pub mod plugins;
 pub mod pool;
+pub mod random;
 pub mod reachability;
-pub mod replicate;
-pub mod replicate_engine;
-pub mod replication_ops;
 pub mod schema_fragments;
 pub mod service_endpoints;
 pub mod sync_guard;
 
 mod cron_dow;
+mod held;
 pub mod ports;
 pub mod schedule_owners;
 pub mod scheduler_runs;
 pub mod schema;
-pub mod settings;
+pub mod seal;
 pub mod snapshot;
 pub mod stable_ids;
 #[cfg(feature = "config")]
 pub mod startup;
+pub mod store;
 pub mod table;
 pub mod tokens;
 pub mod tool_mappings;
 pub mod user_two_factor;
+#[cfg(test)]
+mod users_legacy_ids_tests;
 
 use anyhow::{Context, Result};
 use contract::config::APP_DB_FILE;
 use rusqlite::Connection;
 use utils::sync::LockExt;
 
+pub use ::inventory;
+pub use ::rusqlite;
 pub use rusqlite::Connection as Conn;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -85,14 +94,15 @@ fn open_with_schema(
     path: &Path,
     connect: impl FnOnce() -> Result<Connection>,
 ) -> Result<Connection> {
-    refuse_live_db(path, live_db_allowed())?;
-    ::replicate::replicate_table::install_seal_check(mesh::row_seal::holds);
+    refuse_live_path(path)?;
     let guard = schema_guard(path);
     let mut migrated = guard.locked();
     let conn = connect()?;
     if !*migrated {
         apply_schema(&conn)?;
         run_pending_migrations(&conn)?;
+        #[cfg(any(test, feature = "test-util"))]
+        testing::seed_system_id(&conn)?;
         *migrated = true;
     }
     drop(migrated);
@@ -104,10 +114,12 @@ pub fn reset_schema_init_cache() {
     *SCHEMA_GUARDS.locked() = None;
 }
 
+#[cfg(feature = "config")]
 pub(crate) fn to_json_arr<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
 }
 
+#[cfg(feature = "config")]
 pub(crate) fn to_json_obj<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "{}".into())
 }
@@ -123,7 +135,15 @@ pub struct PluginSearchTool {
 pub(crate) const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn apply_tuning_pragmas(conn: &Connection) -> Result<()> {
-    let durability = durability_pragmas(fast_test_mode());
+    let fast = fast_test_mode();
+    let journal_mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .context("failed to read journal_mode")?;
+    let durability = if journal_mode.eq_ignore_ascii_case(journal_mode_name(fast)) {
+        synchronous_pragma(fast)
+    } else {
+        durability_pragmas(fast)
+    };
     conn.execute_batch(&format!(
         "
         {durability}
@@ -147,6 +167,31 @@ fn register_sql_functions(conn: &Connection) -> Result<()> {
         |_ctx| Ok(utils::id::new()),
     )
     .context("failed to register uuidv7() SQL function")?;
+    conn.create_scalar_function(
+        "sha256_hex",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(utils::hash::sha256_hex(ctx.get::<String>(0)?.as_bytes())),
+    )
+    .context("failed to register sha256_hex() SQL function")?;
+    conn.create_scalar_function(
+        "orca_is_id",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(ctx.get::<String>(0)?.parse::<utils::id::Id>().is_ok()),
+    )
+    .context("failed to register orca_is_id() SQL function")?;
+    conn.create_scalar_function(
+        "orca_derived_id",
+        2,
+        rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            stable_ids::derived(&ctx.get::<String>(0)?, &ctx.get::<String>(1)?)
+                .map(|id| id.to_string())
+                .map_err(|e| rusqlite::Error::UserFunctionError(e.into()))
+        },
+    )
+    .context("failed to register orca_derived_id() SQL function")?;
     cron_dow::register(conn).context("failed to register cron day-of-week SQL functions")?;
     Ok(())
 }
@@ -163,9 +208,21 @@ const fn durability_pragmas(fast: bool) -> &'static str {
     }
 }
 
+const fn journal_mode_name(fast: bool) -> &'static str {
+    if fast { "memory" } else { "delete" }
+}
+
+const fn synchronous_pragma(fast: bool) -> &'static str {
+    if fast {
+        "PRAGMA synchronous = OFF;"
+    } else {
+        "PRAGMA synchronous = FULL;"
+    }
+}
+
 #[cfg(test)]
 fn expected_open_journal_mode() -> &'static str {
-    if fast_test_mode() { "memory" } else { "delete" }
+    journal_mode_name(fast_test_mode())
 }
 
 const fn kdf_iter_value(fast: bool) -> u32 {
@@ -406,11 +463,11 @@ pub fn open_default_from(env_db_path: Option<String>) -> Result<Connection> {
 
 pub(crate) fn default_target(env_db_path: Option<String>) -> Result<pool::DbTarget> {
     if let Some(path) = unencrypted_override(env_db_path) {
-        refuse_live_db(&path, live_db_allowed())?;
+        refuse_live_path(&path)?;
         return Ok(pool::DbTarget::Plain(path));
     }
     let path = contract::config::state_dir()?.join(APP_DB_FILE);
-    refuse_live_db(&path, live_db_allowed())?;
+    refuse_live_path(&path)?;
     Ok(pool::DbTarget::Encrypted(path))
 }
 
@@ -440,6 +497,10 @@ pub fn allow_live_db() {
 
 fn live_db_allowed() -> bool {
     LIVE_DB_ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn refuse_live_path(path: &Path) -> Result<()> {
+    refuse_live_db(path, live_db_allowed())
 }
 
 fn refuse_live_db(path: &Path, live_allowed: bool) -> Result<()> {
@@ -776,29 +837,73 @@ fn migrate_up(
         tracing::trace!("nothing to migrate");
     }
     for m in pending {
-        let record = |c: &Connection| {
-            c.execute(
-                "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
-                rusqlite::params![m.version, m.slug, utils::time::now().unix_seconds()],
-            )
-            .map(drop)
-        };
-        let tolerance = Tolerance::declared_by(&m.up)
-            .map_err(|refusal| anyhow::anyhow!("migration {} ({}) {refusal}", m.version, m.slug))?;
-        if let Err(e) = execute_atomically(conn, &m.up, tolerance, record) {
-            let nothing_to_rename = tolerates_missing_table(&m.up)
-                && e.to_string().to_lowercase().contains("no such table");
-            if !nothing_to_rename {
-                return Err(anyhow::anyhow!(
-                    "migration {} ({}) failed: {e}",
-                    m.version,
-                    m.slug
-                ));
-            }
-            record(conn)?;
-        }
-        tracing::info!("migration applied: {} {}", m.version, m.slug);
+        apply_up(conn, m)?;
     }
+    Ok(())
+}
+
+fn apply_up(conn: &Connection, m: &Migration) -> Result<()> {
+    let record = |c: &Connection| {
+        c.execute(
+            "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![m.version, m.slug, utils::time::now().unix_seconds()],
+        )
+        .map(drop)
+    };
+    if declares(&m.up, schema::BACKED_UP_FIRST) {
+        back_up_before(conn, m)?;
+    }
+    let tolerance = Tolerance::declared_by(&m.up)
+        .map_err(|refusal| anyhow::anyhow!("migration {} ({}) {refusal}", m.version, m.slug))?;
+    if let Err(e) = execute_atomically(conn, &m.up, tolerance, record) {
+        let nothing_to_rename = tolerates_missing_table(&m.up)
+            && e.to_string().to_lowercase().contains("no such table");
+        if !nothing_to_rename {
+            return Err(anyhow::anyhow!(
+                "migration {} ({}) failed: {e}",
+                m.version,
+                m.slug
+            ));
+        }
+        record(conn)?;
+    }
+    tracing::info!("migration applied: {} {}", m.version, m.slug);
+    Ok(())
+}
+
+const PLAIN_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+fn is_plain_sqlite(path: &Path) -> Result<bool> {
+    use std::io::Read;
+    let mut header = [0u8; 16];
+    let read = std::fs::File::open(path)?.read(&mut header)?;
+    Ok(read == header.len() && &header == PLAIN_HEADER)
+}
+
+fn back_up_before(conn: &Connection, m: &Migration) -> Result<()> {
+    let Some(db) = conn.path().filter(|p| !p.is_empty()) else {
+        return Ok(());
+    };
+    let live = Path::new(db);
+    let mut backup = std::path::PathBuf::from(format!("{db}.before-{}-{}", m.version, m.slug));
+    if backup.exists() {
+        backup = std::path::PathBuf::from(format!(
+            "{}-{}",
+            backup.display(),
+            utils::time::now_millis_since_epoch()
+        ));
+    }
+    let mut copy = if is_plain_sqlite(live)? {
+        Connection::open(&backup)?
+    } else {
+        connect_keyed(&backup, &db_key_path(live), legacy_key_path().as_deref())?
+    };
+    snapshot::copy_pages(conn, &mut copy, snapshot::BACKUP_BUSY_DEADLINE)?;
+    tracing::info!(
+        "backed up {db} to {} before irreversible migration {}",
+        backup.display(),
+        m.version
+    );
     Ok(())
 }
 
@@ -962,16 +1067,6 @@ fn execute_atomically(
 fn apply_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(include_str!("schema_baseline.sql"))?;
     schema_fragments::apply_fragments(conn)?;
-    #[cfg(test)]
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS replica_fixture (
-            id         TEXT PRIMARY KEY,
-            name       TEXT NOT NULL,
-            name_lower TEXT NOT NULL UNIQUE,
-            payload    TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );",
-    )?;
     Ok(())
 }
 
@@ -1275,52 +1370,89 @@ pub fn fs_allow_unrestricted(conn: &Connection) -> bool {
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing {
     use super::{Connection, Result, apply_schema, apply_tuning_pragmas, run_pending_migrations};
-    #[cfg(test)]
-    use super::{replicate, replication_ops};
 
     pub fn unmigrated_encrypted_conn(path: &std::path::Path) -> Result<Connection> {
         super::open_encrypted(path)
     }
 
-    #[must_use]
-    pub fn mesh_row_update<'a>(
-        payload_json: &'a str,
-        updated_at: &'a str,
-        updated_by: &'a str,
-        origin: &'a str,
-    ) -> crate::config_store::MeshRowUpdate<'a> {
-        crate::config_store::MeshRowUpdate {
-            payload_json,
-            updated_at,
-            updated_by,
-            is_replica: true,
-            uuidv7: "",
-            version: crate::config_store::RowVersion::from_updated_at(updated_at, origin),
+    pub fn replicated_config_row(
+        conn: &Connection,
+        key: crate::config_store::RowKey<'_>,
+        json: &str,
+        updated_at: &str,
+    ) -> Result<()> {
+        conn.execute(
+            "INSERT INTO config_rows (id, host_owner, noun, name, json, updated_at, updated_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?2)
+             ON CONFLICT(noun, name, host_owner) DO UPDATE SET
+                 json = excluded.json, updated_at = excluded.updated_at",
+            rusqlite::params![
+                utils::id::new(),
+                key.host_owner,
+                key.noun,
+                key.name,
+                json,
+                updated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    struct TestDbDir(std::path::PathBuf);
+
+    impl Drop for TestDbDir {
+        fn drop(&mut self) {
+            drop(std::fs::remove_dir_all(&self.0));
         }
     }
 
-    pub fn test_conn() -> Result<Connection> {
-        let conn = Connection::open_in_memory()?;
-        apply_tuning_pragmas(&conn)?;
-        apply_schema(&conn)?;
-        run_pending_migrations(&conn)?;
-        #[cfg(test)]
-        create_replica_fixture_table(&conn);
-        Ok(conn)
+    thread_local! {
+        static TEST_DB_DIRS: std::cell::RefCell<Vec<TestDbDir>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    #[cfg(test)]
-    fn create_replica_fixture_table(conn: &Connection) {
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS replica_fixture (
-                id         TEXT PRIMARY KEY,
-                name       TEXT NOT NULL,
-                name_lower TEXT NOT NULL UNIQUE,
-                payload    TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );",
-        )
-        .expect("create replica_fixture table");
+    pub(crate) fn seed_system_id(conn: &Connection) -> Result<()> {
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![
+                crate::config_store::LOCAL_SYSTEM_ID_SETTING,
+                utils::id::new()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_system_id(conn: &Connection, id: &str) -> Result<()> {
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![crate::config_store::LOCAL_SYSTEM_ID_SETTING, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_system_id(conn: &Connection) -> Result<()> {
+        conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            rusqlite::params![crate::config_store::LOCAL_SYSTEM_ID_SETTING],
+        )?;
+        Ok(())
+    }
+
+    pub fn test_conn() -> Result<Connection> {
+        if super::THREAD_DB_PATH.with(|p| p.borrow().is_some()) {
+            let conn = Connection::open_in_memory()?;
+            apply_tuning_pragmas(&conn)?;
+            apply_schema(&conn)?;
+            run_pending_migrations(&conn)?;
+            seed_system_id(&conn)?;
+            return Ok(conn);
+        }
+        let dir = std::env::temp_dir().join(format!("orca-test-db-{}", utils::id::new()));
+        let path = dir.join(super::APP_DB_FILE);
+        TEST_DB_DIRS.with(|dirs| dirs.borrow_mut().push(TestDbDir(dir)));
+        let conn = super::open_unencrypted(&path)?;
+        super::set_thread_db_path(Some(&path.to_string_lossy()));
+        Ok(conn)
     }
 
     #[cfg(test)]
@@ -1336,92 +1468,6 @@ pub mod testing {
         )
         .expect("insert users fixture row");
     }
-
-    #[cfg(test)]
-    pub(crate) fn fx_insert(
-        conn: &Connection,
-        id: &str,
-        name: &str,
-        payload: &str,
-        updated_at: &str,
-    ) {
-        let name_lower = name.to_lowercase();
-        conn.execute(
-            "INSERT INTO replica_fixture (id, name, name_lower, payload, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![id, name, name_lower, payload, updated_at],
-        )
-        .expect("fx_insert");
-        replication_ops::note_write(
-            conn,
-            "replica_fixture",
-            "name_lower",
-            &name_lower,
-            utils::time::now_millis_since_epoch(),
-        )
-        .expect("fx_insert note_write");
-        replicate::notify_write("replica_fixture");
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fx_delete(conn: &Connection, id: &str) -> bool {
-        use rusqlite::OptionalExtension;
-        let name_lower: Option<String> = conn
-            .query_row(
-                "SELECT name_lower FROM replica_fixture WHERE id = ?1",
-                rusqlite::params![id],
-                |r| r.get(0),
-            )
-            .optional()
-            .expect("fx_delete lookup");
-        let n = conn
-            .execute(
-                "DELETE FROM replica_fixture WHERE id = ?1",
-                rusqlite::params![id],
-            )
-            .expect("fx_delete");
-        if n > 0 {
-            if let Some(key) = name_lower {
-                replication_ops::note_delete(
-                    conn,
-                    "replica_fixture",
-                    "name_lower",
-                    &key,
-                    utils::time::now_millis_since_epoch(),
-                )
-                .expect("fx_delete note_delete");
-            }
-            replicate::notify_write("replica_fixture");
-        }
-        n > 0
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fx_find(conn: &Connection, name: &str) -> Option<(String, String)> {
-        use rusqlite::OptionalExtension;
-        conn.query_row(
-            "SELECT id, payload FROM replica_fixture WHERE name_lower = ?1",
-            rusqlite::params![name.to_lowercase()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .expect("fx_find")
-    }
-}
-
-#[orca::object(
-    no_schema,
-    eq,
-    verbatim,
-    replicate(crate = ::orca, table = "replica_fixture", lww = "updated_at", unique = "name_lower", peer_writable = "name,name_lower,payload"),
-)]
-#[cfg(test)]
-pub(crate) struct ReplicaFixture {
-    pub id: String,
-    pub name: String,
-    pub name_lower: String,
-    pub payload: String,
-    pub updated_at: String,
 }
 
 #[cfg(test)]
@@ -1443,6 +1489,12 @@ mod registry_tests {
         let canonical = std::fs::canonicalize(dir.path()).unwrap();
         refuse_live_db(&canonical.join(APP_DB_FILE), false).unwrap();
         refuse_live_db(&dir.path().join("not/yet/created").join(APP_DB_FILE), false).unwrap();
+    }
+
+    #[test]
+    fn the_public_guard_refuses_a_live_path_in_a_test_process() {
+        let live = Path::new("/Users/someone/.orca").join("metrics.db");
+        assert!(refuse_live_path(&live).is_err());
     }
 
     #[test]
@@ -2293,7 +2345,7 @@ mod registry_tests {
     #[test]
     fn service_endpoints_migration_adds_then_drops_the_table() {
         let has_table = |c: &Connection| {
-            c.prepare("SELECT id, origin_system_id, deleted_at FROM service_endpoints")
+            c.prepare("SELECT id, origin_system_id FROM service_endpoints")
                 .is_ok()
         };
         let conn = test_conn().unwrap();
@@ -2479,6 +2531,27 @@ mod registry_tests {
         assert!(!tolerates_existing(
             "CREATE TABLE t (x);\n-- orca:tolerate-existing"
         ));
+    }
+
+    #[test]
+    fn device_tables_made_at_startup_by_an_older_build_keep_their_rows() {
+        let conn = test_conn().unwrap();
+        conn.execute_batch(
+            "DELETE FROM schema_migrations WHERE slug = 'device_tables';
+             INSERT INTO device_claims (id, user_id) VALUES ('lamp', 'u-1');
+             DROP TABLE device_ids;",
+        )
+        .unwrap();
+        run_pending_migrations(&conn).unwrap();
+        let claims: i64 = conn
+            .query_row("SELECT COUNT(*) FROM device_claims", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(claims, 1);
+        conn.execute(
+            "INSERT INTO device_ids (identity, id) VALUES ('mac:aa', 'lamp')",
+            [],
+        )
+        .unwrap();
     }
 
     #[test]

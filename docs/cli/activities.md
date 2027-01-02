@@ -55,6 +55,22 @@ Set fields of activities; `dryRun` returns the plan.
 | `--secret-value` | `SECRET_VALUES...` | no |  | Completing an action: the secret values it asks for, as `name=value`. Never returned or stored in a plan. |
 | `--confirmation` | `CONFIRMATION` | no |  | Completing a plan: the phrase its `confirmation` asks for, when it is `typed`. |
 
+## `orca activities watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--kind` | `action \| plan` | no |  |  |
+| `--state` | `pending \| running \| completed \| dismissed` | no |  |  |
+| `--tool` | `TOOL` | no |  |  |
+| `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
+| `--sort` | `created-at \| updated-at` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
+
 ## Example
 
 ```sh

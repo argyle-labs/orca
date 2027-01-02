@@ -141,7 +141,6 @@ rcgen = { version = "0.14", default-features = false, features = ["pem"] }
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 pem = "4"
 regress = "0.12"
-rpassword = "7"
 syn = { version = "2", features = ["full"] }
 time = { version = "0.3", default-features = false, features = ["std"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
@@ -191,9 +190,10 @@ plugin-proto = { path = "projects/plugin-proto", package = "orca-plugin-proto" }
 plugin-toolkit = { path = "projects/plugin-toolkit", package = "orca-plugin-toolkit", default-features = false }
 plugin-toolkit-build = { path = "projects/plugin-toolkit-build", package = "orca-plugin-toolkit-build" }
 rollout = { path = "projects/rollout", package = "orca-rollout" }
-replicate = { path = "projects/replicate", package = "orca-replicate" }
+raft-store = { path = "projects/raft-store", package = "orca-raft-store" }
 plugins = { path = "projects/runtime", package = "orca-plugins" }
 secrets = { path = "projects/secrets", package = "orca-secrets" }
+settings = { path = "projects/settings", package = "orca-settings" }
 orca-server = { path = "projects/server", package = "orca-server" }
 service = { path = "projects/service", package = "orca-service", default-features = false }
 spec = { path = "projects/spec", package = "orca-spec" }
@@ -202,6 +202,7 @@ storage = { path = "projects/storage", package = "orca-storage", default-feature
 system-lifecycle = { path = "projects/system-lifecycle", package = "orca-system-lifecycle" }
 backup = { path = "projects/backup", package = "orca-backup" }
 system-services = { path = "projects/system-services", package = "orca-system-services" }
+topology = { path = "projects/topology", package = "orca-topology" }
 system-ops = { path = "projects/system-ops", package = "orca-system-ops" }
 views = { path = "projects/views", package = "orca-views" }
 system-storage = { path = "projects/system-storage", package = "orca-system-storage" }
@@ -225,7 +226,6 @@ members = [
     "projects/orca-macros-impl",
     "projects/tool-registry",
     "projects/orca",
-    "projects/replicate",
     "projects/plugin-abi",
     "projects/plugin-proto",
     "projects/plugin-loader",
@@ -256,11 +256,13 @@ members = [
     "projects/system-ops",
     "projects/views",
     "projects/system-services",
+    "projects/topology",
     "projects/backup",
     "projects/system-lifecycle",
     "projects/config-source",
     "projects/rollout",
     "projects/secrets",
+    "projects/settings",
     "projects/identities",
     "projects/hosts",
     "projects/env",
@@ -314,6 +316,7 @@ default-members = [
     "projects/config-source",
     "projects/fleet-config",
     "projects/secrets",
+    "projects/settings",
     "projects/identities",
     "projects/hosts",
     "projects/env",
@@ -412,7 +415,7 @@ strip = "debuginfo"
 
 [profile.dev]
 opt-level = 0
-debug = 0
+debug = "line-tables-only"
 split-debuginfo = "unpacked"
 incremental = true
 codegen-units = 256

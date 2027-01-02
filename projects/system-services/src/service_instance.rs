@@ -1,15 +1,10 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use rusqlite::Connection;
 
 use crate::service_endpoint::Endpoint;
 
-#[orca::object(table(
-    plugin = "service.instance",
-    lww = "updated_at",
-    skip = "list, detail, delete"
-))]
+#[orca::object(table(plugin = "service.instance", skip = "list, detail, delete"))]
 pub struct ServiceInstanceRow {
     pub name: String,
     pub host: String,
@@ -49,9 +44,9 @@ pub struct ServiceInstanceView {
     pub endpoints: Vec<Endpoint>,
 }
 
-fn views(conn: &Connection) -> Result<Vec<ServiceInstanceView>> {
+fn views() -> Result<Vec<ServiceInstanceView>> {
     let mut endpoints: HashMap<String, Vec<Endpoint>> = HashMap::new();
-    for e in db::service_endpoints::list(conn, None)? {
+    for e in db::service_endpoints::list(None)? {
         endpoints
             .entry(e.instance_id.clone())
             .or_default()
@@ -142,29 +137,29 @@ const AUDIT: &str = "service-instance-loopback";
 
 fn audit_findings() -> utils::BoxFuture<'static, Result<Vec<contract::diagnostics::Finding>>> {
     Box::pin(async {
-        let conn = db::open_default()?;
-        Ok(loopback_upstreams(&views(&conn)?)
+        Ok(loopback_upstreams(&views()?)
             .into_iter()
-            .map(|u| contract::diagnostics::Finding {
-                id: format!("{}:{}", u.instance, u.route_value),
-                provider: AUDIT.to_owned(),
-                severity: contract::diagnostics::Severity::Warn,
-                title: format!("{} routes to loopback on {}", u.instance, u.host),
-                detail: u.fix.map_or_else(
-                    || {
-                        format!(
-                            "route {} {} points at loopback",
-                            u.route_kind, u.route_value
-                        )
-                    },
-                    |fix| {
-                        format!(
-                            "route {} {} points at loopback; run `{fix}`",
-                            u.route_kind, u.route_value
-                        )
-                    },
-                ),
-                repair: None,
+            .map(|u| {
+                contract::diagnostics::finding(
+                    AUDIT,
+                    format!("{}:{}", u.instance, u.route_value),
+                    contract::diagnostics::Severity::Warn,
+                    format!("{} routes to loopback on {}", u.instance, u.host),
+                    u.fix.map_or_else(
+                        || {
+                            format!(
+                                "route {} {} points at loopback",
+                                u.route_kind, u.route_value
+                            )
+                        },
+                        |fix| {
+                            format!(
+                                "route {} {} points at loopback; run `{fix}`",
+                                u.route_kind, u.route_value
+                            )
+                        },
+                    ),
+                )
             })
             .collect())
     })

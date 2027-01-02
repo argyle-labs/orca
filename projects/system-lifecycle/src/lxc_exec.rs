@@ -580,11 +580,47 @@ fn has_extension(arg: &str, ext: &str) -> bool {
     arg.rsplit_once('.').is_some_and(|(_, found)| found == ext)
 }
 
+const IN_GUEST_DEADLINE_GRACE: Duration = Duration::from_secs(5);
+
+const DEADLINE_PREFIX: [&str; 3] = ["timeout", "-s", "KILL"];
+
+fn split_deadline(argv: &[String]) -> Result<(Option<u64>, &[String]), OrcaError> {
+    let Some(head) = argv.get(..DEADLINE_PREFIX.len()) else {
+        return Ok((None, argv));
+    };
+    if head.first().map(String::as_str) != Some(DEADLINE_PREFIX[0]) {
+        return Ok((None, argv));
+    }
+    let secs = argv
+        .get(DEADLINE_PREFIX.len())
+        .filter(|_| head.iter().zip(DEADLINE_PREFIX).all(|(a, b)| a == b))
+        .and_then(|n| {
+            n.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| n.parse::<u64>().ok())
+        })
+        .flatten()
+        .filter(|n| (1..=LXC_UPDATE_TIMEOUT.as_secs()).contains(n))
+        .ok_or_else(|| {
+            OrcaError::invalid(
+                "refused deadline prefix: only `timeout -s KILL <seconds>` is allowed",
+            )
+        })?;
+    Ok((
+        Some(secs),
+        argv.get(DEADLINE_PREFIX.len() + 1..).unwrap_or_default(),
+    ))
+}
+
 fn exec_timeout(op: &LxcExecOp) -> Duration {
-    match op.argv.first().map(|p| resolve_command(p)) {
+    let (deadline, argv) = split_deadline(&op.argv).unwrap_or((None, &op.argv));
+    let default = match argv.first().map(|p| resolve_command(p)) {
         Some(Ok("apk" | "update")) => LXC_UPDATE_TIMEOUT,
         _ => LXC_EXEC_TIMEOUT,
-    }
+    };
+    deadline.map_or(default, |secs| {
+        default.min(Duration::from_secs(secs) + IN_GUEST_DEADLINE_GRACE)
+    })
 }
 
 fn is_sensitive_path(path: &str) -> bool {
@@ -611,25 +647,25 @@ fn check_read(cmd: &str, args: &[String]) -> Result<(), OrcaError> {
 }
 
 pub fn validate(op: &LxcExecOp) -> Result<(), OrcaError> {
-    let prog = op
-        .argv
+    let (_, argv) = split_deadline(&op.argv)?;
+    let prog = argv
         .first()
         .ok_or_else(|| "empty argv: no command to run".to_owned())?;
     let cmd = resolve_command(prog)?;
-    let args = op.argv.get(1..).unwrap_or_default();
+    let rest = argv.get(1..).unwrap_or_default();
     match cmd {
-        "apt-get" | "apt" => check_apt(cmd, args),
-        "dpkg" => check_dpkg(args),
-        "dpkg-query" => check_dpkg_query(args),
-        "rpm" => check_rpm(args),
-        "systemctl" => check_systemctl(args),
-        "cat" | "head" | "tail" | "du" => check_read(cmd, args),
-        "find" => check_find(args),
-        "apk" => check_apk(args),
-        "rc-service" => check_rc_service(args),
-        "rc-update" => check_rc_update(args),
-        "rc-status" => check_rc_status(args),
-        "update" => check_update(prog, args),
+        "apt-get" | "apt" => check_apt(cmd, rest),
+        "dpkg" => check_dpkg(rest),
+        "dpkg-query" => check_dpkg_query(rest),
+        "rpm" => check_rpm(rest),
+        "systemctl" => check_systemctl(rest),
+        "cat" | "head" | "tail" | "du" => check_read(cmd, rest),
+        "find" => check_find(rest),
+        "apk" => check_apk(rest),
+        "rc-service" => check_rc_service(rest),
+        "rc-update" => check_rc_update(rest),
+        "rc-status" => check_rc_status(rest),
+        "update" => check_update(prog, rest),
         _ => Ok(()),
     }
 }
@@ -1425,6 +1461,33 @@ mod tests {
         assert!(check(&["/usr/sbin/update"]).is_err());
         assert!(check(&["/usr/local/bin/update"]).is_err());
         assert!(check(&["/usr/bin/update", "--force"]).is_err());
+    }
+
+    #[test]
+    fn only_the_fixed_deadline_prefix_is_accepted() {
+        assert!(check(&["timeout", "-s", "KILL", "30", "cat", "/etc/os-release"]).is_ok());
+        assert!(check(&["timeout", "-s", "KILL", "30", "sh", "-c", "x"]).is_err());
+        assert!(check(&["timeout", "-s", "TERM", "30", "cat", "/etc/os-release"]).is_err());
+        assert!(check(&["timeout", "-s", "KILL", "0", "cat", "/etc/os-release"]).is_err());
+        assert!(check(&["timeout", "-s", "KILL", "+3", "cat", "/etc/os-release"]).is_err());
+        assert!(check(&["timeout", "-s", "KILL", "30"]).is_err());
+        assert!(check(&["timeout", "30", "cat", "/etc/os-release"]).is_err());
+    }
+
+    #[test]
+    fn a_deadline_prefix_bounds_the_host_side_timeout() {
+        let op = |argv: &[&str]| LxcExecOp {
+            vmid: 100,
+            argv: argv.iter().map(ToString::to_string).collect(),
+        };
+        assert_eq!(
+            exec_timeout(&op(&["timeout", "-s", "KILL", "10", "apk", "upgrade"])),
+            Duration::from_secs(10) + IN_GUEST_DEADLINE_GRACE
+        );
+        assert_eq!(
+            exec_timeout(&op(&["timeout", "-s", "KILL", "99999", "curl"])),
+            LXC_EXEC_TIMEOUT
+        );
     }
 
     #[test]

@@ -1,0 +1,15 @@
+{
+  "MountItem.activeOptions": "0.2.28",
+  "MountItem.activeRoute": "0.2.28",
+  "MountItem.enabled": "0.2.28",
+  "MountItem.guest": "0.2.28",
+  "MountItem.health": "0.2.28",
+  "MountItem.host": "0.2.28",
+  "MountItem.id": "0.2.28",
+  "MountItem.name": "0.2.28",
+  "MountItem.observed": "0.2.28",
+  "MountItem.remountPolicy": "0.2.28",
+  "MountItem.shareId": "0.2.28",
+  "MountItem.shareName": "0.2.28",
+  "MountItem.target": "0.2.28"
+}

@@ -10,7 +10,9 @@ use contract::config::Config;
 use contract::resource::{Method, ResourceDecl};
 use rollout::settings::Settings;
 use tool_registry::cli::{DaemonEndpoint, exec_gated, parse_op_args};
-use tool_registry::resource::{DeleteTool, GetTool, PatchTool, cli_op, openapi, rest_routes};
+use tool_registry::resource::{
+    DeleteArgs, DeleteTool, GetTool, PatchTool, cli_op, openapi, rest_routes,
+};
 use tower::ServiceExt as _;
 use utils::json::JsonRpcValue;
 
@@ -260,28 +262,9 @@ fn every_spec_field_is_recorded_in_the_since_baseline() {
         .keys()
         .filter(|path| !recorded.contains_key(*path))
         .collect();
-    let mut by_type: std::collections::BTreeMap<&str, tool_registry::resource::SinceBaseline> =
-        std::collections::BTreeMap::new();
-    for (path, since) in recorded.iter().chain(&fields) {
-        let owner = path.split('.').next().unwrap_or(path);
-        by_type
-            .entry(owner)
-            .or_default()
-            .entry(path.clone())
-            .or_insert_with(|| since.clone());
-    }
-    let out = std::env::temp_dir().join("since");
-    std::fs::create_dir_all(&out).expect("create the regenerated baseline dir");
-    for (owner, entries) in &by_type {
-        std::fs::write(
-            out.join(format!("{owner}.json")),
-            serde_json::to_string_pretty(entries).unwrap_or_default() + "\n",
-        )
-        .expect("write the regenerated baseline");
-    }
     assert!(
         missing.is_empty(),
-        "fields missing from projects/tool-registry/spec/since/: {missing:?}; copy the regenerated files from since/ in the temp dir"
+        "fields missing from projects/tool-registry/spec/since/: {missing:?}; run `make specs`"
     );
 }
 
@@ -361,9 +344,15 @@ async fn the_factory_rejects_a_method_the_resource_did_not_declare() {
         assert!(!dispatch::tool_exists(Settings::TOOLS.of(method).name));
     }
     let ctx = Channels::new().ctx;
-    let refused = DeleteTool::<Settings>::run(Singleton {}, &ctx)
-        .await
-        .unwrap_err();
+    let refused = DeleteTool::<Settings>::run(
+        DeleteArgs {
+            key: Singleton {},
+            options: Singleton {},
+        },
+        &ctx,
+    )
+    .await
+    .unwrap_err();
     let oe = refused.downcast_ref::<contract::OrcaError>().unwrap();
     assert_eq!(oe.code.as_deref(), Some("method.undeclared"));
 }

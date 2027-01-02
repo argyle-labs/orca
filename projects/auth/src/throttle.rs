@@ -29,17 +29,17 @@ impl Bucket {
 }
 
 #[derive(Default)]
-struct State {
+struct ThrottleState {
     ip_user: HashMap<(String, String), Bucket>,
     ip: HashMap<String, Bucket>,
     user: HashMap<String, Bucket>,
 }
 
-static STATE: Mutex<Option<State>> = Mutex::new(None);
+static STATE: Mutex<Option<ThrottleState>> = Mutex::new(None);
 
-fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+fn with_state<R>(f: impl FnOnce(&mut ThrottleState) -> R) -> R {
     let mut guard = STATE.locked();
-    let out = f(guard.get_or_insert_with(State::default));
+    let out = f(guard.get_or_insert_with(ThrottleState::default));
     drop(guard);
     out
 }

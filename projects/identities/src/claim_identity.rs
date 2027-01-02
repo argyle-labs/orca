@@ -1,47 +1,51 @@
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use db::Conn;
+use db::table::{Tx, Where};
 use utils::time::now_secs_since_epoch as now_secs;
 
+#[orca::object(
+    table = "claim_identity",
+    key = ["provider", "provider_instance", "kind", "native_id"],
+    index(name = "idx_claim_identity_uuid", columns = ["uuid"])
+)]
+#[derive(Debug, Clone)]
+pub struct ClaimIdentity {
+    pub provider: String,
+    pub provider_instance: String,
+    pub kind: String,
+    pub native_id: String,
+    pub uuid: String,
+    pub minted_at: i64,
+}
+
 pub fn resolve_or_mint(
-    conn: &Connection,
+    conn: &Conn,
     provider: &str,
     provider_instance: &str,
     kind: &str,
     native_id: &str,
 ) -> Result<String> {
-    if let Some(uuid) = conn
-        .query_row(
-            "SELECT uuid FROM claim_identity
-             WHERE provider = ?1 AND provider_instance = ?2 AND kind = ?3 AND native_id = ?4",
-            params![provider, provider_instance, kind, native_id],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-    {
-        return Ok(uuid);
+    let tx = Tx::on(conn);
+    let claim = Where::<ClaimIdentity>::new()
+        .is(ClaimIdentityColumn::Provider, provider)?
+        .is(ClaimIdentityColumn::ProviderInstance, provider_instance)?
+        .is(ClaimIdentityColumn::Kind, kind)?
+        .is(ClaimIdentityColumn::NativeId, native_id)?;
+    if let Some(found) = tx.matching::<ClaimIdentity>(&claim)?.pop() {
+        return Ok(found.uuid);
     }
-    let uuid = utils::id::new();
-    conn.execute(
-        "INSERT INTO claim_identity
-            (provider, provider_instance, kind, native_id, uuid, minted_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(provider, provider_instance, kind, native_id) DO NOTHING",
-        params![
-            provider,
-            provider_instance,
-            kind,
-            native_id,
-            uuid,
-            now_secs()
-        ],
-    )?;
-    let stored = conn.query_row(
-        "SELECT uuid FROM claim_identity
-         WHERE provider = ?1 AND provider_instance = ?2 AND kind = ?3 AND native_id = ?4",
-        params![provider, provider_instance, kind, native_id],
-        |r| r.get::<_, String>(0),
-    )?;
-    Ok(stored)
+    tx.insert_new(&ClaimIdentity {
+        provider: provider.to_owned(),
+        provider_instance: provider_instance.to_owned(),
+        kind: kind.to_owned(),
+        native_id: native_id.to_owned(),
+        uuid: utils::id::new(),
+        minted_at: now_secs(),
+    })?;
+    tx.matching::<ClaimIdentity>(&claim)?
+        .pop()
+        .map(|stored| stored.uuid)
+        .ok_or_else(|| anyhow::anyhow!("claim identity for {provider}/{native_id} was not stored"))
 }
 
 #[cfg(test)]

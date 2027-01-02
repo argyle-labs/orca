@@ -123,7 +123,10 @@ impl Harness {
             require_signed: false,
         };
         let conn = db::testing::test_conn()?;
-        db::settings::set(&conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, LOCAL)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![db::config_store::LOCAL_SYSTEM_ID_SETTING, LOCAL],
+        )?;
         db::config_store::register_schema(
             &conn,
             "service",
@@ -139,7 +142,7 @@ impl Harness {
             RequiredAuthority::Billable,
         )?;
         secrets::upsert(&conn, "node-1.dns.token", "inline", "", None)?;
-        config_source::repo::save(&conn, &repo)?;
+        config_source::repo::save(&repo)?;
         Ok(Self {
             dir,
             work,
@@ -226,7 +229,7 @@ impl Harness {
         reviewed: Option<&str>,
         dry_run: bool,
     ) -> anyhow::Result<RunReport> {
-        config_source::repo::save(&self.conn, &self.repo)?;
+        config_source::repo::save(&self.repo)?;
         let git = self.git();
         let head = git.pull()?;
         sync::run_head(
@@ -829,7 +832,7 @@ fn the_push_webhook_checks_signature_repository_and_delivery() {
         h.repo.url
     );
     let body = body.as_bytes();
-    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    config_source::repo::save(&h.repo).unwrap();
     let d = |signature: &str, body: &[u8]| {
         let signature = signature.to_owned();
         let body = body.to_vec();
@@ -855,7 +858,7 @@ fn the_push_webhook_checks_signature_repository_and_delivery() {
     secrets::upsert(&h.conn, "config-repo.webhook", "inline", "", None).unwrap();
     secrets::write_inline_value(&h.conn, "config-repo.webhook", "doc-key-1").unwrap();
     h.repo.webhook_secret = Some(utils::secret::SecretRef::parse("config-repo.webhook").unwrap());
-    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    config_source::repo::save(&h.repo).unwrap();
     let sign = |body: &[u8]| utils::hash::hex_encode(&utils::hash::hmac_sha256(b"doc-key-1", body));
 
     assert!(matches!(
@@ -1069,7 +1072,7 @@ fn moving_the_repo_forgets_everything_it_applied() {
     let h = Harness::new().unwrap();
     h.bind_super_admin().unwrap();
     h.bootstrap().unwrap();
-    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    config_source::repo::save(&h.repo).unwrap();
     store::approve(&h.conn, "c1", &super_admin(), RequiredAuthority::Billable).unwrap();
     let mut moved = h.repo.clone();
     moved.branch = "other".to_owned();
@@ -1399,7 +1402,7 @@ fn switching_the_branch_holds_its_first_apply() {
     let mut h = Harness::new().unwrap();
     h.bind_super_admin().unwrap();
     h.bootstrap().unwrap();
-    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    config_source::repo::save(&h.repo).unwrap();
     h.sh(&["checkout", "--quiet", "-b", "other"]).unwrap();
     h.write(
         &format!("{HOST_DIR}/notes.toml"),
@@ -1627,13 +1630,13 @@ fn revoking_a_signer_between_plan_and_apply_moves_the_plan() {
     h.bootstrap().unwrap();
     add_node_9(&h).unwrap();
     h.signed_commit("add node-9").unwrap();
-    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    config_source::repo::save(&h.repo).unwrap();
     let head = h.git().pull().unwrap();
     let prepared = pipeline::prepare(&h.conn, &h.git(), &request(&head, false)).unwrap();
     let revoked = h.dir.path().join("trust/revoked");
     std::fs::copy(h.dir.path().join("trust/signing.pub"), &revoked).unwrap();
     h.repo.revocation_file = Some(revoked);
-    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    config_source::repo::save(&h.repo).unwrap();
     assert!(
         pipeline::finish(&h.conn, &prepared, &request(&head, false))
             .unwrap()
@@ -1844,7 +1847,7 @@ fn a_plan_never_finishes_once_the_repo_setting_is_gone() {
     let h = Harness::new().unwrap();
     h.bootstrap().unwrap();
     let (head, prepared) = prepared_node_9(&h).unwrap();
-    db::settings::delete(&h.conn, config_source::repo::SETTING).unwrap();
+    settings::delete(config_source::repo::SETTING).unwrap();
     assert!(
         pipeline::finish(&h.conn, &prepared, &request(&head, true))
             .unwrap()
@@ -1859,7 +1862,7 @@ fn a_plan_never_finishes_once_the_repo_url_moved() {
     let (head, prepared) = prepared_node_9(&h).unwrap();
     let mut moved = h.repo.clone();
     moved.url = "https://git.example.net/ops/other.git".to_owned();
-    config_source::repo::save(&h.conn, &moved).unwrap();
+    config_source::repo::save(&moved).unwrap();
     assert!(
         pipeline::finish(&h.conn, &prepared, &request(&head, true))
             .unwrap()

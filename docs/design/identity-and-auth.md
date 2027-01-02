@@ -32,8 +32,6 @@ The `auth` domain already provides primitives the subsystem builds on:
 - `projects/server/src/serve/auth_routes.rs`, `middleware.rs`
   (`require_auth`, `require_tool_role`, bootstrap).
 - `projects/dispatch/src/tool_roles.rs` — `authorize()` / `satisfies()`.
-- `projects/db/src/replication_ops.rs` — monotonic `(stamp_ms, op_id)` delete
-  op-log; generic `apply_pending_deletes` (no protected-key guard yet).
 - `projects/db/src/config_store.rs` — `host_owner` single-writer pattern.
 - `projects/mesh/src/cert_rotation.rs` — overlap-window rotation (template for
   JWT signing-key rotation).

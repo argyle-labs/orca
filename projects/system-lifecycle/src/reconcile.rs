@@ -20,7 +20,6 @@ static RAISED: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReconcileProblem {
     Unreachable,
-    Stale,
     UpdateAvailable,
 }
 
@@ -28,7 +27,6 @@ impl ReconcileProblem {
     const fn token(self) -> &'static str {
         match self {
             Self::Unreachable => "unreachable",
-            Self::Stale => "stale",
             Self::UpdateAvailable => "update_available",
         }
     }
@@ -36,7 +34,6 @@ impl ReconcileProblem {
     const fn action(self) -> &'static str {
         match self {
             Self::Unreachable => mesh::power::actions::Wake::TOOL.name,
-            Self::Stale => mesh::systems::Sync::TOOL.name,
             Self::UpdateAvailable => SystemsUpdate::TOOL.name,
         }
     }
@@ -47,12 +44,6 @@ impl ReconcileProblem {
                 "{} did not answer its last probe; a magic packet to {} wakes it",
                 s.label,
                 s.wake_macs.join(", ")
-            ),
-            Self::Stale => format!(
-                "{} has not been observed since {}; a sync from it refreshes the roster",
-                s.label,
-                s.last_seen_at
-                    .map_or_else(|| "an unknown time".to_owned(), |at| at.to_rfc3339())
             ),
             Self::UpdateAvailable => format!(
                 "{} runs {} and {} is out",
@@ -66,7 +57,6 @@ impl ReconcileProblem {
     fn title(self, s: &MeshInstance) -> String {
         match self {
             Self::Unreachable => format!("{} is unreachable", s.label),
-            Self::Stale => format!("{} is stale", s.label),
             Self::UpdateAvailable => format!("{} has an update", s.label),
         }
     }
@@ -78,8 +68,11 @@ fn problems(s: &MeshInstance) -> Vec<ReconcileProblem> {
         SystemState::Unreachable if !s.wake_macs.is_empty() => {
             out.push(ReconcileProblem::Unreachable);
         }
-        SystemState::Stale => out.push(ReconcileProblem::Stale),
-        SystemState::Up | SystemState::Asleep | SystemState::Busy | SystemState::Unreachable => {}
+        SystemState::Up
+        | SystemState::Asleep
+        | SystemState::Busy
+        | SystemState::Stale
+        | SystemState::Unreachable => {}
     }
     if s.update_available && s.pinned_to.is_none() {
         out.push(ReconcileProblem::UpdateAvailable);
@@ -95,12 +88,17 @@ fn raise(problem: ReconcileProblem, s: &MeshInstance) -> Result<()> {
     notifications::dismissable::raise(&RaiseInput {
         key: key(problem, s),
         source: SOURCE.to_owned(),
+        kind: String::new(),
+        subject: s.id.clone(),
         source_ref: Some(s.id.clone()),
         severity: Severity::Warn,
         actionable: true,
         fix: Some(Fix {
-            action: Some(problem.action().to_owned()),
-            ..Fix::default()
+            url: None,
+            remediation: Some(contract::Remediation::Automatic {
+                tool: problem.action().to_owned(),
+                args: contract::JsonAny::default(),
+            }),
         }),
         title: problem.title(s),
         body: Some(problem.cause(s)),
@@ -115,9 +113,6 @@ async fn apply(problem: ReconcileProblem, s: &MeshInstance, ctx: &ToolCtx) -> Re
         ReconcileProblem::Unreachable => {
             mesh::power::actions::Wake::post(key, Singleton {}, ctx).await?;
         }
-        ReconcileProblem::Stale => {
-            mesh::systems::Sync::post(key, Singleton {}, ctx).await?;
-        }
         ReconcileProblem::UpdateAvailable => {
             SystemsUpdate::post(key, SystemUpdateArgs::default(), ctx).await?;
         }
@@ -128,8 +123,7 @@ async fn apply(problem: ReconcileProblem, s: &MeshInstance, ctx: &ToolCtx) -> Re
 pub(crate) async fn tick() -> Result<()> {
     crate::mesh_firewall::reconcile().await;
     let ctx = contract::diagnostics::system_ctx()?;
-    let policy: RemediationPolicy =
-        db::pool::with_read_pooled_or_open(system::remediation::policy)?;
+    let policy: RemediationPolicy = system::remediation::policy()?;
     let systems = mesh::collect_mesh_instances().await?.members;
     let mut raised = BTreeSet::new();
     for s in &systems {
@@ -175,7 +169,6 @@ mod tests {
     fn every_problem_names_a_systems_action() {
         for p in [
             ReconcileProblem::Unreachable,
-            ReconcileProblem::Stale,
             ReconcileProblem::UpdateAvailable,
         ] {
             assert!(p.action().starts_with("systems."), "{}", p.action());

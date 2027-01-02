@@ -1,6 +1,7 @@
 use crate::protocol::{Picked, RaftRequest, RaftResponse, appended, done, installed, voted};
+use crate::state_machine::StateMachine;
 use crate::transport::{Conn, RaftTransport};
-use crate::types::{MeshNode, NodeId, RaftSnapshot, SnapshotFile, TypeConfig, Vote};
+use crate::types::{MeshNode, NodeId, RaftSnapshot, SnapshotFile, SnapshotTable, TypeConfig, Vote};
 use openraft::OptionalSend;
 use openraft::errors::{NetworkError, RPCError, ReplicationClosed, StreamingError, Unreachable};
 use openraft::network::v2::RaftNetworkV2;
@@ -10,9 +11,6 @@ use openraft::raft::{
 };
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::io::AsyncReadExt;
-
-const SNAPSHOT_CHUNK: u64 = 512 * 1024;
 
 static TRANSFERS: AtomicU64 = AtomicU64::new(0);
 
@@ -22,11 +20,16 @@ type RpcError = RPCError<TypeConfig>;
 pub(crate) struct Network {
     transport: RaftTransport,
     id: NodeId,
+    state: StateMachine,
 }
 
 impl Network {
-    pub(crate) const fn new(transport: RaftTransport, id: NodeId) -> Self {
-        Self { transport, id }
+    pub(crate) const fn new(transport: RaftTransport, id: NodeId, state: StateMachine) -> Self {
+        Self {
+            transport,
+            id,
+            state,
+        }
     }
 }
 
@@ -35,8 +38,9 @@ impl RaftNetworkFactory<TypeConfig> for Network {
 
     fn new_client(&mut self, _target: NodeId, node: &MeshNode) -> impl Future<Output = Peer> {
         std::future::ready(Peer {
-            conn: self.transport.connect(&node.addr),
+            conn: self.transport.connect_to(&node.addr, &node.system),
             id: self.id,
+            state: self.state.clone(),
         })
     }
 }
@@ -45,6 +49,7 @@ impl RaftNetworkFactory<TypeConfig> for Network {
 pub(crate) struct Peer {
     conn: Conn,
     id: NodeId,
+    state: StateMachine,
 }
 
 fn unreachable(error: impl std::fmt::Display) -> RpcError {
@@ -90,20 +95,11 @@ impl Peer {
         option: &RPCOption,
     ) -> Result<SnapshotResponse<TypeConfig>, RpcError> {
         let transfer = (self.id << 32) | TRANSFERS.fetch_add(1, Ordering::Relaxed);
-        let mut file = tokio::fs::File::open(&snapshot.snapshot.0)
-            .await
-            .map_err(unreachable)?;
-        let mut offset = 0;
+        let file = &snapshot.snapshot.0;
+        let (mut table, mut after, mut offset) = (0, 0, 0);
+        let mut batch: Vec<SnapshotTable> = Vec::new();
         loop {
-            let mut bytes = Vec::new();
-            (&mut file)
-                .take(SNAPSHOT_CHUNK)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(unreachable)?;
-            if bytes.is_empty() {
-                break;
-            }
+            let bytes = serde_json::to_vec(&batch).map_err(unreachable)?;
             let sent = u64::try_from(bytes.len()).map_err(unreachable)?;
             let request = RaftRequest::SnapshotChunk {
                 transfer,
@@ -112,6 +108,18 @@ impl Peer {
             };
             expect(self.rpc(request, option).await?, done)?;
             offset += sent;
+            match self
+                .state
+                .batch(file, table, after)
+                .await
+                .map_err(|e| unreachable(format!("{e:#}")))?
+            {
+                Some((next, at, last)) => {
+                    (table, after) = (at, last);
+                    batch = vec![next];
+                }
+                None => break,
+            }
         }
         let finish = RaftRequest::SnapshotDone {
             transfer,

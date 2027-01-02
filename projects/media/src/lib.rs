@@ -16,10 +16,10 @@ pub use reconcile::{
 
 pub mod seam;
 pub use seam::{
-    AddRequest, BlocklistRequest, Collection, CollectionKind, CollectionQuery, CollectionSet,
-    DedupeRequest, ImportRequest, LibraryEntry, LibraryServer, LibraryState, MaintenanceChange,
-    MaintenanceReport, MediaScanRequest, Metadata, MetadataSet, ParityEntry, ParityRequest,
-    QualityPolicy, ReleaseRef, RenumberRequest, RequestState, RequestStatus, Requester, Scope,
+    AddRequest, BlocklistRequest, Collection, CollectionDelete, CollectionKind, CollectionQuery,
+    CollectionSet, DedupeRequest, GrabRequest, ImportRequest, LibraryEntry, LibraryState,
+    MaintenanceChange, MaintenanceReport, MediaScanRequest, Metadata, MetadataSet, ParityEntry,
+    ParityRequest, QualityPolicy, ReleaseRef, RenumberRequest, RequestState, RequestStatus, Scope,
     SearchHit, SeriesAuditRequest, SeriesGapReport, SkipRequest, WantedSearchRequest,
     series_audit_from_units,
 };
@@ -148,6 +148,10 @@ pub enum MediaCapability {
     WantedList,
     #[orca(description = "Run a search for wanted identities.")]
     WantedSearch,
+    #[orca(description = "Search indexers for releases of one identity.")]
+    ReleaseSearch,
+    #[orca(description = "Send one found release to a download client.")]
+    Grab,
     #[orca(description = "Import completed-but-unimported downloads.")]
     ImportTrigger,
     #[orca(description = "Blocklist a bad release and re-search.")]
@@ -713,6 +717,15 @@ pub trait MediaBackend: Send + Sync {
             MediaCapability::Collections,
         ))
     }
+    async fn collection_delete(
+        &self,
+        _req: &CollectionDelete,
+    ) -> Result<MediaMutation, MediaError> {
+        Err(MediaError::Unsupported(
+            self.name().into(),
+            MediaCapability::Collections,
+        ))
+    }
     async fn metadata_get(&self, _identity: &MediaIdentity) -> Result<Metadata, MediaError> {
         Err(MediaError::Unsupported(
             self.name().into(),
@@ -730,6 +743,9 @@ pub trait MediaBackend: Send + Sync {
             self.name().into(),
             MediaCapability::LibraryState,
         ))
+    }
+    fn unrequestable(&self, _identity: &MediaIdentity) -> Option<String> {
+        None
     }
     async fn want(&self, _req: &AddRequest) -> Result<RequestStatus, MediaError> {
         Err(MediaError::Unsupported(
@@ -753,6 +769,21 @@ pub trait MediaBackend: Send + Sync {
         Err(MediaError::Unsupported(
             self.name().into(),
             MediaCapability::WantedSearch,
+        ))
+    }
+    async fn release_search(
+        &self,
+        _identity: &MediaIdentity,
+    ) -> Result<Vec<SearchHit>, MediaError> {
+        Err(MediaError::Unsupported(
+            self.name().into(),
+            MediaCapability::ReleaseSearch,
+        ))
+    }
+    async fn grab(&self, _req: &GrabRequest) -> Result<RequestStatus, MediaError> {
+        Err(MediaError::Unsupported(
+            self.name().into(),
+            MediaCapability::Grab,
         ))
     }
     async fn import_trigger(&self, _req: &ImportRequest) -> Result<MediaMutation, MediaError> {
@@ -988,6 +1019,8 @@ fn parse_capability(s: &str) -> Result<MediaCapability, MediaError> {
         "skip" => Ok(MediaCapability::Skip),
         "wanted_list" => Ok(MediaCapability::WantedList),
         "wanted_search" => Ok(MediaCapability::WantedSearch),
+        "release_search" => Ok(MediaCapability::ReleaseSearch),
+        "grab" => Ok(MediaCapability::Grab),
         "import_trigger" => Ok(MediaCapability::ImportTrigger),
         "blocklist" => Ok(MediaCapability::Blocklist),
         "series_audit" => Ok(MediaCapability::SeriesAudit),
@@ -1128,6 +1161,21 @@ impl MediaBackend for MediaProxy {
     async fn collection_set(&self, req: &CollectionSet) -> Result<MediaMutation, MediaError> {
         self.call("collection_set", req).await
     }
+    async fn collection_delete(&self, req: &CollectionDelete) -> Result<MediaMutation, MediaError> {
+        self.call("collection_delete", req).await
+    }
+    async fn release_search(&self, identity: &MediaIdentity) -> Result<Vec<SearchHit>, MediaError> {
+        self.call(
+            "release_search",
+            IdentityArg {
+                identity: identity.clone(),
+            },
+        )
+        .await
+    }
+    async fn grab(&self, req: &GrabRequest) -> Result<RequestStatus, MediaError> {
+        self.call("grab", req).await
+    }
     async fn metadata_get(&self, identity: &MediaIdentity) -> Result<Metadata, MediaError> {
         self.call(
             "metadata_get",
@@ -1235,58 +1283,31 @@ pub async fn dispatch_op(
             let a: $args = decode_args(op, args)?;
             encode_reply(&backend.$method(&a).await.map_err(op_failed)?)
         }};
+        ($method:ident, $args:ty, $($field:ident),+) => {{
+            let a: $args = decode_args(op, args)?;
+            encode_reply(&backend.$method($(&a.$field),+).await.map_err(op_failed)?)
+        }};
     }
 
     match op {
         "url" => encode_reply(&backend.url().await.map_err(op_failed)?),
-        "credentials" => {
-            let a: CredentialsArgs = decode_args(op, args)?;
-            encode_reply(&backend.credentials(&a.user).await.map_err(op_failed)?)
-        }
+        "credentials" => req!(credentials, CredentialsArgs, user),
         "list" => encode_reply(&backend.list().await.map_err(op_failed)?),
-        "search" => {
-            let a: SearchArgs = decode_args(op, args)?;
-            encode_reply(&backend.search(&a.query).await.map_err(op_failed)?)
-        }
-        "library_add" => {
-            let a: ItemRefArg = decode_args(op, args)?;
-            encode_reply(&backend.library_add(&a.item_ref).await.map_err(op_failed)?)
-        }
-        "library_remove" => {
-            let a: ItemIdArg = decode_args(op, args)?;
-            encode_reply(
-                &backend
-                    .library_remove(&a.item_id)
-                    .await
-                    .map_err(op_failed)?,
-            )
-        }
-        "fix_match" => {
-            let a: FixMatchArgs = decode_args(op, args)?;
-            encode_reply(
-                &backend
-                    .fix_match(&a.item_id, &a.target_ref)
-                    .await
-                    .map_err(op_failed)?,
-            )
-        }
+        "search" => req!(search, SearchArgs, query),
+        "library_add" => req!(library_add, ItemRefArg, item_ref),
+        "library_remove" => req!(library_remove, ItemIdArg, item_id),
+        "fix_match" => req!(fix_match, FixMatchArgs, item_id, target_ref),
         "units" => encode_reply(&backend.units().await.map_err(op_failed)?),
-        "rescan" => {
-            let a: RescanArgs = decode_args(op, args)?;
-            encode_reply(&backend.rescan(&a.target).await.map_err(op_failed)?)
-        }
+        "rescan" => req!(rescan, RescanArgs, target),
         "scan" => req!(scan, MediaScanRequest),
         "collection_get" => req!(collection_get, CollectionQuery),
         "collection_set" => req!(collection_set, CollectionSet),
-        "metadata_get" => {
-            let a: IdentityArg = decode_args(op, args)?;
-            encode_reply(&backend.metadata_get(&a.identity).await.map_err(op_failed)?)
-        }
+        "collection_delete" => req!(collection_delete, CollectionDelete),
+        "release_search" => req!(release_search, IdentityArg, identity),
+        "grab" => req!(grab, GrabRequest),
+        "metadata_get" => req!(metadata_get, IdentityArg, identity),
         "metadata_set" => req!(metadata_set, MetadataSet),
-        "library_state" => {
-            let a: ScopeArg = decode_args(op, args)?;
-            encode_reply(&backend.library_state(&a.scope).await.map_err(op_failed)?)
-        }
+        "library_state" => req!(library_state, ScopeArg, scope),
         "want" => req!(want, AddRequest),
         "skip" => req!(skip, SkipRequest),
         "wanted_list" => encode_reply(&backend.wanted_list().await.map_err(op_failed)?),
@@ -1598,6 +1619,8 @@ mod rescan_tests {
             MediaCapability::Skip,
             MediaCapability::WantedList,
             MediaCapability::WantedSearch,
+            MediaCapability::ReleaseSearch,
+            MediaCapability::Grab,
             MediaCapability::ImportTrigger,
             MediaCapability::Blocklist,
             MediaCapability::SeriesAudit,
@@ -1843,6 +1866,7 @@ mod seam_verb_tests {
                         name: "n".into(),
                         kind: CollectionKind::Readlist,
                         items: Vec::new(),
+                        rule: None,
                     },
                     dry_run: true,
                 })

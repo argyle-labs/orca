@@ -1,0 +1,14 @@
+{
+  "BackupRecord.checksum": "0.2.28",
+  "BackupRecord.createdMs": "0.2.28",
+  "BackupRecord.fileCount": "0.2.28",
+  "BackupRecord.id": "0.2.28",
+  "BackupRecord.instance": "0.2.28",
+  "BackupRecord.kind": "0.2.28",
+  "BackupRecord.note": "0.2.28",
+  "BackupRecord.path": "0.2.28",
+  "BackupRecord.payloadDigest": "0.2.28",
+  "BackupRecord.sizeBytes": "0.2.28",
+  "BackupRecord.system": "0.2.28",
+  "BackupRecord.writer": "0.2.28"
+}

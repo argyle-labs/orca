@@ -108,11 +108,9 @@ pub async fn discover_local_llm(config: &contract::config::Config) -> Option<Loc
 }
 
 async fn first_registered_provider() -> Option<LocalLlm> {
-    let conn = db::open_default().ok()?;
-    let providers = crate::llm::list(&conn).ok()?;
-    let probes = providers
+    let probes = crate::llm::enabled()
+        .ok()?
         .into_iter()
-        .filter(|p| p.enabled)
         .map(|p| probe_provider(LocalLlm::of_kind(&p.kind, p.url)));
     futures_util::future::join_all(probes)
         .await

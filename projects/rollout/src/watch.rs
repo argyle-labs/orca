@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use rusqlite::Connection;
+use db::table::Tx;
 use system::system_id::SystemId;
 use system::update_state::Channel;
 
@@ -10,7 +10,7 @@ use crate::fleet::{FleetDriver, MeshFleet};
 use crate::plan::{PlanState, PlannedRelease, RolloutPlan, build_plan, retry_unreachable};
 use crate::policy::RolloutPolicy;
 use crate::release::{Artifact, RegistrySource, ReleaseFeed, VerifyError};
-use crate::store::{self, PlanPage, ReleaseWatchRow, StoredPlan};
+use crate::store::{self, ReleaseWatchRow, StoredPlan};
 
 const WATCH_INTERVAL: Duration = Duration::from_mins(10);
 const WATCH_DELAY: Duration = Duration::from_mins(3);
@@ -164,35 +164,32 @@ pub struct WatchRecorded {
     pub notices: Vec<(String, String)>,
 }
 
-pub fn record(conn: &Connection, outcome: &WatchOutcome, now: i64) -> Result<WatchRecorded> {
+pub fn record(tx: Tx<'_>, outcome: &WatchOutcome, now: i64) -> Result<WatchRecorded> {
     let mut recorded = WatchRecorded::default();
     for row in &outcome.releases {
         if let Some(err) = &row.error {
             let key = format!("feed:{}:{}", row.artifact.key(), row.channel.as_str());
-            if store::should_notify(conn, &key, err, now)? {
+            if store::should_notify(tx, &key, err, now)? {
                 recorded.notices.push((
                     format!("{} ({})", row.artifact.label(), row.channel.as_str()),
                     err.clone(),
                 ));
             }
         }
-        store::record_release(conn, row)?;
+        store::record_release(tx, row)?;
     }
     for check in &outcome.checks {
-        store::record_check_failure(conn, &check.artifact, &check.version, &check.error, now)?;
+        store::record_check_failure(tx, &check.artifact, &check.version, &check.error, now)?;
     }
     for revised in &outcome.revised {
-        store::save_plan(conn, revised)?;
+        store::save_plan(tx, revised)?;
     }
     for plan in &outcome.plans {
-        if !store::insert_plan(conn, plan)? {
+        if !store::insert_plan(tx, plan)? {
             continue;
         }
         recorded.inserted.push(plan.id.to_string());
-        let open = store::list_plans(
-            conn,
-            PlanPage::every(&[PlanState::Scheduled, PlanState::Paused]),
-        )?;
+        let open = store::plans_in(tx, &[PlanState::Scheduled, PlanState::Paused])?;
         for mut older in open {
             if older.plan.id == plan.id
                 || older.plan.artifact != plan.artifact
@@ -203,12 +200,12 @@ pub fn record(conn: &Connection, outcome: &WatchOutcome, now: i64) -> Result<Wat
             }
             older.plan.state = PlanState::Superseded;
             older.plan.updated_at = utils::time::now();
-            if store::save_plan(conn, &older)? {
+            if store::save_plan(tx, &older)? {
                 recorded.superseded.push(older.plan.id.to_string());
             }
         }
     }
-    store::prune(conn, KEEP_FINISHED_PLANS)?;
+    store::prune(tx, KEEP_FINISHED_PLANS)?;
     Ok(recorded)
 }
 
@@ -258,9 +255,7 @@ pub(crate) async fn notify_once(
     body: String,
 ) {
     let now = utils::time::now().unix_seconds();
-    let due = db::pool::Db::process()
-        .write(|conn| store::should_notify(conn, key, &body, now))
-        .unwrap_or(true);
+    let due = store::write(|tx| store::should_notify(tx, key, &body, now)).unwrap_or(true);
     if due {
         notify(severity, title, body).await;
     }
@@ -300,10 +295,7 @@ pub fn authorize(authority: &Authority) -> Result<(), String> {
 
 pub(crate) fn current_authority()
 -> Result<Option<(RolloutPolicy, contract::CallerIdentity)>, String> {
-    let Some(applied) = db::pool::Db::process()
-        .read(store::load_policy)
-        .map_err(|e| format!("{e:#}"))?
-    else {
+    let Some(applied) = store::read(store::load_policy).map_err(|e| format!("{e:#}"))? else {
         return Ok(None);
     };
     let user = db::pool::Db::process()
@@ -324,13 +316,13 @@ pub(crate) fn current_authority()
             username: user.username,
             role: user.role,
             can_mutate: true,
+            tool_domain: None,
         },
     )))
 }
 
 pub(crate) async fn controller(base: &contract::ToolCtx) -> Option<ControllerSession> {
-    let held = db::pool::Db::process()
-        .read(store::load_policy)
+    let held = store::read(store::load_policy)
         .ok()
         .flatten()
         .is_some_and(|p| {
@@ -338,9 +330,7 @@ pub(crate) async fn controller(base: &contract::ToolCtx) -> Option<ControllerSes
         });
     match current_authority() {
         Ok(Some((policy, caller))) => {
-            if let Err(e) =
-                db::pool::Db::process().write(|conn| store::clear_notice(conn, AUTHORITY_NOTICE))
-            {
+            if let Err(e) = store::write(|tx| store::clear_notice(tx, AUTHORITY_NOTICE)) {
                 tracing::debug!(error = %format!("{e:#}"), "rollout notice not cleared");
             }
             Some(ControllerSession {
@@ -374,15 +364,13 @@ impl WatchBook for DbWatchBook {
         version: &str,
         revision: &str,
     ) -> bool {
-        db::pool::Db::process()
-            .read(|conn| store::plan_exists(conn, artifact, channel, version, revision))
+        store::read(|tx| store::plan_exists(tx, artifact, channel, version, revision))
             .unwrap_or(true)
     }
 
     fn blocked(&self, artifact: &Artifact, version: &str) -> Option<String> {
         let now = utils::time::now().unix_seconds();
-        db::pool::Db::process()
-            .read(|conn| store::check_blocked(conn, artifact, version, now))
+        store::read(|tx| store::check_blocked(tx, artifact, version, now))
             .unwrap_or_else(|e| Some(format!("{e:#}")))
     }
 }
@@ -397,16 +385,16 @@ async fn watch_tick(base: Arc<contract::ToolCtx>) -> Result<()> {
         .into_iter()
         .map(|r| r.id)
         .collect();
-    let active = db::pool::Db::process().read(|conn| {
-        store::list_plans(
-            conn,
-            PlanPage::every(&[
+    let active = store::read(|tx| {
+        store::plans_in(
+            tx,
+            &[
                 PlanState::Scheduled,
                 PlanState::Paused,
                 PlanState::Halted,
                 PlanState::Rolling,
                 PlanState::Completed,
-            ]),
+            ],
         )
     })?;
     let outcome = gather(WatchInputs {
@@ -419,7 +407,7 @@ async fn watch_tick(base: Arc<contract::ToolCtx>) -> Result<()> {
     })
     .await;
     let now = utils::time::now().unix_seconds();
-    let recorded = db::pool::Db::process().write(|conn| record(conn, &outcome, now))?;
+    let recorded = store::write(|tx| record(tx, &outcome, now))?;
     for plan in outcome
         .plans
         .iter()
@@ -434,7 +422,7 @@ async fn watch_tick(base: Arc<contract::ToolCtx>) -> Result<()> {
                 crate::roll::AuditOutcome::Ok,
             )
         };
-        if let Err(e) = db::pool::Db::process().write(|conn| store::record_audit(conn, &entry)) {
+        if let Err(e) = store::write(|tx| store::record_audit(tx, &entry)) {
             tracing::warn!(error = %format!("{e:#}"), "rollout audit not written");
         }
         notify(
@@ -667,48 +655,53 @@ mod tests {
 
     #[tokio::test]
     async fn newer_releases_supersede_scheduled_and_paused_plans_that_never_started() {
-        let conn = store::test_conn();
         let first = run(&source(Some("0.2.9-rc.2"), Ok(())), &FakeBook::default()).await;
-        let recorded = record(&conn, &first, 0).unwrap();
-        assert_eq!(recorded.inserted.len(), 1);
-        assert_eq!(recorded.notices.len(), 1, "the registry error is new");
-        let mut paused = store::get_plan(&conn, &recorded.inserted[0])
-            .unwrap()
-            .unwrap();
-        crate::machine::apply_control(&mut paused.plan, crate::machine::ControlAction::Pause)
-            .unwrap();
-        assert!(store::save_plan(&conn, &paused).unwrap());
-
         let second = run(&source(Some("0.2.9-rc.3"), Ok(())), &FakeBook::default()).await;
-        let recorded2 = record(&conn, &second, 60).unwrap();
-        assert_eq!(
-            recorded2.superseded, recorded.inserted,
-            "a paused, unstarted plan is superseded"
-        );
-        assert!(
-            recorded2.notices.is_empty(),
-            "an unchanged error is not repeated"
-        );
+        store::scratch(|| {
+            store::write(|tx| {
+                let recorded = record(tx, &first, 0)?;
+                assert_eq!(recorded.inserted.len(), 1);
+                assert_eq!(recorded.notices.len(), 1, "the registry error is new");
+                let mut paused = store::get_plan(tx, &recorded.inserted[0])?.expect("stored");
+                crate::machine::apply_control(
+                    &mut paused.plan,
+                    crate::machine::ControlAction::Pause,
+                )
+                .map_err(anyhow::Error::msg)?;
+                assert!(store::save_plan(tx, &paused)?);
+                let recorded2 = record(tx, &second, 60)?;
+                assert_eq!(
+                    recorded2.superseded, recorded.inserted,
+                    "a paused, unstarted plan is superseded"
+                );
+                assert!(
+                    recorded2.notices.is_empty(),
+                    "an unchanged error is not repeated"
+                );
+                Ok(())
+            })
+            .unwrap();
+        });
     }
 
     #[test]
     fn a_started_plan_is_never_superseded() {
-        let conn = store::test_conn();
         let mut started = crate::plan::tests::orca_plan();
         started.rings[0].targets[0].status = RollTargetStatus::Healthy;
-        store::insert_plan(&conn, &started).unwrap();
         let mut newer = crate::plan::tests::orca_plan();
         newer.version = "0.2.9-rc.3".to_owned();
-        let recorded = record(
-            &conn,
-            &WatchOutcome {
-                plans: vec![newer],
-                ..WatchOutcome::default()
-            },
-            0,
-        )
-        .unwrap();
-        assert!(recorded.superseded.is_empty());
+        let outcome = WatchOutcome {
+            plans: vec![newer],
+            ..WatchOutcome::default()
+        };
+        store::scratch(|| {
+            store::write(|tx| {
+                store::insert_plan(tx, &started)?;
+                assert!(record(tx, &outcome, 0)?.superseded.is_empty());
+                Ok(())
+            })
+            .unwrap();
+        });
     }
 
     #[tokio::test]

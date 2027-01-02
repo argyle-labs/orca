@@ -9,7 +9,7 @@ use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, IsEmpty, Muta
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    BulkPlanRecord, Change, ChangeSink, Method, Query, Resource, RevealOutcome, SubList,
+    BulkPlanRecord, Change, ChangeSink, Method, Query, Resource, RevealOutcome, SubGet, SubList,
     SubResource, SubResourceAudit, WatchSnapshots, Watchable,
 };
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
@@ -54,6 +54,20 @@ pub struct PostArgs<K: clap::Args, B: clap::Args> {
 
 #[orca_macros::object(
     args,
+    description = "The arguments of a DELETE: which row, and how to remove it."
+)]
+#[schemars(rename = "DeleteArgs_for_{K}_and_{O}")]
+pub struct DeleteArgs<K: clap::Args, O: clap::Args> {
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub key: K,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub options: O,
+}
+
+#[orca_macros::object(
+    args,
     description = "The arguments of a sub-resource list: which row, and the page of its sub-items."
 )]
 #[schemars(rename = "SubListArgs_for_{K}")]
@@ -70,6 +84,20 @@ pub struct SubListArgs<K: clap::Args> {
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(contract::paging::MAX_LIMIT)))]
     #[orca(optional, description = "Rows per page, 1 to 200; 50 when omitted.")]
     pub limit: Option<u32>,
+}
+
+#[orca_macros::object(
+    args,
+    description = "The arguments of a sub-resource get: which row, and the query of the sub-item."
+)]
+#[schemars(rename = "SubGetArgs_for_{K}_and_{Q}")]
+pub struct SubGetArgs<K: clap::Args, Q: clap::Args> {
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub key: K,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub query: Q,
 }
 
 #[orca_macros::object(
@@ -350,7 +378,7 @@ macro_rules! resource_tool {
             const REQUIRED_ROLE: &'static str = match Method::$method {
                 Method::Create => R::CREATE_ROLE,
                 Method::Delete => R::DELETE_ROLE,
-                Method::Patch | Method::BulkPatch => R::WRITE_ROLE,
+                Method::Patch | Method::BulkPatch | Method::Upsert => R::WRITE_ROLE,
                 Method::List | Method::Get => R::READ_ROLE,
             };
             const DRY_RUN_AWARE: bool = Method::$method.writes();
@@ -394,6 +422,13 @@ resource_tool!(
     |draft, ctx| R::create(draft, ctx)
 );
 resource_tool!(
+    UpsertTool,
+    Upsert,
+    R::Draft,
+    Mutation<R::Item>,
+    |draft, ctx| R::upsert(draft, ctx)
+);
+resource_tool!(
     PatchTool,
     Patch,
     PatchArgs<R::Key, R::Changes>,
@@ -415,8 +450,8 @@ resource_tool!(
         bulk_patch::<R>(args, ctx).await
     }
 );
-resource_tool!(DeleteTool, Delete, R::Key, Mutation<R::Item>, |key, ctx| {
-    R::delete(key, ctx)
+resource_tool!(DeleteTool, Delete, DeleteArgs<R::Key, R::DeleteOptions>, Mutation<R::Item>, |args, ctx| {
+    R::delete_with(args.key, args.options, ctx)
 });
 
 #[derive(Debug)]
@@ -510,9 +545,9 @@ fn authorize_patch<R: Resource>(changes: &R::Changes, ctx: &ToolCtx) -> Result<(
 }
 
 fn authorize_reveal<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
-    let allowed = ctx.relay_caller().is_some_and(|caller| {
-        contract::roles::grants(&caller.role, contract::roles::Capability::Reveal)
-    });
+    let allowed = ctx
+        .relay_caller()
+        .is_some_and(|caller| admits(S::REVEALS, S::REQUIRED_ROLE, &caller.role));
     if !allowed {
         return Err(
             contract::refusal::denied(S::TOOL.name, "this caller's role may not reveal")
@@ -521,6 +556,14 @@ fn authorize_reveal<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn admits(reveals: bool, required_role: &str, role: &str) -> bool {
+    if reveals {
+        contract::roles::grants(role, contract::roles::Capability::Reveal)
+    } else {
+        contract::roles::satisfies(role, required_role)
+    }
 }
 
 fn keyed_id<K: serde::Serialize>(key: &K) -> String {
@@ -564,6 +607,33 @@ impl<S: SubList> OrcaTool for SubListTool<S> {
 impl<S: SubList> ResourceTool for SubListTool<S> {
     type Of = <S as SubList>::Of;
     const METHOD: Method = Method::List;
+    const DOMAIN: &'static str = S::DOMAIN;
+}
+
+#[derive(Debug)]
+pub struct SubGetTool<S>(PhantomData<fn() -> S>);
+
+impl<S: SubGet> OrcaToolDef for SubGetTool<S> {
+    const ID: &'static str = S::TOOL.name;
+    const NAME: &'static str = S::TOOL.name;
+    const DESCRIPTION: &'static str = S::TOOL.summary;
+    const REQUIRED_ROLE: &'static str = <S as SubGet>::READ_ROLE;
+    const DRY_RUN_AWARE: bool = false;
+    const RISK: contract::Risk = contract::Risk::Low;
+    type Args = SubGetArgs<<<S as SubGet>::Of as Resource>::Key, S::Query>;
+    type Output = S::Output;
+}
+
+#[async_trait]
+impl<S: SubGet> OrcaTool for SubGetTool<S> {
+    async fn run(args: Self::Args, ctx: &ToolCtx) -> Result<Self::Output> {
+        S::get(args.key, args.query, ctx).await
+    }
+}
+
+impl<S: SubGet> ResourceTool for SubGetTool<S> {
+    type Of = <S as SubGet>::Of;
+    const METHOD: Method = Method::Get;
     const DOMAIN: &'static str = S::DOMAIN;
 }
 
@@ -651,7 +721,70 @@ fn cli_run<T: ResourceTool>(
 where
     T::Args: clap::FromArgMatches,
 {
-    crate::cli::run_op_with::<T>(m, ctx, dispatcher, cli_render::<T>, parse_with_stdin::<T>)
+    let follow_up = match T::METHOD {
+        Method::Create => <T::Of as Resource>::CREATE_FOLLOW_UP,
+        Method::List
+        | Method::Get
+        | Method::Patch
+        | Method::BulkPatch
+        | Method::Delete
+        | Method::Upsert => None,
+    };
+    match follow_up {
+        Some(follow_up) if ctx.peer().is_none() && !m.get_flag(contract::plan::DRY_RUN_FIELD) => {
+            run_with_follow_up::<T>(m, ctx, dispatcher, follow_up)
+        }
+        _ => {
+            crate::cli::run_op_with::<T>(m, ctx, dispatcher, cli_render::<T>, parse_with_stdin::<T>)
+        }
+    }
+}
+
+fn run_with_follow_up<T: ResourceTool>(
+    m: &ArgMatches,
+    ctx: Arc<ToolCtx>,
+    dispatcher: &'static ToolDispatcher,
+    follow_up: contract::resource::FollowUp,
+) -> CliRunFuture
+where
+    T::Args: clap::FromArgMatches,
+{
+    let m = m.clone();
+    Box::pin(async move {
+        let format = crate::cli::output_format(&m);
+        let args = serde_json::to_value(parse_with_stdin::<T>(&m)?)?;
+        let first = (dispatcher.post_local_daemon)(T::NAME, args.clone().into(), &ctx)
+            .await?
+            .0;
+        let Some(prompt) = first.pointer(follow_up.prompt).filter(|p| !p.is_null()) else {
+            crate::cli::print(&first, format)?;
+            return Ok(());
+        };
+        crate::cli::print(prompt, format)?;
+        let next = follow_up_args(args, &first, follow_up.carry)?;
+        let second = (dispatcher.post_local_daemon)(T::NAME, next.into(), &ctx)
+            .await?
+            .0;
+        crate::cli::print(&second, format)?;
+        Ok(())
+    })
+}
+
+fn follow_up_args(
+    mut args: JsonRpcValue,
+    first: &JsonRpcValue,
+    carry: &[contract::resource::Carry],
+) -> Result<JsonRpcValue> {
+    let obj = args
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("follow-up arguments must be an object"))?;
+    for c in carry {
+        let value = first.pointer(c.from).ok_or_else(|| {
+            anyhow::anyhow!("the first result has no `{}` to continue with", c.from)
+        })?;
+        obj.insert(c.into.to_owned(), value.clone());
+    }
+    Ok(args)
 }
 
 #[must_use]
@@ -822,9 +955,20 @@ pub struct RestRoute {
     pub path: &'static str,
     pub item: bool,
     pub sensitive: bool,
+    pub requirement: crate::ToolRequirement<'static>,
     pub needs: crate::Needs,
     pub schemas: fn(&mut SchemaGenerator) -> (Schema, Schema),
     pub call: RestCall,
+}
+
+impl RestRoute {
+    #[must_use]
+    pub fn is_own(&self) -> bool {
+        self.tool
+            .strip_prefix(self.resource)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|verb| !verb.contains('.'))
+    }
 }
 
 inventory::collect!(RestRoute);
@@ -1013,6 +1157,7 @@ pub const fn rest_route<T: ResourceTool>(path: &'static str, item: bool) -> Rest
         path,
         item,
         sensitive: T::SENSITIVE,
+        requirement: crate::ToolRequirement::new(T::REQUIRED_ROLE, T::DATA_MUTATION),
         needs: crate::Needs::of::<T>(),
         schemas: route_schemas::<T>,
         call: rest_call::<T>,
@@ -1036,6 +1181,8 @@ pub struct OpenApiTag {
     pub name: String,
     #[orca(optional)]
     pub description: Option<String>,
+    #[orca(rename = "x-orca-view", optional)]
+    pub view: Option<contract::view::ResourceView>,
 }
 
 #[orca_macros::object(serialize_only, no_schema)]
@@ -1215,7 +1362,7 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
     }
     let request_body = if matches!(
         route.method,
-        Method::Create | Method::Patch | Method::BulkPatch
+        Method::Create | Method::Patch | Method::BulkPatch | Method::Upsert
     ) {
         Some(OpenApiBody {
             required: true,
@@ -1372,7 +1519,11 @@ fn complete(
         }
     }
     tags.into_iter()
-        .map(|(name, description)| OpenApiTag { name, description })
+        .map(|(name, description)| OpenApiTag {
+            name,
+            description,
+            view: None,
+        })
         .collect()
 }
 
@@ -1528,6 +1679,7 @@ pub fn openapi() -> OpenApiDocument {
             .or_default()
             .insert(route.method.http().as_str().to_owned(), op);
     }
+    generator.subschema_for::<contract::view::ViewsDocument>();
     let mut schemas: BTreeMap<String, Schema> = generator
         .take_definitions(true)
         .into_iter()
@@ -1543,7 +1695,7 @@ pub fn openapi() -> OpenApiDocument {
         hint_fields(name, schema, &since);
     }
     let tags = complete(&mut schemas, &mut paths);
-    OpenApiDocument {
+    let mut document = OpenApiDocument {
         openapi: "3.1.0".to_owned(),
         info: OpenApiInfo {
             title: "orca".to_owned(),
@@ -1560,6 +1712,15 @@ pub fn openapi() -> OpenApiDocument {
             schemas,
             security_schemes: security_schemes(),
         },
+    };
+    attach_views(&mut document);
+    document
+}
+
+fn attach_views(document: &mut OpenApiDocument) {
+    let mut views = crate::views::views(document).views;
+    for tag in &mut document.tags {
+        tag.view = views.remove(&tag.name);
     }
 }
 
@@ -1599,6 +1760,9 @@ macro_rules! __orca_resource {
         $crate::__orca_resource!(@submit $ty, PatchTool, concat!("/v1/", $name, "/{id}"), true);
         $crate::__orca_resource!(@submit $ty, BulkPatchTool, concat!("/v1/", $name), false);
     };
+    (@register $kind:ident $ty:ty, $name:literal, upsert) => {
+        $crate::__orca_resource!(@submit $ty, UpsertTool, concat!("/v1/", $name), false);
+    };
     (@register $kind:ident $ty:ty, $name:literal, delete) => {
         $crate::__orca_resource!(@submit $ty, DeleteTool, $crate::__orca_resource!(@path $kind $name), $crate::__orca_resource!(@item $kind));
     };
@@ -1633,8 +1797,13 @@ macro_rules! __orca_resource {
     (@method create) => { $crate::contract::resource::Method::Create };
     (@method patch) => { $crate::contract::resource::Method::Patch };
     (@method delete) => { $crate::contract::resource::Method::Delete };
+    (@method upsert) => { $crate::contract::resource::Method::Upsert };
     ($kind:ident $ty:ty = $name:literal, [$($method:ident),+ $(,)?] $(, step_up [$($up:ident),*])? $(, second_factor [$($factor:ident),*])?) => {
+        $crate::__orca_resource!($kind $ty = $name, [$($method),+] $(, step_up [$($up),*])? $(, second_factor [$($factor),*])?, delete_options [$crate::contract::api::Singleton]);
+    };
+    ($kind:ident $ty:ty = $name:literal, [$($method:ident),+ $(,)?] $(, step_up [$($up:ident),*])? $(, second_factor [$($factor:ident),*])?, delete_options [$options:ty]) => {
         impl $crate::contract::resource::ResourceDecl for $ty {
+            type DeleteOptions = $options;
             const NAME: &'static str = $name;
             const STEP_UP: &'static [$crate::contract::resource::Method] =
                 &[$($($crate::__orca_resource!(@method $up)),*)?];
@@ -1668,6 +1837,10 @@ macro_rules! __orca_resource {
                     delete: $crate::contract::resource::ResourceToolName {
                         name: concat!($name, ".delete"),
                         summary: concat!("Delete ", $name, "; `dryRun` returns the plan."),
+                    },
+                    upsert: $crate::contract::resource::ResourceToolName {
+                        name: concat!($name, ".upsert"),
+                        summary: concat!("Create or replace ", $name, " by its natural key; `dryRun` returns the plan."),
                     },
                 };
         }
@@ -1722,6 +1895,22 @@ macro_rules! __orca_sublist {
                 };
         }
         $crate::__orca_resource!(@submit $ty, SubListTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __orca_subget {
+    ($ty:ty = $parent:literal / $sub:literal) => {
+        impl $crate::contract::resource::SubResourceDecl for $ty {
+            const DOMAIN: &'static str = concat!($parent, ".", $sub);
+            const TOOL: $crate::contract::resource::ResourceToolName =
+                $crate::contract::resource::ResourceToolName {
+                    name: concat!($parent, ".", $sub, ".get"),
+                    summary: concat!("Get one of the ", $sub, " of one of ", $parent, " by `id`."),
+                };
+        }
+        $crate::__orca_resource!(@submit $ty, SubGetTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
     };
 }
 
@@ -1806,9 +1995,10 @@ mod tests {
     #[orca_macros::object(
         description = "A test lamp.",
         resource = "lamp",
-        verbs(list, get, patch),
+        verbs(list, get, patch, watch),
         sub(flashes = LampFlash),
         sublist(glows = LampGlows),
+        subget(shades = LampShade),
     )]
     pub(super) struct Lamp {
         pub(super) id: String,
@@ -1920,6 +2110,7 @@ mod tests {
             username: "u1".to_owned(),
             role: "admin".to_owned(),
             can_mutate: true,
+            tool_domain: None,
         });
         let applied = <Homed as OrcaTool>::run(homed_patch("b"), &ctx)
             .await
@@ -2201,6 +2392,25 @@ mod tests {
         assert_eq!(frames.received.len(), 1);
     }
 
+    #[test]
+    fn every_list_is_watchable() {
+        for route in rest_routes().filter(|r| matches!(r.method, Method::List) && !r.item) {
+            if route
+                .tool
+                .rsplit_once('.')
+                .is_some_and(|(_, verb)| verb == "list")
+                && route.tool.matches('.').count() == 1
+            {
+                assert!(
+                    watch_route(route.path).is_some(),
+                    "{} is not watchable",
+                    route.tool
+                );
+            }
+        }
+        assert!(watch_route("/v1/bulb").is_some());
+    }
+
     #[orca_macros::object(args, description = "Why a lamp is flashed.")]
     pub(super) struct LampFlashBody {
         #[arg(long)]
@@ -2294,6 +2504,7 @@ mod tests {
             username: "u1".to_owned(),
             role: role.to_owned(),
             can_mutate: true,
+            tool_domain: None,
         }));
         ctx.set_via_mcp(mcp);
         ctx
@@ -2327,6 +2538,7 @@ mod tests {
             username: user.to_owned(),
             role: "admin".to_owned(),
             can_mutate: true,
+            tool_domain: None,
         }));
         ctx
     }
@@ -2599,8 +2811,12 @@ mod tests {
         );
     }
 
-    fn component<'s>(spec: &'s JsonSchemaDoc, schema: &JsonSchemaDoc) -> &'s JsonSchemaDoc {
-        let name = component_name(schema).unwrap_or_else(|| panic!("not a $ref: {schema}"));
+    fn component<'s>(
+        spec: &'s JsonSchemaDoc,
+        at: &str,
+        schema: &JsonSchemaDoc,
+    ) -> &'s JsonSchemaDoc {
+        let name = component_name(schema).unwrap_or_else(|| panic!("{at}: not a $ref: {schema}"));
         let found = &spec["components"]["schemas"][name];
         assert!(found.is_object(), "{name} is not a component");
         found
@@ -2678,9 +2894,9 @@ mod tests {
                 "{at}: {status} is not the error component"
             );
         }
-        component(spec, &media(&op["responses"], "200"));
+        component(spec, at, &media(&op["responses"], "200"));
         if op["requestBody"].is_object() {
-            let body = component(spec, &media(op, "requestBody"));
+            let body = component(spec, at, &media(op, "requestBody"));
             assert!(
                 method != "patch" || body.get("required").is_none(),
                 "{at}: patch body has required fields"
@@ -2793,6 +3009,53 @@ mod tests {
         assert!(page.next_cursor.is_some());
     }
 
+    #[orca_macros::object(args, description = "Which shade of a lamp.")]
+    pub(super) struct ShadeQuery {
+        #[arg(long)]
+        pub(super) tint: String,
+    }
+
+    #[orca_macros::object(description = "One shade of a lamp.")]
+    pub(super) struct Shade {
+        pub(super) name: String,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub(super) struct LampShade;
+
+    impl SubGet for LampShade {
+        type Of = Lamp;
+        type Query = ShadeQuery;
+        type Output = Shade;
+
+        fn get(key: LampKey, query: ShadeQuery, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Shade>> {
+            Box::pin(async move {
+                Ok(Shade {
+                    name: format!("{}-{}", key.id, query.tint),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sub_get_reads_one_sub_item_under_its_parent_item() {
+        let route = rest_routes().find(|r| r.path == "/v1/lamp/{id}/shades");
+        assert_eq!(route.map(|r| r.tool), Some("lamp.shades.get"));
+        assert!(route.is_some_and(|r| r.item && r.method == Method::Get && !r.method.writes()));
+        assert_eq!(from_mcp_name("lamp_shades_get"), Some("lamp.shades.get"));
+        assert!(
+            inventory::iter::<CliOp>
+                .into_iter()
+                .any(|op| op.domain == "lamp.shades" && op.verb == "get")
+        );
+        let args = SubGetArgs {
+            key: LampKey { id: "ab".into() },
+            query: ShadeQuery { tint: "red".into() },
+        };
+        let shade = SubGetTool::<LampShade>::run(args, &owner()).await.unwrap();
+        assert_eq!(shade.name, "ab-red");
+    }
+
     fn flashes_route() -> Option<&'static RestRoute> {
         rest_routes().find(|r| r.path == "/v1/lamp/{id}/flashes")
     }
@@ -2899,6 +3162,16 @@ mod tests {
             Ok(Mutation::Plan { ref plan }) if plan.inputs.0.get("reason").is_none()
         ));
         assert!(audits_of("planned").is_empty());
+    }
+
+    #[test]
+    fn a_sensitive_post_that_reveals_nothing_admits_its_required_role() {
+        assert!(admits(false, "admin", "admin"));
+        assert!(admits(false, "admin", "super-admin"));
+        assert!(!admits(false, "admin", "member"));
+        assert!(!admits(false, "admin", ""));
+        assert!(!admits(true, "admin", "admin"));
+        assert!(admits(true, "admin", "super-admin"));
     }
 
     #[tokio::test]

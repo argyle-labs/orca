@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use auth::throttle::{CheckOutcome, InviteThrottle};
+use db::ports::MeshSidePort;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio_rustls::TlsAcceptor;
@@ -26,7 +27,7 @@ pub(crate) type ServeConnection =
 
 pub(crate) struct WindowedSurface {
     pub(crate) name: &'static str,
-    pub(crate) port_offset: u16,
+    pub(crate) port: MeshSidePort,
     pub(crate) wake: &'static Notify,
     pub(crate) attempts: &'static LazyLock<InviteThrottle>,
     pub(crate) always_open: bool,
@@ -46,7 +47,7 @@ static JOIN_ATTEMPTS: LazyLock<InviteThrottle> = LazyLock::new(new_attempts);
 
 pub(crate) static JOIN: WindowedSurface = WindowedSurface {
     name: "mesh-join",
-    port_offset: 1,
+    port: MeshSidePort::Join,
     wake: &JOIN_WAKE,
     attempts: &JOIN_ATTEMPTS,
     always_open: true,
@@ -59,7 +60,7 @@ pub(crate) static JOIN: WindowedSurface = WindowedSurface {
 
 #[must_use]
 pub const fn join_port(mesh_port: u16) -> u16 {
-    mesh_port.saturating_add(JOIN.port_offset)
+    MeshSidePort::Join.beside(mesh_port)
 }
 
 pub fn wake() {
@@ -173,7 +174,7 @@ async fn open_window(
     shutdown: &CancellationToken,
     tracker: &TaskTracker,
 ) -> Result<JoinWindow> {
-    let port = db::ports::mesh_port().saturating_add(surface.port_offset);
+    let port = surface.port.beside(db::ports::mesh_port());
     let acceptor = (surface.acceptor)(pki_dir)?;
     let stop = shutdown.child_token();
     for ip in addrs {

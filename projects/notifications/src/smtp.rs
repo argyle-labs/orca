@@ -2,7 +2,6 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
-use db::pool::Db;
 use mail_send::mail_builder::MessageBuilder;
 use mail_send::mail_builder::headers::address::Address;
 use mail_send::{Credentials, SmtpClientBuilder};
@@ -252,15 +251,15 @@ pub fn parse_severity(raw: &str) -> Severity {
 }
 
 pub fn register_from_settings() {
-    let loaded = Db::process().read(|c| {
-        let host = db::settings::get(c, "notify.smtp.host")?;
-        let from = db::settings::get(c, "notify.smtp.from")?;
-        let recipients = db::settings::get(c, "notify.smtp.recipients")?;
-        let port = db::settings::get(c, "notify.smtp.port")?;
-        let username = db::settings::get(c, "notify.smtp.username")?;
-        let password = db::settings::secret_get(c, "notify.smtp.password")?;
-        let starttls = db::settings::get(c, "notify.smtp.starttls")?;
-        let min_severity = db::settings::get(c, "notify.smtp.min_severity")?;
+    let loaded = (|| -> anyhow::Result<_> {
+        let host = settings::get("notify.smtp.host")?;
+        let from = settings::get("notify.smtp.from")?;
+        let recipients = settings::get("notify.smtp.recipients")?;
+        let port = settings::get("notify.smtp.port")?;
+        let username = settings::get("notify.smtp.username")?;
+        let password = settings::secret::get("notify.smtp.password")?;
+        let starttls = settings::get("notify.smtp.starttls")?;
+        let min_severity = settings::get("notify.smtp.min_severity")?;
         Ok((
             host,
             from,
@@ -271,7 +270,7 @@ pub fn register_from_settings() {
             starttls,
             min_severity,
         ))
-    });
+    })();
 
     let (host, from, recipients, port, username, password, starttls, min_severity) = match loaded {
         Ok(v) => v,

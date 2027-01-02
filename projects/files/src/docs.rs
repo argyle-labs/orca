@@ -1,132 +1,90 @@
 use anyhow::Result;
-use rusqlite::Connection;
+use db::table::{Table, Where};
 
+#[orca::object(
+    table = "doc_roots",
+    index(name = "idx_doc_roots_uuidv7", columns = ["uuidv7"], unique),
+    trigger(
+        name = "doc_roots_uuidv7_autofill",
+        sql = "CREATE TRIGGER doc_roots_uuidv7_autofill AFTER INSERT ON doc_roots WHEN NEW.uuidv7 IS NULL BEGIN UPDATE doc_roots SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+    )
+)]
 #[derive(Debug, Clone)]
 pub struct RootRow {
+    #[orca(key)]
     pub name: String,
     pub path: String,
     pub description: Option<String>,
+    #[orca(default = true)]
     pub enabled: bool,
+    #[orca(default = now)]
+    pub created_at: String,
+    pub uuidv7: Option<String>,
 }
 
-pub fn list_roots(conn: &Connection) -> Result<Vec<RootRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT name, path, description, enabled FROM doc_roots WHERE enabled = 1 ORDER BY name",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(RootRow {
-            name: row.get(0)?,
-            path: row.get(1)?,
-            description: row.get(2)?,
-            enabled: row.get(3)?,
-        })
-    })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+#[orca::object(
+    table = "doc_ignore_patterns",
+    index(name = "idx_doc_ignore_patterns_uuidv7", columns = ["uuidv7"], unique),
+    trigger(
+        name = "doc_ignore_patterns_uuidv7_autofill",
+        sql = "CREATE TRIGGER doc_ignore_patterns_uuidv7_autofill AFTER INSERT ON doc_ignore_patterns WHEN NEW.uuidv7 IS NULL BEGIN UPDATE doc_ignore_patterns SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+    )
+)]
+#[derive(Debug, Clone)]
+pub struct IgnorePatternRow {
+    #[orca(key)]
+    pub pattern: String,
+    #[orca(default = now)]
+    pub created_at: String,
+    pub uuidv7: Option<String>,
 }
 
-pub fn upsert_root(conn: &Connection, root: &RootRow) -> Result<()> {
-    conn.execute(
-        "INSERT INTO doc_roots (name, path, description, enabled)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(name) DO UPDATE SET
-             path        = excluded.path,
-             description = excluded.description,
-             enabled     = excluded.enabled",
-        rusqlite::params![root.name, root.path, root.description, root.enabled],
-    )?;
-    Ok(())
+pub fn enabled_roots() -> Result<Vec<RootRow>> {
+    let mut roots =
+        Table::<RootRow>::matching(&Where::<RootRow>::new().is(RootRowColumn::Enabled, &true)?)?;
+    roots.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(roots)
 }
 
-pub fn remove_root(conn: &Connection, name: &str) -> Result<bool> {
-    let n = conn.execute(
-        "DELETE FROM doc_roots WHERE name = ?1",
-        rusqlite::params![name],
-    )?;
-    Ok(n > 0)
+pub fn ignore_patterns() -> Result<Vec<String>> {
+    Ok(Table::<IgnorePatternRow>::all()?
+        .into_iter()
+        .map(|row| row.pattern)
+        .collect())
 }
 
-pub fn list_ignore_patterns(conn: &Connection) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare("SELECT pattern FROM doc_ignore_patterns ORDER BY pattern")?;
-    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
-}
-
-pub fn add_ignore_pattern(conn: &Connection, pattern: &str) -> Result<bool> {
-    let n = conn.execute(
-        "INSERT OR IGNORE INTO doc_ignore_patterns (pattern) VALUES (?1)",
-        rusqlite::params![pattern],
-    )?;
-    Ok(n > 0)
-}
-
-pub fn remove_ignore_pattern(conn: &Connection, pattern: &str) -> Result<bool> {
-    let n = conn.execute(
-        "DELETE FROM doc_ignore_patterns WHERE pattern = ?1",
-        rusqlite::params![pattern],
-    )?;
-    Ok(n > 0)
+pub fn upsert_root(root: &RootRow) -> Result<()> {
+    Table::<RootRow>::upsert(root)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use db::testing::test_conn;
 
     #[test]
-    fn fresh_db_has_no_seeded_roots() {
-        let conn = test_conn().unwrap();
-        let roots = list_roots(&conn).unwrap();
-        assert!(roots.is_empty(), "doc_roots ships empty, got {roots:?}");
-    }
-
-    #[test]
-    fn roots_crud() {
-        let conn = test_conn().unwrap();
-        let root = RootRow {
-            name: "myproject".into(),
-            path: "/home/user/myproject".into(),
-            description: Some("My project".into()),
-            enabled: true,
-        };
-        upsert_root(&conn, &root).unwrap();
-
-        let rows = list_roots(&conn).unwrap();
-        assert!(rows.iter().any(|r| r.name == "myproject"));
-
-        assert!(remove_root(&conn, "myproject").unwrap());
-        assert!(
-            !list_roots(&conn)
-                .unwrap()
-                .iter()
-                .any(|r| r.name == "myproject")
-        );
-        assert!(!remove_root(&conn, "myproject").unwrap());
-    }
-
-    #[test]
-    fn ignore_patterns_seeded_by_migration() {
-        let conn = test_conn().unwrap();
-        let patterns = list_ignore_patterns(&conn).unwrap();
-        assert!(patterns.contains(&"node_modules".to_owned()));
-        assert!(patterns.contains(&".git".to_owned()));
-        assert!(patterns.contains(&"target".to_owned()));
-    }
-
-    #[test]
-    fn ignore_pattern_add_remove() {
-        let conn = test_conn().unwrap();
-        assert!(add_ignore_pattern(&conn, "my_custom_dir").unwrap());
-        assert!(
-            !add_ignore_pattern(&conn, "my_custom_dir").unwrap(),
-            "duplicate insert should return false"
-        );
-
-        let patterns = list_ignore_patterns(&conn).unwrap();
-        assert!(patterns.contains(&"my_custom_dir".to_owned()));
-
-        assert!(remove_ignore_pattern(&conn, "my_custom_dir").unwrap());
-        assert!(!remove_ignore_pattern(&conn, "my_custom_dir").unwrap());
+    fn migrated_db_has_no_roots_and_seeded_ignore_patterns() {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("t.db"), || {
+            assert!(enabled_roots().unwrap().is_empty());
+            let patterns = ignore_patterns().unwrap();
+            for seeded in ["node_modules", ".git", "target"] {
+                assert!(patterns.iter().any(|p| p == seeded));
+            }
+            upsert_root(&RootRow {
+                name: "myproject".into(),
+                path: "/home/user/myproject".into(),
+                description: None,
+                enabled: true,
+                created_at: String::new(),
+                uuidv7: None,
+            })
+            .unwrap();
+            assert!(
+                enabled_roots()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.name == "myproject")
+            );
+        });
     }
 }

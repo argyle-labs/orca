@@ -21,6 +21,7 @@ List users: paged, searchable, filterable and sortable.
 | `q` | query | `string or null` | no | Server-side search text. |
 | `filter` | query | `object` | no | Which users a list returns. |
 | `sort` | query | `Sort_for_UserSortKey or null` | no |  |
+| `watch` | query | `boolean` | no |  |
 
 #### Response 200 (`Page_for_OrcaUser`)
 
@@ -88,7 +89,7 @@ Plan a PATCH of every users a filter matches, then apply the plan by `planId`.
 
 | Method | Path | Operation | Needs |
 |---|---|---|---|
-| `PATCH` | `/v1/users` | `users_bulk_patch` | — |
+| `PATCH` | `/v1/users` | `users_bulk_patch` | step-up |
 
 #### Parameters
 
@@ -163,7 +164,7 @@ Set fields of users; `dryRun` returns the plan.
 
 | Method | Path | Operation | Needs |
 |---|---|---|---|
-| `PATCH` | `/v1/users/{id}` | `users_patch` | — |
+| `PATCH` | `/v1/users/{id}` | `users_patch` | step-up |
 
 #### Parameters
 
@@ -203,7 +204,7 @@ Delete users; `dryRun` returns the plan.
 
 | Method | Path | Operation | Needs |
 |---|---|---|---|
-| `DELETE` | `/v1/users/{id}` | `users_delete` | — |
+| `DELETE` | `/v1/users/{id}` | `users_delete` | step-up |
 
 #### Parameters
 
@@ -359,12 +360,12 @@ Record one of the passkeys of users by `id`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `action` | `PasskeyAction` | yes | `register` adds a passkey in two phases; `delete` removes one; `confirm` clears a `suspect` passkey after a step-up. One of: `register`, `delete`, `confirm`. |
+| `action` | `PasskeyAction` | yes | `register` adds a passkey in two phases; `delete` removes one; a `suspect` passkey is deleted and registered again. One of: `register`, `delete`. |
 | `ceremony` | `string or null` | no | The ceremony `begin` returned; `finish` only. |
 | `credential` | `PasskeyCredential or null` | no | The browser's reply; `finish` only. |
 | `id` | `string (uuid)` | yes |  |
 | `name` | `string or null` | no | At most 64 characters; `register` `begin` only. |
-| `passkeyId` | `string or null` | no | The passkey to delete or confirm. |
+| `passkeyId` | `string or null` | no | The passkey to delete. |
 | `phase` | `PasskeyPhase or null` | no | `register` only. One of: `begin`, `finish`. |
 
 #### Response 200 (`Mutation_for_PasskeyChange`)
@@ -374,6 +375,44 @@ Record one of the passkeys of users by `id`.
 | `kind` | `"applied"` | no |  |
 | `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
 | `value` | `PasskeyChange` | no | What a passkey action did. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
+### `users_password_create`
+
+Record one of the password of users by `id`.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/users/{id}/password` | `users_password_create` | step-up and second factor |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`PostArgs_for_UserKey_and_UserPasswordBody`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string (uuid)` | yes |  |
+| `password` | `string` | yes | At least 8 characters. Write-only: it is never returned. |
+| `revokeSessions` | `boolean` | no | Revoke every session the user holds. Defaults to true. |
+
+#### Response 200 (`Mutation_for_UserPasswordReset`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `UserPasswordReset` | no | A reset password and the sessions it ended. |
 
 #### Errors
 
@@ -479,6 +518,7 @@ Record one of the tokens of users by `id`.
 | `expiresInDays` | `integer or null` | no | Days until it expires; it never expires when omitted. |
 | `id` | `string (uuid)` | yes |  |
 | `name` | `string` | yes | A label unique on this host, e.g. `ci-runner`. |
+| `reason` | `string` | yes | Why the token is minted; recorded in the audit log. |
 | `role` | `RoleName` | yes | `super-admin`, `admin` or `read`; never above the user's role. One of: `any`, `read`, `read-only`, `member`, `user`, `admin`, `super-admin`. |
 
 #### Response 200 (`Mutation_for_UserTokenSecret`)
@@ -549,14 +589,17 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 
 ### `Finding`
 
-Something about a resource that needs attention, with its cause and the actions that resolve it.
+One diagnosed condition, deduplicated by `(source, kind, subject)`. Stored as an alert that resolves in place once the condition clears.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cause` | `string` | yes |  |
-| `dismissed` | `boolean` | no | Dismissed by an operator; dismissing is a PATCH on the resource. |
-| `id` | `string` | yes |  |
-| `remediation` | `Remediation[]` | no |  |
+| `detail` | `string` | no |  |
+| `kind` | `FindingKind` | yes | What is wrong; one of the kinds its source declared. |
+| `remediation` | `Remediation[]` | no | The ways out. An automatic one is applied by planning its tool and applying the plan with `activities.patch`. |
+| `severity` | `DiagnosticSeverity` | yes | How serious a [`Finding`] is. Ordered least→most severe. One of: `ok`, `info`, `warn`, `crit`. |
+| `source` | `string` | no |  |
+| `subject` | `string` | yes |  |
 
 ### `PasskeyChange`
 
@@ -628,7 +671,16 @@ A passkey of the user's.
 | `id` | `string` | yes |  |
 | `lastUsedAt` | `string or null` | no |  |
 | `name` | `string` | yes |  |
-| `suspect` | `boolean` | yes | Its signature counter did not grow, so it may be cloned; refused until `confirm`. |
+| `suspect` | `boolean` | yes | Its signature counter did not grow, so it may be cloned; delete and register it again. |
+
+### `UserPasswordReset`
+
+A reset password and the sessions it ended.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sessionsRevoked` | `integer (uint)` | yes |  |
+| `username` | `string` | yes |  |
 
 ### `UserProfile`
 

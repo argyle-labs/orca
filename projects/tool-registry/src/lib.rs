@@ -1,3 +1,4 @@
+pub mod capabilities;
 mod erased;
 pub mod ownership;
 pub mod secret_args;
@@ -5,6 +6,7 @@ pub mod secret_args;
 pub mod cli;
 pub mod federation;
 pub mod resource;
+pub mod views;
 
 pub use ::contract;
 pub use ::inventory;
@@ -102,6 +104,7 @@ impl CallerView {
                 username: String::new(),
                 role: role.to_owned(),
                 can_mutate,
+                tool_domain: None,
             }),
             ..Self::default()
         }

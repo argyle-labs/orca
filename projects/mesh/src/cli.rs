@@ -19,140 +19,6 @@ use wire::mesh_frame::{Codec, read_message};
 use crate::pki_dir;
 use db::mesh as pdb;
 
-pub fn cmd_mesh_discover() -> Result<()> {
-    let conn = db::open_default()?;
-    let rows = pdb::list_discovery(&conn)?;
-    if rows.is_empty() {
-        writeln!(
-            std::io::stdout().lock(),
-            "(no peers discovered yet — mDNS browse runs in the daemon; ensure it's up)"
-        )?;
-        return Ok(());
-    }
-    writeln!(
-        std::io::stdout().lock(),
-        "{:<32} {:<16} {:<22} {:<10} can_invite",
-        "pubkey_fp",
-        "hostname",
-        "addr:port",
-        "state"
-    )?;
-    for r in rows {
-        writeln!(
-            std::io::stdout().lock(),
-            "{:<32} {:<16} {:<22} {:<10} {}",
-            r.pubkey_fp,
-            r.hostname,
-            format!("{}:{}", r.addr, r.port),
-            r.state,
-            r.can_invite
-        )?;
-    }
-    Ok(())
-}
-
-pub fn cmd_mesh_pending() -> Result<()> {
-    let conn = db::open_default()?;
-    let rows = pdb::list_pending_offers(&conn, "in")?;
-    if rows.is_empty() {
-        writeln!(
-            std::io::stdout().lock(),
-            "(no pending offers — secure peers on the network will push offers automatically)"
-        )?;
-        return Ok(());
-    }
-    writeln!(std::io::stdout().lock(), "Pending mesh-membership offers:")?;
-    for r in rows {
-        let id = r.inviter_peer_id.as_deref().unwrap_or("?");
-        let mesh = r.mesh_id.as_deref().unwrap_or("?");
-        writeln!(
-            std::io::stdout().lock(),
-            "  • from {} ({id}, mesh {mesh}) at {}:{} (fp {})",
-            r.peer_hostname,
-            r.peer_addr,
-            r.peer_port,
-            r.peer_pubkey_fp
-        )?;
-        writeln!(
-            std::io::stdout().lock(),
-            "    expires in {}s — run `orca mesh accept <code>` once you have the 6-char pairing code from the inviter",
-            (r.expires_at - now_secs()).max(0)
-        )?;
-    }
-    Ok(())
-}
-
-#[derive(Debug)]
-pub enum AcceptLookup {
-    Active(Box<pdb::PendingOffer>),
-    Expired { expired_secs_ago: i64 },
-    NotFound,
-}
-
-#[must_use]
-pub fn classify_accept_lookup(maybe_offer: Option<pdb::PendingOffer>, now: i64) -> AcceptLookup {
-    match maybe_offer {
-        None => AcceptLookup::NotFound,
-        Some(o) if o.expires_at >= now => AcceptLookup::Active(Box::new(o)),
-        Some(o) => AcceptLookup::Expired {
-            expired_secs_ago: now - o.expires_at,
-        },
-    }
-}
-
-fn active_offer(code: &str) -> Result<pdb::PendingOffer> {
-    let conn = db::open_default()?;
-    let maybe = pdb::find_pending_offer_by_code_any_expiry(&conn, code)?;
-    drop(conn);
-    match classify_accept_lookup(maybe, now_secs()) {
-        AcceptLookup::Active(o) => Ok(*o),
-        AcceptLookup::NotFound => bail!(
-            "pairing code not recognized — double-check the 6 chars the inviter showed (no matching offer on this host)"
-        ),
-        AcceptLookup::Expired { expired_secs_ago } => bail!(
-            "this offer expired {expired_secs_ago}s ago — ask the inviter to push a fresh one (offer TTL is 600s)"
-        ),
-    }
-}
-
-pub async fn cmd_mesh_accept(code: &str) -> Result<()> {
-    let offer = active_offer(code)?;
-    let (r, _dialed_addr) = crate::exec::join_offer(&offer, code).await?;
-
-    writeln!(
-        std::io::stdout().lock(),
-        "✓ joined mesh {} via {} ({}, {}:{})",
-        r.mesh_id,
-        offer.peer_hostname,
-        r.inviter_peer_id,
-        offer.peer_addr,
-        offer.peer_port
-    )?;
-    writeln!(
-        std::io::stdout().lock(),
-        "  tier: insecure — holds only its own plugins' secrets until a secure member promotes it."
-    )?;
-    Ok(())
-}
-
-pub async fn cmd_mesh_connect(addr: &str, token: &str) -> Result<()> {
-    cmd_mesh_join(addr, token).await
-}
-
-pub async fn cmd_mesh_join(addr: &str, token: &str) -> Result<()> {
-    let out = mesh_join_core(addr, None, None, token).await?;
-    writeln!(
-        std::io::stdout().lock(),
-        "✓ joined mesh {} via {} ({}, {}:{})",
-        out.mesh_id,
-        out.inviter_hostname,
-        out.inviter_peer_id,
-        out.inviter_addr,
-        out.inviter_port
-    )?;
-    Ok(())
-}
-
 pub async fn rejoin(
     addr: &str,
     port_override: Option<u16>,
@@ -327,33 +193,6 @@ pub async fn mesh_join_core(
         "inviter did not embed a pairing code{hint}; run `orca mesh accept <code>` within {ttl}s \
          using the code shown on the inviter's CLI"
     );
-}
-
-pub fn cmd_mesh_list() -> Result<()> {
-    let ctx = contract::ToolCtx::new(db::startup::shared_config()?);
-    let page = tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(dispatch::dispatch(
-            "systems.list",
-            serde_json::json!({ "limit": contract::paging::MAX_LIMIT }),
-            &ctx,
-        ))
-    })?;
-    let page: contract::paging::Page<crate::MeshInstance> = serde_json::from_value(page)?;
-    write!(std::io::stdout().lock(), "{}", render_systems(&page.items))?;
-    Ok(())
-}
-
-fn render_systems(systems: &[crate::MeshInstance]) -> String {
-    if systems.is_empty() {
-        return "(no systems — run `orca mesh discover` to see what's on the LAN)\n".to_owned();
-    }
-    let header = format!("{:<38} {:<16} {:<22} state\n", "id", "label", "route");
-    systems.iter().fold(header, |out, s| {
-        out + &format!(
-            "{:<38} {:<16} {:<22} {:?}\n",
-            s.id, s.label, s.route, s.state
-        )
-    })
 }
 
 pub(crate) async fn peer_ca_holder_reply(
@@ -561,8 +400,16 @@ async fn push_ca_state(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[orca::object(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "lowercase",
+    description = "What leaving the mesh wipes: the membership only, also the secrets, or also every plugin and credential table. The host identity is kept."
+)]
 pub enum LeaveWipe {
+    #[default]
     Membership,
     Secrets,
     All,
@@ -585,11 +432,7 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
         )
         .await
         {
-            writeln!(
-                std::io::stdout().lock(),
-                "  warning: could not notify {} ({e})",
-                p.peer_id
-            )?;
+            tracing::warn!(peer = %p.peer_id, error = %e, "could not notify a peer of the leave");
         }
     }
 
@@ -597,38 +440,23 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
 
     if wipe != LeaveWipe::Membership {
         conn.execute("DELETE FROM secrets", [])?;
-        writeln!(std::io::stdout().lock(), "✓ wiped secrets table")?;
     }
     if wipe == LeaveWipe::All {
         for tbl in [
             "plugin_data",
+            "plugin_settings",
             "plugin_credentials",
             "oauth_tokens",
             "profile_credentials",
         ] {
             drop(conn.execute(&format!("DELETE FROM {tbl}"), []));
         }
-        writeln!(
-            std::io::stdout().lock(),
-            "✓ wiped plugin_data, plugin_credentials, oauth_tokens, profile_credentials"
-        )?;
     }
 
-    let pki_d = pki_dir();
-    let mesh = pki::mesh_dir(&pki_d);
+    let mesh = pki::mesh_dir(&pki_dir());
     if mesh.exists() {
         drop(std::fs::remove_dir_all(&mesh));
-        writeln!(
-            std::io::stdout().lock(),
-            "✓ removed mesh PKI material at {}",
-            mesh.display()
-        )?;
     }
-
-    writeln!(
-        std::io::stdout().lock(),
-        "✓ left the mesh. This host can re-join via auto-discovery."
-    )?;
     Ok(())
 }
 
@@ -756,39 +584,6 @@ async fn dial_mesh_mtls<R: serde::Serialize + Sync>(
     tokio::time::timeout(DIAL_EXCHANGE_TIMEOUT, exchange)
         .await
         .with_context(|| format!("mesh exchange with {target} timed out"))?
-}
-
-pub fn resolve_join_token(arg: Option<&str>, env: &contract::config::OrcaEnv) -> Result<String> {
-    resolve_join_token_from(
-        arg,
-        env.join_token.as_ref().map(|t| t.expose_secret().clone()),
-        std::io::stdin().lock(),
-    )
-}
-
-fn resolve_join_token_from(
-    arg: Option<&str>,
-    env: Option<String>,
-    mut stdin: impl std::io::BufRead,
-) -> Result<String> {
-    let token = match arg {
-        Some("-") => {
-            let mut line = String::new();
-            stdin
-                .read_line(&mut line)
-                .context("read join token from stdin")?;
-            line
-        }
-        Some(t) => t.to_owned(),
-        None => env.unwrap_or_default(),
-    };
-    let token = token.trim().to_owned();
-    if token.is_empty() {
-        bail!(
-            "joining requires a join token — run `orca mesh token` on an admin host of the mesh, then pass `--token <token>`, `--token -` (stdin), or set ORCA_JOIN_TOKEN"
-        );
-    }
-    Ok(token)
 }
 
 fn split_join_token(token: &str) -> Result<(&str, &str)> {
@@ -927,83 +722,6 @@ mod tests {
     use super::*;
     use wire::jsonrpc::RpcResponse;
 
-    fn mk_offer(expires_at: i64) -> pdb::PendingOffer {
-        pdb::PendingOffer {
-            offer_id: "o1".into(),
-            direction: "in".into(),
-            peer_pubkey_fp: "fp".into(),
-            peer_hostname: "host-g".into(),
-            peer_addr: "10.0.0.1".into(),
-            peer_port: 12002,
-            code_hash: "h".into(),
-            mesh_ca_cert_pem: None,
-            inviter_peer_id: None,
-            mesh_id: None,
-            expires_at,
-            created_at: 0,
-            code_plain: None,
-            candidate_addrs: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn classify_not_found_when_none() {
-        assert!(matches!(
-            classify_accept_lookup(None, 1_000),
-            AcceptLookup::NotFound
-        ));
-    }
-
-    #[test]
-    fn classify_active_when_within_ttl() {
-        let o = mk_offer(1_500);
-        let got = classify_accept_lookup(Some(o), 1_000);
-        assert!(matches!(got, AcceptLookup::Active(p) if p.offer_id == "o1"));
-    }
-
-    #[test]
-    fn classify_active_at_exact_boundary() {
-        let o = mk_offer(1_000);
-        let got = classify_accept_lookup(Some(o), 1_000);
-        assert!(matches!(got, AcceptLookup::Active(_)));
-    }
-
-    #[test]
-    fn classify_expired_reports_seconds_ago() {
-        let o = mk_offer(900);
-        let got = classify_accept_lookup(Some(o), 1_042);
-        assert!(matches!(
-            got,
-            AcceptLookup::Expired {
-                expired_secs_ago: 142
-            }
-        ));
-    }
-
-    #[test]
-    fn classify_expired_one_second_past() {
-        let o = mk_offer(1_000);
-        let got = classify_accept_lookup(Some(o), 1_001);
-        assert!(matches!(
-            got,
-            AcceptLookup::Expired {
-                expired_secs_ago: 1
-            }
-        ));
-    }
-
-    #[test]
-    fn classify_active_preserves_offer_fields() {
-        let o = mk_offer(5_000);
-        let resolved = classify_accept_lookup(Some(o), 1_000);
-        let AcceptLookup::Active(p) = &resolved else {
-            panic!("expected Active, got {resolved:?}");
-        };
-        assert_eq!(p.peer_addr, "10.0.0.1");
-        assert_eq!(p.peer_port, 12002);
-        assert_eq!(p.peer_hostname, "host-g");
-    }
-
     fn frame(msg: &RpcResponse) -> Vec<u8> {
         serde_json::to_vec(msg).unwrap()
     }
@@ -1094,167 +812,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn classify_expired_large_gap() {
-        let o = mk_offer(0);
-        let got = classify_accept_lookup(Some(o), 1_000_000);
-        assert!(matches!(
-            got,
-            AcceptLookup::Expired {
-                expired_secs_ago: 1_000_000
-            }
-        ));
-    }
-
-    #[test]
-    fn classify_active_far_in_future_preserves_ttl_fields() {
-        let o = mk_offer(i64::MAX);
-        let resolved = classify_accept_lookup(Some(o), 1_000);
-        let AcceptLookup::Active(p) = &resolved else {
-            panic!("expected Active, got {resolved:?}");
-        };
-        assert_eq!(p.expires_at, i64::MAX);
-    }
-
-    #[test]
-    fn classify_not_found_independent_of_now() {
-        assert!(matches!(
-            classify_accept_lookup(None, i64::MIN),
-            AcceptLookup::NotFound
-        ));
-        assert!(matches!(
-            classify_accept_lookup(None, i64::MAX),
-            AcceptLookup::NotFound
-        ));
-    }
-
     fn tmp_db() -> tempfile::NamedTempFile {
         tempfile::NamedTempFile::new().unwrap()
-    }
-
-    #[tokio::test]
-    async fn cmd_mesh_discover_empty_then_populated() {
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            cmd_mesh_discover().unwrap();
-            let conn = db::open_default().unwrap();
-            pdb::upsert_discovery(
-                &conn,
-                pdb::DiscoveredPeer {
-                    pubkey_fp: "fp-1",
-                    peer_id: None,
-                    hostname: "host-x",
-                    addr: "10.0.0.7",
-                    port: 12002,
-                    state: "unclaimed",
-                    can_invite: true,
-                },
-            )
-            .unwrap();
-            drop(conn);
-            cmd_mesh_discover().unwrap();
-            let conn = db::open_default().unwrap();
-            assert_eq!(pdb::list_discovery(&conn).unwrap().len(), 1);
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn cmd_mesh_pending_empty_then_populated() {
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            cmd_mesh_pending().unwrap();
-            let conn = db::open_default().unwrap();
-            pdb::insert_pending_offer(
-                &conn,
-                pdb::NewPendingOffer {
-                    offer_id: "offer-in",
-                    direction: "in",
-                    peer_pubkey_fp: "fp-in",
-                    peer_hostname: "host-in",
-                    peer_addr: "10.0.0.8",
-                    peer_port: 12002,
-                    code_hash: "hash-in",
-                    mesh_ca_cert_pem: None,
-                    inviter_peer_id: Some("inviter-1"),
-                    mesh_id: Some("mesh-1"),
-                    ttl_secs: 3600,
-                    code_plain: None,
-                    candidate_addrs: &[],
-                },
-            )
-            .unwrap();
-            drop(conn);
-            cmd_mesh_pending().unwrap();
-            let conn = db::open_default().unwrap();
-            assert_eq!(pdb::list_pending_offers(&conn, "in").unwrap().len(), 1);
-        })
-        .await;
-    }
-
-    #[test]
-    fn the_systems_table_names_each_row_and_its_state() {
-        assert!(render_systems(&[]).contains("no systems"));
-        let row: crate::MeshInstance = serde_json::from_value(serde_json::json!({
-            "id": "019e7105-0000-7000-8000-000000000001", "peerId": "p", "label": "host-a",
-            "origin": "", "port": 1, "role": "system", "updateAvailable": false,
-            "health": "up", "addresses": [], "reachableAddrs": [], "availableVersions": [],
-            "state": "stale"
-        }))
-        .unwrap();
-        let table = render_systems(&[row]);
-        assert!(
-            table.contains("host-a") && table.contains("Stale"),
-            "{table}"
-        );
-    }
-
-    #[tokio::test]
-    async fn cmd_mesh_accept_unknown_code_reports_not_recognized() {
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let err = cmd_mesh_accept("zzzzzz").await.unwrap_err();
-            assert!(
-                format!("{err:#}").contains("pairing code not recognized"),
-                "got: {err:#}"
-            );
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    #[serial_test::serial(env)]
-    async fn cmd_mesh_accept_expired_offer_reports_expiry() {
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let code = "abc123";
-            let conn = db::open_default().unwrap();
-            pdb::insert_pending_offer(
-                &conn,
-                pdb::NewPendingOffer {
-                    offer_id: "offer-expired",
-                    direction: "in",
-                    peer_pubkey_fp: "fp-in",
-                    peer_hostname: "host-in",
-                    peer_addr: "10.0.0.8",
-                    peer_port: 12002,
-                    code_hash: &pdb::hash_code(code),
-                    mesh_ca_cert_pem: None,
-                    inviter_peer_id: Some("inviter-1"),
-                    mesh_id: Some("mesh-1"),
-                    ttl_secs: -100,
-                    code_plain: None,
-                    candidate_addrs: &[],
-                },
-            )
-            .unwrap();
-            drop(conn);
-            let err = cmd_mesh_accept(code).await.unwrap_err();
-            let msg = format!("{err:#}");
-            assert!(msg.contains("expired"), "got: {msg}");
-            assert!(msg.contains("600s"), "got: {msg}");
-        })
-        .await;
     }
 
     fn set_home(_dir: &std::path::Path) -> std::path::PathBuf {
@@ -1358,44 +917,6 @@ mod tests {
 
     #[serial_test::serial(env)]
     #[tokio::test]
-    async fn cmd_mesh_accept_active_offer_without_ca_cert_errors() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let code = "livecode";
-            let conn = db::open_default().unwrap();
-            pdb::insert_pending_offer(
-                &conn,
-                pdb::NewPendingOffer {
-                    offer_id: "offer-live",
-                    direction: "in",
-                    peer_pubkey_fp: "fp-in",
-                    peer_hostname: "host-in",
-                    peer_addr: "10.0.0.8",
-                    peer_port: 12002,
-                    code_hash: &pdb::hash_code(code),
-                    mesh_ca_cert_pem: None,
-                    inviter_peer_id: Some("inviter-1"),
-                    mesh_id: Some("mesh-1"),
-                    ttl_secs: 3600,
-                    code_plain: None,
-                    candidate_addrs: &[],
-                },
-            )
-            .unwrap();
-            drop(conn);
-            let err = cmd_mesh_accept(code).await.unwrap_err();
-            assert!(
-                format!("{err:#}").contains("offer has no mesh CA cert"),
-                "got: {err:#}"
-            );
-        })
-        .await;
-    }
-
-    #[serial_test::serial(env)]
-    #[tokio::test]
     async fn cmd_mesh_leave_wipe_secrets_only_clears_secrets_keeps_plugin_data() {
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
@@ -1456,29 +977,6 @@ mod tests {
             format!("{err:#}").contains("requires a join token"),
             "got: {err:#}"
         );
-    }
-
-    #[test]
-    fn join_token_resolves_from_argv_stdin_or_env() {
-        let none = std::io::empty();
-        assert_eq!(
-            resolve_join_token_from(Some("argv"), Some("env".into()), none).unwrap(),
-            "argv"
-        );
-        assert_eq!(
-            resolve_join_token_from(Some("-"), Some("env".into()), &b"piped\n"[..]).unwrap(),
-            "piped"
-        );
-        assert_eq!(
-            resolve_join_token_from(None, Some(" env \n".into()), std::io::empty()).unwrap(),
-            "env"
-        );
-        for err in [
-            resolve_join_token_from(None, None, std::io::empty()),
-            resolve_join_token_from(Some("-"), None, &b"\n"[..]),
-        ] {
-            assert!(format!("{:#}", err.unwrap_err()).contains("ORCA_JOIN_TOKEN"),);
-        }
     }
 
     #[tokio::test]
@@ -1624,42 +1122,6 @@ mod tests {
 
     #[serial_test::serial(env)]
     #[tokio::test]
-    async fn cmd_mesh_connect_dead_port_fails_at_connect() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        drop(system::host_identity::init(home.path()));
-        let err = cmd_mesh_connect(
-            "127.0.0.1:1",
-            "s.0000000000000000000000000000000000000000000000000000000000000000",
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            format!("{err:#}").contains("connect 127.0.0.1:1"),
-            "got: {err:#}"
-        );
-    }
-
-    #[serial_test::serial(env)]
-    #[tokio::test]
-    async fn cmd_mesh_join_dead_port_fails_at_connect() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        drop(system::host_identity::init(home.path()));
-        let err = cmd_mesh_join(
-            "127.0.0.1:1",
-            "s.0000000000000000000000000000000000000000000000000000000000000000",
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            format!("{err:#}").contains("connect 127.0.0.1:1"),
-            "got: {err:#}"
-        );
-    }
-
-    #[serial_test::serial(env)]
-    #[tokio::test]
     async fn tracked_dial_refuses_a_peer_answering_with_another_identity() {
         tls::ensure_crypto_provider();
         let home = tempfile::tempdir().unwrap();
@@ -1714,11 +1176,15 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn a_demoted_holder_that_kept_its_key_is_excluded_from_rotation() {
-        let dir = tempfile::tempdir().unwrap();
-        let pki = dir.path().join("pki");
+        let _home = system::test_env::fresh_home();
+        let pki = pki_dir();
         pki::init_mesh_ca(&pki, "holder").unwrap();
-        let conn = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
+        db::consistent::testing::solo();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        let conn = db::open_unencrypted(&path).unwrap();
         let row = |id: &str| pdb::PeerRow {
             peer_id: id.into(),
             peer_hostname: id.into(),
@@ -1730,9 +1196,11 @@ mod tests {
             departed_at: None,
         };
         let (kept, demoted, never) = (utils::id::new(), utils::id::new(), utils::id::new());
-        crate::trust_registry::grant(&conn, &pki, &kept).unwrap();
-        crate::trust_registry::grant(&conn, &pki, &demoted).unwrap();
-        crate::trust_registry::revoke(&conn, &pki, &demoted).unwrap();
+        db::with_thread_db_path(&path, || {
+            crate::trust_registry::grant(&conn, &pki, &kept).unwrap();
+            crate::trust_registry::grant(&conn, &pki, &demoted).unwrap();
+            crate::trust_registry::revoke(&pki, &demoted).unwrap();
+        });
         let candidates =
             ca_rotation_candidates(&conn, &pki, vec![row(&kept), row(&demoted), row(&never)]);
         let asked: Vec<String> = candidates.iter().map(|p| p.peer_id.clone()).collect();
@@ -1820,6 +1288,7 @@ mod tests {
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, "system-y").unwrap();
             assert!(pki::has_mesh_ca_key(&pki));
+            db::consistent::testing::solo();
             let conn = db::open_default().unwrap();
             pdb::set_secure(&conn, true).unwrap();
             crate::trust_registry::grant(&conn, &pki, "system-x").unwrap();

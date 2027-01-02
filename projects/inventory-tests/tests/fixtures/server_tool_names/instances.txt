@@ -1,0 +1,6 @@
+instances.bulk_patch
+instances.create
+instances.delete
+instances.get
+instances.list
+instances.patch

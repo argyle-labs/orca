@@ -1,0 +1,6 @@
+{
+  "HardeningPolicy.extraCapabilities": "0.2.28",
+  "HardeningPolicy.justifications": "0.2.28",
+  "HardeningPolicy.requiredRuntime": "0.2.28",
+  "HardeningPolicy.writableHostPaths": "0.2.28"
+}

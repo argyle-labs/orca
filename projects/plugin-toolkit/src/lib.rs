@@ -16,6 +16,7 @@ pub mod descriptor;
 #[cfg(any(feature = "http", feature = "delegated-http"))]
 pub mod envelope;
 pub mod host_paths;
+pub mod instances;
 pub mod instrument;
 pub mod io;
 pub mod lifecycle;
@@ -42,6 +43,7 @@ pub mod secrets;
 pub mod serde_ext;
 #[cfg(all(feature = "tools", feature = "endpoints"))]
 pub mod serve;
+pub mod store;
 pub mod stream;
 #[cfg(feature = "stream-client")]
 pub mod stream_client;
@@ -106,17 +108,11 @@ pub use ::regress;
 pub use delegated_http::{api_client, progenitor_client, reqwest};
 
 #[cfg(feature = "db-incore")]
-pub use ::orca::ReplicatedRegistration;
+pub use ::db::consistent::{ConsistentTable, DeletePolicy, LocalColumns};
 #[cfg(feature = "endpoints")]
 pub use ::orca::SchemaFragment;
 #[cfg(feature = "endpoints")]
 pub use ::orca::SharedEndpointProvider;
-#[cfg(feature = "db-incore")]
-pub use ::orca::SignedEntity;
-#[cfg(feature = "db-incore")]
-pub use ::orca::allow_peer_delete;
-#[cfg(feature = "db-incore")]
-pub use ::orca::replicate_table;
 pub use ::tracing;
 
 #[cfg(feature = "mcp")]

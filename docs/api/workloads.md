@@ -212,6 +212,45 @@ Record one of the files of workloads by `id`.
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
+### `workloads_harden_create`
+
+Record one of the harden of workloads by `id`.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/workloads/{id}/harden` | `workloads_harden_create` | step-up |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`PostArgs_for_WorkloadKey_and_HardenWorkloadArgs`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `change` | `HardeningChange` | yes | One hardening change a runtime adapter applies to a workload or its engine. One of: `convert-to-rootless-podman`, `drop-socket-mount`, `drop-privileged`, `drop-host-network`, `drop-host-pid`, `set-non-root-user`, `drop-capability`, `make-mount-read-only`, `stop-root-daemon`. |
+| `id` | `string (uuid)` | yes |  |
+| `sourcePath` | `string or null` | no | The compose file or quadlet the workload is declared in. |
+| `target` | `string or null` | no | The socket, capability or mount source the change applies to. |
+
+#### Response 200 (`Mutation_for_HardeningApplied`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `HardeningApplied` | no | What an approved hardening change did on each step. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
 ### `workloads_logs_list`
 
 List the logs of one of workloads by `id`, paged.
@@ -360,14 +399,17 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 
 ### `Finding`
 
-Something about a resource that needs attention, with its cause and the actions that resolve it.
+One diagnosed condition, deduplicated by `(source, kind, subject)`. Stored as an alert that resolves in place once the condition clears.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cause` | `string` | yes |  |
-| `dismissed` | `boolean` | no | Dismissed by an operator; dismissing is a PATCH on the resource. |
-| `id` | `string` | yes |  |
-| `remediation` | `Remediation[]` | no |  |
+| `detail` | `string` | no |  |
+| `kind` | `FindingKind` | yes | What is wrong; one of the kinds its source declared. |
+| `remediation` | `Remediation[]` | no | The ways out. An automatic one is applied by planning its tool and applying the plan with `activities.patch`. |
+| `severity` | `DiagnosticSeverity` | yes | How serious a [`Finding`] is. Ordered least→most severe. One of: `ok`, `info`, `warn`, `crit`. |
+| `source` | `string` | no |  |
+| `subject` | `string` | yes |  |
 
 ### `GuestPackagesOutput`
 
@@ -378,6 +420,14 @@ Something about a resource that needs attention, with its cause and the actions 
 | `osRelease` | `string or null` | no |  |
 | `rpmPackages` | `string or null` | no |  |
 | `truncated` | `boolean` | yes |  |
+
+### `HardeningApplied`
+
+What an approved hardening change did on each step.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `steps` | `HardenOutcome[]` | no |  |
 
 ### `Health`
 

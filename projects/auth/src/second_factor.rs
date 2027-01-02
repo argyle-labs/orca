@@ -41,8 +41,8 @@ impl SecondFactorPolicy {
     }
 
     #[must_use]
-    pub fn load(conn: &db::Conn) -> Self {
-        db::settings::get(conn, POLICY_SETTING)
+    pub fn load() -> Self {
+        crate::settings::get(POLICY_SETTING)
             .ok()
             .flatten()
             .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -78,21 +78,21 @@ fn matching_step(secret: &str, code: &str, now: u64) -> Option<u64> {
     totp(secret.as_bytes().to_vec(), DIGITS)?.check(code.trim(), now)
 }
 
-fn accept(conn: &db::Conn, user_id: &str, secret: &str, code: &str) -> anyhow::Result<bool> {
+fn accept(user_id: &str, secret: &str, code: &str) -> anyhow::Result<bool> {
     let Some(step) = matching_step(secret, code, now_secs()) else {
         return Ok(false);
     };
     let step_at_millis = i64::try_from(step.saturating_mul(STEP_SECS * 1000))?;
-    db::user_two_factor::claim_totp_step(conn, user_id, step_at_millis)
+    db::user_two_factor::claim_totp_step(user_id, step_at_millis)
 }
 
-pub(crate) fn totp_accepted(conn: &db::Conn, user_id: &str, code: &str) -> anyhow::Result<bool> {
-    db::settings::secret_get(conn, &active_key(user_id))?
-        .map_or_else(|| Ok(false), |secret| accept(conn, user_id, &secret, code))
+pub(crate) fn totp_accepted(user_id: &str, code: &str) -> anyhow::Result<bool> {
+    crate::settings::secret(&active_key(user_id))?
+        .map_or_else(|| Ok(false), |secret| accept(user_id, &secret, code))
 }
 
-fn totp_enrolled(conn: &db::Conn, user_id: &str) -> anyhow::Result<bool> {
-    Ok(db::settings::secret_get(conn, &active_key(user_id))?.is_some())
+fn totp_enrolled(user_id: &str) -> anyhow::Result<bool> {
+    Ok(crate::settings::secret(&active_key(user_id))?.is_some())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -105,11 +105,10 @@ impl StepUp for TotpProvider {
 
     fn check(&self, user_id: &str, proof: Option<&str>) -> Result<Factor, StepUpRefusal> {
         let proof = proof.ok_or(StepUpRefusal::ProofRejected)?;
-        let conn = db::open_default().map_err(|_| StepUpRefusal::FactorUnavailable)?;
-        let secret = db::settings::secret_get(&conn, &active_key(user_id))
+        let secret = crate::settings::secret(&active_key(user_id))
             .map_err(|_| StepUpRefusal::FactorUnavailable)?
             .ok_or(StepUpRefusal::FactorUnavailable)?;
-        match accept(&conn, user_id, &secret, proof) {
+        match accept(user_id, &secret, proof) {
             Ok(true) => Ok(Factor::Totp),
             Ok(false) => Err(StepUpRefusal::ProofRejected),
             Err(_) => Err(StepUpRefusal::FactorUnavailable),
@@ -133,19 +132,23 @@ pub(crate) fn own_caller(key: &UserKey, ctx: &ToolCtx) -> anyhow::Result<CallerI
         })
 }
 
-pub(crate) fn enrolled(conn: &db::Conn, user_id: &str) -> anyhow::Result<bool> {
-    Ok(db::user_two_factor::get(conn, user_id)?.enrolled)
+pub(crate) fn enrolled(user_id: &str) -> anyhow::Result<bool> {
+    Ok(db::pool::Db::process()
+        .read(|c| db::user_two_factor::get(c, user_id))?
+        .enrolled)
 }
 
-fn set_enrolled(conn: &db::Conn, user_id: &str, enrolled: bool) -> anyhow::Result<()> {
-    let mut setting = db::user_two_factor::get(conn, user_id)?;
-    setting.enrolled = enrolled;
-    db::user_two_factor::put(conn, user_id, &setting)
+fn set_enrolled(user_id: &str, enrolled: bool) -> anyhow::Result<()> {
+    db::pool::Db::process().tx(|c| {
+        let mut setting = db::user_two_factor::get(c, user_id)?;
+        setting.enrolled = enrolled;
+        db::user_two_factor::put(c, user_id, &setting)
+    })
 }
 
-pub(crate) fn factor_added(conn: &db::Conn, user_id: &str) -> anyhow::Result<Vec<String>> {
-    let first = !enrolled(conn, user_id)?;
-    set_enrolled(conn, user_id, true)?;
+pub(crate) fn factor_added(user_id: &str) -> anyhow::Result<Vec<String>> {
+    let first = !enrolled(user_id)?;
+    set_enrolled(user_id, true)?;
     if !first {
         return Ok(Vec::new());
     }
@@ -154,9 +157,9 @@ pub(crate) fn factor_added(conn: &db::Conn, user_id: &str) -> anyhow::Result<Vec
     Ok(codes)
 }
 
-pub(crate) fn factor_removed(conn: &db::Conn, user_id: &str) -> anyhow::Result<()> {
-    let remaining = totp_enrolled(conn, user_id)?;
-    set_enrolled(conn, user_id, remaining)?;
+pub(crate) fn factor_removed(user_id: &str) -> anyhow::Result<()> {
+    let remaining = totp_enrolled(user_id)?;
+    set_enrolled(user_id, remaining)?;
     if !remaining {
         crate::recovery_codes::delete_all(user_id)?;
         tracing::info!(target: "audit", user_id = %user_id, "recovery codes removed with the last factor");
@@ -253,43 +256,42 @@ fn otpauth_uri(username: &str, secret: &str) -> String {
 fn act(key: &UserKey, body: &SecondFactorBody, ctx: &ToolCtx) -> anyhow::Result<UserSecondFactor> {
     let caller = own_caller(key, ctx)?;
     let user_id = caller.user_id.as_str();
-    let conn = db::open_default()?;
     match body.action {
         SecondFactorAction::Enroll => {
             let mut raw = [0u8; SECRET_BYTES];
             rand::rng().fill_bytes(&mut raw);
             let secret = Secret::from(raw.to_vec()).to_base32();
-            db::settings::secret_set(&conn, &pending_key(user_id), &secret)?;
+            crate::settings::set_secret(&pending_key(user_id), &secret)?;
             Ok(UserSecondFactor {
-                enrolled: totp_enrolled(&conn, user_id)?,
+                enrolled: totp_enrolled(user_id)?,
                 otpauth_uri: Some(otpauth_uri(&caller.username, &secret)),
                 recovery_codes: Vec::new(),
             })
         }
         SecondFactorAction::Confirm => {
             let code = needs_code(body)?;
-            let pending = db::settings::secret_get(&conn, &pending_key(user_id))?
+            let pending = crate::settings::secret(&pending_key(user_id))?
                 .ok_or_else(|| OrcaError::invalid("start with `enroll`"))?;
-            if !accept(&conn, user_id, &pending, code)? {
+            if !accept(user_id, &pending, code)? {
                 return Err(OrcaError::forbidden("that code does not match").into());
             }
-            db::settings::secret_set(&conn, &active_key(user_id), &pending)?;
-            db::settings::secret_delete(&conn, &pending_key(user_id))?;
+            crate::settings::set_secret(&active_key(user_id), &pending)?;
+            crate::settings::delete_secret(&pending_key(user_id))?;
             Ok(UserSecondFactor {
                 enrolled: true,
                 otpauth_uri: None,
-                recovery_codes: factor_added(&conn, user_id)?,
+                recovery_codes: factor_added(user_id)?,
             })
         }
         SecondFactorAction::Delete => {
             let code = needs_code(body)?;
-            let active = db::settings::secret_get(&conn, &active_key(user_id))?
+            let active = crate::settings::secret(&active_key(user_id))?
                 .ok_or_else(|| OrcaError::not_found("no TOTP factor is enrolled"))?;
-            if !accept(&conn, user_id, &active, code)? {
+            if !accept(user_id, &active, code)? {
                 return Err(OrcaError::forbidden("that code does not match").into());
             }
-            db::settings::secret_delete(&conn, &active_key(user_id))?;
-            factor_removed(&conn, user_id)?;
+            crate::settings::delete_secret(&active_key(user_id))?;
+            factor_removed(user_id)?;
             Ok(UserSecondFactor {
                 enrolled: false,
                 otpauth_uri: None,
@@ -376,24 +378,26 @@ mod tests {
 
     #[test]
     fn a_code_is_never_accepted_twice() {
-        let conn = db::testing::test_conn().unwrap();
+        db::consistent::testing::solo();
         let code = code_at(now_secs());
-        assert!(accept(&conn, "u1", &base32_key(), &code).unwrap());
-        assert!(!accept(&conn, "u1", &base32_key(), &code).unwrap());
+        crate::testing::with_db(|| {
+            assert!(accept("u1", &base32_key(), &code).unwrap());
+            assert!(!accept("u1", &base32_key(), &code).unwrap());
+        });
     }
 
     #[test]
     fn parallel_accepts_of_one_code_let_exactly_one_through() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orca.db");
-        drop(db::open(&path).unwrap());
+        db::open_unencrypted(&path).unwrap();
         let code = code_at(now_secs());
         let accepted = std::thread::scope(|s| {
             let workers: [_; 8] = std::array::from_fn(|_| {
                 let (path, code) = (&path, &code);
                 s.spawn(move || {
-                    let conn = db::open(path).unwrap();
-                    accept(&conn, "u1", &base32_key(), code).unwrap()
+                    db::with_thread_db_path(path, || accept("u1", &base32_key(), code).unwrap())
                 })
             });
             workers

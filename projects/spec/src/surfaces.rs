@@ -119,6 +119,7 @@ impl Invocation {
                 username: "orca-system".into(),
                 role: SYSTEM_ROLE.as_str().into(),
                 can_mutate: false,
+                tool_domain: None,
             },
             gates: VerbGates::NONE,
             apply_confirmed: false,
@@ -239,6 +240,7 @@ impl Invocation {
                 username: verb.caller().username.clone(),
                 role,
                 can_mutate: verb.caller().can_mutate,
+                tool_domain: None,
             },
             apply_confirmed: verb.core_planned() && !verb.dry_run(),
             reaches: Vec::new(),
@@ -692,13 +694,12 @@ fn endpoint_row(plugin: &str, binding: &EndpointBinding, endpoint: &str) -> Resu
         key_col: binding.key.clone(),
         key: endpoint.to_owned(),
     };
-    db::pool::with_pooled_or_open(|conn| {
-        db::plugin_db_policy::exec_db_op_policed(conn, &op, plugin)
-    })?
-    .rows
-    .into_iter()
-    .next()
-    .ok_or_else(|| anyhow!("plugin `{plugin}` has no endpoint `{endpoint}`"))
+    db::pool::Db::process()
+        .write(|conn| db::plugin_db_policy::exec_db_op_policed(conn, &op, plugin))?
+        .rows
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("plugin `{plugin}` has no endpoint `{endpoint}`"))
 }
 
 fn auth_columns(surface: &ApiSurface, row: &DbRow) -> Result<BTreeMap<String, String>> {
@@ -841,6 +842,7 @@ mod tests {
             username: "u".into(),
             role: role.into(),
             can_mutate,
+            tool_domain: None,
         }
     }
 
@@ -931,7 +933,7 @@ mod tests {
         let routes =
             json!([{"kind": "lan_v4", "scheme": "http", "value": "127.0.0.1", "port": port}])
                 .to_string();
-        db::pool::with_pooled_or_open(|conn| {
+        db::pool::Db::process().write(|conn| {
             conn.execute(
                 "INSERT INTO endpoints (id, provider, name, routes, enabled) VALUES (?1, ?2, 'main', ?3, 1)",
                 [plugin, plugin, routes.as_str()],
@@ -1834,6 +1836,7 @@ mod tests {
             username: "u".into(),
             role: ToolRole::Admin.as_str().into(),
             can_mutate: false,
+            tool_domain: None,
         };
         let mut chained = ctx(&admin, VerbGates::NONE.local(true));
         chained.set_call_chain(vec!["p".into()]);

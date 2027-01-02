@@ -13,12 +13,15 @@ path = "src/lib.rs"
 test-util = []
 
 [dependencies]
+settings = { workspace = true }
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 plugin-loader = { workspace = true }
 contract = { workspace = true, features = ["in-process"] }
 orca = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
+fleet-config = { workspace = true }
+wire = { workspace = true }
 
 utils = { workspace = true, features = ["reactor"] }
 net = { workspace = true }

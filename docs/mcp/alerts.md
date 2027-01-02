@@ -39,9 +39,11 @@ REST: `POST /v1/alerts` (`alerts_create`)
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `fix` | `Fix or null` | no |  |
 | `key` | `string` | yes |  |
+| `kind` | `string` | no |  |
 | `severity` | `NotificationSeverity` | yes | Severity ladder. Ordered so `>= Error` is meaningful for audience routing. One of: `info`, `warn`, `error`, `critical`. |
 | `source` | `string` | yes |  |
 | `sourceRef` | `string or null` | no |  |
+| `subject` | `string` | no |  |
 | `title` | `string` | yes |  |
 | `userId` | `string or null` | no |  |
 
@@ -76,10 +78,12 @@ REST: `GET /v1/alerts/{id}` (`alerts_get`)
 | `fix` | `Fix or null` | no |  |
 | `id` | `string (uuid)` | yes |  |
 | `key` | `string` | yes | Stable dedup id, e.g. `unraid:<host>:<src_id>` or `diag:<provider>:<id>`. |
+| `kind` | `string` | yes | What is wrong, stable within its source. |
 | `severity` | `NotificationSeverity` | yes | Severity ladder. Ordered so `>= Error` is meaningful for audience routing. One of: `info`, `warn`, `error`, `critical`. |
 | `source` | `string` | yes | Where it came from, e.g. `unraid@<host>`. |
 | `sourceRef` | `string or null` | no | The source's own id, used to dismiss it at the source. |
-| `state` | `NotificationState` | yes | Lifecycle state. One of: `active`, `dismissed`, `suppressed`. |
+| `state` | `NotificationState` | yes | Lifecycle state. One of: `active`, `dismissed`, `suppressed`, `resolved`. |
+| `subject` | `string` | yes | What it is wrong with. |
 | `title` | `string` | yes |  |
 | `updatedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `userId` | `string or null` | no | The user it is aimed at. |
@@ -121,7 +125,8 @@ REST: `PATCH /v1/alerts/{id}` (`alerts_patch`)
 |---|---|---|---|
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `id` | `string (uuid)` | yes |  |
-| `state` | `NotificationState or null` | no | `dismissed` acknowledges it and dismisses it at its source when the source can; `suppressed` ignores it for good. One of: `active`, `dismissed`, `suppressed`. |
+| `remediate` | `boolean` | no | Plan the alert's automatic remediation; apply the returned plan with `activities.patch`. |
+| `state` | `NotificationState or null` | no | `dismissed` acknowledges it and dismisses it at its source when the source can; `suppressed` ignores it for good. One of: `active`, `dismissed`, `suppressed`, `resolved`. |
 
 ### Output (`Mutation_for_Notification`)
 

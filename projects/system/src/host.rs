@@ -29,7 +29,7 @@ pub fn os_hostname() -> String {
 }
 
 pub trait HostRefreshHook: Send + Sync {
-    fn refresh(&self, conn: &db::Conn) -> anyhow::Result<()>;
+    fn refresh(&self) -> anyhow::Result<()>;
 }
 
 pub trait ProvideHostRefresh {

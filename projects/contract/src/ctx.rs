@@ -54,6 +54,9 @@ impl CallFlags {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginPrincipal(pub String);
+
 #[derive(Clone, Debug)]
 pub struct ToolCtx {
     pub config: Arc<crate::config::Config>,
@@ -313,6 +316,15 @@ impl ToolCtx {
         self.call_budget.as_ref()
     }
 
+    pub fn set_plugin_principal(&mut self, plugin: impl Into<String>) -> &mut Self {
+        self.register_service(PluginPrincipal(plugin.into()))
+    }
+
+    #[must_use]
+    pub fn plugin_principal(&self) -> Option<String> {
+        self.service::<PluginPrincipal>().ok().map(|p| p.0)
+    }
+
     pub fn register_service<T: Clone + Send + Sync + 'static>(&mut self, svc: T) -> &mut Self {
         self.services.insert(TypeId::of::<T>(), Arc::new(svc));
         self
@@ -345,6 +357,7 @@ mod tests {
             username: user.into(),
             role: "admin".into(),
             can_mutate: false,
+            tool_domain: None,
         }
     }
 

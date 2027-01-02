@@ -3,12 +3,13 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use contract::api::{Finding, Health, HealthState, Mutation};
+use contract::diagnostics::finding;
 use contract::remediation::ManualSteps;
 use contract::resource::{
     BroadcastChanges, ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, Watchable,
 };
 use contract::swr::Swr;
-use contract::{OrcaError, ToolCtx};
+use contract::{OrcaError, Severity, ToolCtx};
 use plugin_toolkit::media::{
     self, AddRequest, BlocklistRequest, Collection, CollectionKind, CollectionQuery, CollectionSet,
     ExternalId, ImportRequest, MediaBackend, MediaCapability, MediaError, MediaIdentity, MediaRole,
@@ -220,22 +221,20 @@ struct BackendViews {
 }
 
 fn unreachable(backend: &dyn MediaBackend, error: &MediaError) -> Finding {
-    Finding {
-        id: format!("titles.backend_failed:{}", backend.name()),
-        cause: format!("`{}` did not answer: {error}", backend.name()),
-        remediation: vec![
-            ManualSteps::new("Bring the backend back")
-                .step(
-                    "Check the backend",
-                    format!(
-                        "Run `orca workloads list --plugin {}` and check its health.",
-                        backend.name()
-                    ),
-                )
-                .into(),
-        ],
-        dismissed: false,
-    }
+    finding(
+        "backend-failed",
+        backend.name(),
+        Severity::Crit,
+        format!("`{}` did not answer: {error}", backend.name()),
+        "",
+    )
+    .fix(ManualSteps::new("Bring the backend back").step(
+        "Check the backend",
+        format!(
+            "Run `orca workloads list --plugin {}` and check its health.",
+            backend.name()
+        ),
+    ))
 }
 
 async fn observe() -> BackendViews {
@@ -288,21 +287,19 @@ fn request_health(wanted: Option<RequestState>, id: &str) -> Health {
     }
     Health {
         state: HealthState::Degraded,
-        findings: vec![Finding {
-            id: "titles.request_failed".to_owned(),
-            cause:
-                "The acquisition failed: a dead release, an aborted download or the wrong format."
-                    .to_owned(),
-            remediation: vec![
-                ManualSteps::new("Grab another release")
-                    .step(
-                        "Blocklist the release and search again",
-                        format!("Run `orca titles patch --id {id} --blocklist <release-id>`."),
-                    )
-                    .into(),
-            ],
-            dismissed: false,
-        }],
+        findings: vec![
+            finding(
+                "request-failed",
+                id,
+                Severity::Warn,
+                "The acquisition failed: a dead release, an aborted download or the wrong format.",
+                "",
+            )
+            .fix(ManualSteps::new("Grab another release").step(
+                "Blocklist the release and search again",
+                format!("Run `orca titles patch --id {id} --blocklist <release-id>`."),
+            )),
+        ],
     }
 }
 
@@ -397,8 +394,10 @@ async fn fetch() -> anyhow::Result<Vec<TitleItem>> {
 }
 
 async fn titles() -> anyhow::Result<Arc<Vec<TitleItem>>> {
-    let cached = CACHE.read(KEY, fetch).await;
-    cached.value.clone().ok_or_else(|| cached.missing("titles"))
+    CACHE
+        .read(KEY, fetch)
+        .await
+        .listed(media::backends().is_empty(), KEY)
 }
 
 async fn title(id: &Id) -> anyhow::Result<TitleItem> {
@@ -519,6 +518,7 @@ async fn rejoin(t: &TitleItem, names: &[String]) -> anyhow::Result<()> {
                     name: n.clone(),
                     kind: CollectionKind::Collection,
                     items: vec![who.clone()],
+                    rule: None,
                 }),
         );
         for collection in changed {

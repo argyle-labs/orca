@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use num_traits::ToPrimitive;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use contract::BoxFuture;
 use contract::diagnostics::{
-    DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, Severity,
+    DiagnoseArgs, DiagnosticsProvider, Finding, FindingKind, Severity, finding,
 };
 use plugin_toolkit::storage::capacity_trend::{self, Projection, Sample, Trend};
 
@@ -23,15 +23,17 @@ const HORIZON_DAYS: f64 = 7.0;
 
 const HIGH_WATER: f64 = 0.90;
 
+const KINDS: [&str; 3] = ["fs-high-water", "fs-filling", "fs-filling-fast"];
+
 fn finding_for(p: &Projection) -> Option<Finding> {
     let pct = p.used_fraction * 100.0;
     match p.trend {
-        Trend::Stable if p.used_fraction >= HIGH_WATER => Some(Finding {
-            id: "fs-high-water".to_owned(),
-            provider: PROVIDER_NAME.to_owned(),
-            severity: Severity::Warn,
-            title: format!("Filesystem {pct:.0}% full (not growing)"),
-            detail: format!(
+        Trend::Stable if p.used_fraction >= HIGH_WATER => Some(finding(
+            "fs-high-water",
+            "home-filesystem",
+            Severity::Warn,
+            format!("Filesystem {pct:.0}% full (not growing)"),
+            format!(
                 "The filesystem hosting ~/.orca is {pct:.1}% used but is not trending \
                  upward ({:+.2} GiB/day over the last {} hours), so there is no \
                  projected exhaustion date. Headroom is thin: a large restore or \
@@ -39,41 +41,38 @@ fn finding_for(p: &Projection) -> Option<Finding> {
                 p.per_day,
                 WINDOW_SECS / 3600
             ),
-            repair: None,
-        }),
+        )),
         Trend::Stable | Trend::Unknown => None,
         Trend::Filling => {
             let days = p.days_to_full()?;
-            Some(Finding {
-                id: "fs-filling".to_owned(),
-                provider: PROVIDER_NAME.to_owned(),
-                severity: Severity::Info,
-                title: format!("Filesystem filling: ~{days:.0} days of headroom"),
-                detail: format!(
+            Some(finding(
+                "fs-filling",
+                "home-filesystem",
+                Severity::Info,
+                format!("Filesystem filling: ~{days:.0} days of headroom"),
+                format!(
                     "{pct:.1}% used, growing {:+.2} GiB/day. Projected full in \
                      {days:.0} days — outside the {HORIZON_DAYS:.0}-day action \
                      horizon, so this is a note, not an alert.",
                     p.per_day
                 ),
-                repair: None,
-            })
+            ))
         }
         Trend::FillingFast => {
             let days = p.days_to_full()?;
-            Some(Finding {
-                id: "fs-filling-fast".to_owned(),
-                provider: PROVIDER_NAME.to_owned(),
-                severity: Severity::Crit,
-                title: format!("Filesystem full in ~{days:.1} days"),
-                detail: format!(
+            Some(finding(
+                "fs-filling-fast",
+                "home-filesystem",
+                Severity::Crit,
+                format!("Filesystem full in ~{days:.1} days"),
+                format!(
                     "{pct:.1}% used and growing {:+.2} GiB/day — projected to reach \
                      capacity in {days:.1} days, inside the {HORIZON_DAYS:.0}-day \
                      horizon. A full filesystem takes the daemon and every service \
                      writing through it down at once.",
                     p.per_day
                 ),
-                repair: None,
-            })
+            ))
         }
     }
 }
@@ -158,6 +157,10 @@ impl DiagnosticsProvider for CapacityDiagnostics {
         PROVIDER_NAME
     }
 
+    fn kinds(&self) -> Vec<FindingKind> {
+        KINDS.map(FindingKind::from).to_vec()
+    }
+
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
         Box::pin(async move {
             let since = utils::time::now().unix_seconds() - WINDOW_SECS;
@@ -165,16 +168,6 @@ impl DiagnosticsProvider for CapacityDiagnostics {
             let (samples, quantum) = samples_from(&points);
             let p = assess(&samples, quantum);
             Ok(finding_for(&p).into_iter().collect())
-        })
-    }
-
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-        Box::pin(async move {
-            Err(anyhow!(
-                "{PROVIDER_NAME} has no automatic repair for {:?}: reclaiming space \
-                 means choosing what to delete, which orca must not do unattended",
-                args.repair_id
-            ))
         })
     }
 }
@@ -207,9 +200,12 @@ mod tests {
     fn filling_inside_the_horizon_is_crit() {
         let f = finding_for(&proj(100.0, &[20.0, 30.0, 40.0, 50.0, 60.0])).expect("must report");
         assert_eq!(f.severity, Severity::Crit);
-        assert_eq!(f.id, "fs-filling-fast");
-        assert!(f.title.contains("4.0 days"), "title was {:?}", f.title);
-        assert!(f.repair.is_none(), "orca must not choose what to delete");
+        assert_eq!(f.kind.0, "fs-filling-fast");
+        assert!(f.cause.contains("4.0 days"), "title was {:?}", f.cause);
+        assert!(
+            f.remediation.is_empty(),
+            "orca must not choose what to delete"
+        );
     }
 
     #[test]
@@ -226,14 +222,14 @@ mod tests {
     fn filling_beyond_the_horizon_is_info_not_crit() {
         let f = finding_for(&proj(100.0, &[36.0, 37.0, 38.0, 39.0, 40.0])).expect("must report");
         assert_eq!(f.severity, Severity::Info);
-        assert_eq!(f.id, "fs-filling");
+        assert_eq!(f.kind.0, "fs-filling");
     }
 
     #[test]
     fn high_but_flat_is_a_warn_about_headroom_not_a_projection() {
         let f = finding_for(&proj(100.0, &[95.0, 95.1, 95.0, 94.9, 95.0])).expect("must report");
         assert_eq!(f.severity, Severity::Warn);
-        assert_eq!(f.id, "fs-high-water");
+        assert_eq!(f.kind.0, "fs-high-water");
         assert!(f.detail.contains("not trending upward"));
     }
 
@@ -329,28 +325,5 @@ mod tests {
         let f = finding_for(&p).expect("must report");
         assert_eq!(f.severity, Severity::Info);
         assert!((p.per_day - 10.0).abs() < 0.5, "per_day {}", p.per_day);
-    }
-
-    #[tokio::test]
-    async fn register_is_idempotent_and_the_provider_is_reachable() {
-        register();
-        register();
-        let n = contract::diagnostics::providers()
-            .iter()
-            .filter(|p| p.name() == PROVIDER_NAME)
-            .count();
-        assert_eq!(n, 1, "re-register must replace, not duplicate");
-    }
-
-    #[tokio::test]
-    async fn repair_is_an_honest_error_not_a_fake_success() {
-        let r = CapacityDiagnostics
-            .repair(RepairArgs {
-                provider: PROVIDER_NAME.to_owned(),
-                repair_id: "fs-filling-fast".to_owned(),
-                confirm: true,
-            })
-            .await;
-        assert!(r.is_err(), "must not claim to have reclaimed space");
     }
 }

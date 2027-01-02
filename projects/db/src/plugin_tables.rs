@@ -1,6 +1,9 @@
 use anyhow::{Result, bail};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
+
+use crate::consistent::{Cell, ConsistentTable, RowOp, TableOp, WriteOutcome};
 
 pub use plugin_abi::{
     ColumnConstraints, ColumnDef as ColumnSpec, IndexDef as IndexSpec, SchemaDecl,
@@ -496,6 +499,7 @@ mod tests {
         SchemaDecl {
             namespace: namespace.into(),
             tables: vec![schema_v1()],
+            instance_config: None,
         }
     }
 
@@ -738,6 +742,29 @@ fn write_row(
     if row.is_empty() {
         bail!("write to `{table}` has no columns");
     }
+    if let Some(spec) = consistent_spec(&physical) {
+        let key: Vec<Cell> = spec
+            .key
+            .iter()
+            .map(|column| row.get(*column).map_or(Cell::Null, cell_of))
+            .collect();
+        let cells = spec
+            .columns
+            .iter()
+            .map(|column| {
+                row.get(*column).map_or_else(
+                    || unwritten(conn, spec, column, &key),
+                    |value| Ok(cell_of(value)),
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let op = if replace {
+            RowOp::Upsert { row: cells }
+        } else {
+            RowOp::InsertUnique { row: cells }
+        };
+        return propose(conn, spec, op, &key, row);
+    }
     ensure_table_for_row(conn, &physical, row, !namespace.is_empty())?;
     let mut cols = Vec::new();
     let mut placeholders = Vec::new();
@@ -759,25 +786,6 @@ fn write_row(
         placeholders.join(", ")
     );
     let n = conn.execute(&sql, rusqlite::params_from_iter(vals.iter()))?;
-    if n > 0
-        && crate::replicate::is_registered(&physical)
-        && let Some(pk_col) = table_pk_col(conn, &physical)
-        && let Some(key) = row.get(&pk_col).and_then(dbvalue_to_key)
-        && let Err(e) = crate::replication_ops::note_write(
-            conn,
-            &physical,
-            &pk_col,
-            &key,
-            utils::time::now_millis_since_epoch(),
-        )
-    {
-        tracing::warn!("[replication_ops] note_write {physical} failed: {e}");
-    }
-    if n > 0
-        && let Some(entity) = crate::replicate::registered_entity(&physical)
-    {
-        crate::replicate::notify_write(entity);
-    }
     Ok(DbReply {
         rows: Vec::new(),
         affected: u64::try_from(n)?,
@@ -796,6 +804,27 @@ fn update_row(
     let key_val = row
         .get(key_col)
         .ok_or_else(|| anyhow::anyhow!("update of `{table}` missing key column `{key_col}`"))?;
+    if let Some(spec) = consistent_spec(&physical) {
+        single_key(spec, key_col)?;
+        let key = [cell_of(key_val)];
+        let mut set = BTreeMap::new();
+        for (column, value) in row
+            .iter()
+            .filter(|(column, _)| *column != key_col && !is_local(spec, column))
+        {
+            let cell = cell_of(value);
+            if spec.mutable.contains(&column.as_str())
+                || unwritten(conn, spec, column, &key)? != cell
+            {
+                set.insert(column.clone(), cell);
+            }
+        }
+        let op = RowOp::Update {
+            key: key.to_vec(),
+            set,
+        };
+        return propose(conn, spec, op, &key, row);
+    }
     let mut sets = Vec::new();
     let mut vals: Vec<rusqlite::types::Value> = Vec::new();
     let mut idx = 1;
@@ -817,34 +846,138 @@ fn update_row(
         sets.join(", ")
     );
     let n = conn.execute(&sql, rusqlite::params_from_iter(vals.iter()))?;
-    if n > 0
-        && let Some(entity) = crate::replicate::registered_entity(&physical)
-    {
-        crate::replicate::notify_write(entity);
-    }
     Ok(DbReply {
         rows: Vec::new(),
         affected: u64::try_from(n)?,
     })
 }
 
-fn dbvalue_to_key(v: &DbValue) -> Option<String> {
-    match v {
-        DbValue::Text(s) => Some(s.clone()),
-        DbValue::Int(i) => Some(i.to_string()),
-        DbValue::Real(f) => Some(f.to_string()),
-        DbValue::Bool(b) => Some(if *b { "1" } else { "0" }.to_owned()),
-        DbValue::Null | DbValue::Blob(_) => None,
+fn unwritten(
+    conn: &Connection,
+    spec: &ConsistentTable,
+    column: &str,
+    key: &[Cell],
+) -> Result<Cell> {
+    let declared: Option<Option<String>> = conn
+        .query_row(
+            "SELECT dflt_value FROM pragma_table_info(?1) WHERE name = ?2",
+            rusqlite::params![spec.table, column],
+            |found| found.get(0),
+        )
+        .optional()?;
+    let Some(default) = declared else {
+        return Ok(Cell::Null);
+    };
+    let matches: Vec<String> = spec
+        .key
+        .iter()
+        .enumerate()
+        .map(|(i, key_column)| format!("\"{key_column}\" = ?{}", i + 1))
+        .collect();
+    let stored: Option<rusqlite::types::Value> = conn
+        .query_row(
+            &format!(
+                "SELECT \"{column}\" FROM \"{}\" WHERE {}",
+                spec.table,
+                matches.join(" AND ")
+            ),
+            rusqlite::params_from_iter(key.iter().cloned().map(rusqlite::types::Value::from)),
+            |found| found.get(0),
+        )
+        .optional()?;
+    if let Some(stored) = stored {
+        return Ok(Cell::from(stored));
     }
+    let Some(default) = default else {
+        return Ok(Cell::Null);
+    };
+    let value: rusqlite::types::Value =
+        conn.query_row(&format!("SELECT {default}"), [], |found| found.get(0))?;
+    Ok(Cell::from(value))
 }
 
-fn table_pk_col(conn: &Connection, physical: &str) -> Option<String> {
-    conn.query_row(
-        &format!("SELECT name FROM pragma_table_info('{physical}') WHERE pk = 1 LIMIT 1"),
-        [],
-        |r| r.get::<_, String>(0),
-    )
-    .ok()
+pub(crate) fn consistent_spec(physical: &str) -> Option<&'static ConsistentTable> {
+    ::inventory::iter::<ConsistentTable>().find(|spec| spec.table == physical)
+}
+
+fn cell_of(value: &DbValue) -> Cell {
+    Cell::from(to_sql(value))
+}
+
+fn is_local(spec: &ConsistentTable, column: &str) -> bool {
+    spec.local
+        .is_some_and(|local| local.columns.contains(&column))
+}
+
+fn single_key(spec: &ConsistentTable, key_col: &str) -> Result<()> {
+    if spec.key != [key_col] {
+        bail!(
+            "`{}` is keyed by ({}), not `{key_col}`",
+            spec.table,
+            spec.key.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn propose(
+    conn: &Connection,
+    spec: &ConsistentTable,
+    op: RowOp,
+    key: &[Cell],
+    row: &DbRow,
+) -> Result<DbReply> {
+    if let Some(column) = row
+        .keys()
+        .find(|column| !spec.columns.contains(&column.as_str()) && !is_local(spec, column))
+    {
+        bail!("`{}` has no column `{column}`", spec.table);
+    }
+    let outcome = crate::consistent::write_one(TableOp {
+        table: spec.table.to_owned(),
+        op,
+    })?;
+    let affected = match outcome {
+        WriteOutcome::Applied => 1,
+        WriteOutcome::Missing => 0,
+        WriteOutcome::Conflict | WriteOutcome::Rejected => {
+            bail!("write to `{}` was refused: {outcome:?}", spec.table)
+        }
+    };
+    let local: Vec<(&String, &DbValue)> = row
+        .iter()
+        .filter(|(column, _)| is_local(spec, column))
+        .collect();
+    if affected > 0 && !local.is_empty() {
+        let sets: Vec<String> = local
+            .iter()
+            .enumerate()
+            .map(|(i, (column, _))| format!("\"{column}\" = ?{}", i + 1))
+            .collect();
+        let matches: Vec<String> = spec
+            .key
+            .iter()
+            .enumerate()
+            .map(|(i, column)| format!("\"{column}\" = ?{}", local.len() + i + 1))
+            .collect();
+        let vals = local
+            .iter()
+            .map(|(_, value)| to_sql(value))
+            .chain(key.iter().cloned().map(rusqlite::types::Value::from));
+        conn.execute(
+            &format!(
+                "UPDATE \"{}\" SET {} WHERE {}",
+                spec.table,
+                sets.join(", "),
+                matches.join(" AND ")
+            ),
+            rusqlite::params_from_iter(vals),
+        )?;
+    }
+    Ok(DbReply {
+        rows: Vec::new(),
+        affected,
+    })
 }
 
 pub fn exec_db_op(conn: &Connection, op: &DbOp) -> Result<DbReply> {
@@ -905,27 +1038,16 @@ fn get_rows(conn: &Connection, physical: &str, key_col: &str, key: &str) -> Resu
 
 fn delete_row(conn: &Connection, physical: &str, key_col: &str, key: &str) -> Result<DbReply> {
     validate_ident("column", key_col)?;
+    if let Some(spec) = consistent_spec(physical) {
+        single_key(spec, key_col)?;
+        let key = vec![Cell::Text(key.to_owned())];
+        let op = RowOp::Delete { key: key.clone() };
+        return propose(conn, spec, op, &key, &DbRow::new());
+    }
     let n = conn.execute(
         &format!("DELETE FROM \"{physical}\" WHERE \"{key_col}\" = ?1"),
         rusqlite::params![key],
     )?;
-    if n > 0
-        && crate::replicate::is_registered(physical)
-        && let Err(e) = crate::replication_ops::note_delete(
-            conn,
-            physical,
-            key_col,
-            key,
-            utils::time::now_millis_since_epoch(),
-        )
-    {
-        tracing::warn!("[replication_ops] note_delete {physical} failed: {e}");
-    }
-    if n > 0
-        && let Some(entity) = crate::replicate::registered_entity(physical)
-    {
-        crate::replicate::notify_write(entity);
-    }
     Ok(DbReply {
         rows: Vec::new(),
         affected: u64::try_from(n)?,
@@ -967,23 +1089,7 @@ mod exec_db_op_tests {
     }
 
     fn setup_endpoints() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE endpoints (
-                id             TEXT PRIMARY KEY,
-                provider       TEXT NOT NULL,
-                name           TEXT NOT NULL,
-                routes         TEXT NOT NULL DEFAULT '[]',
-                enabled        INTEGER NOT NULL DEFAULT 1,
-                auth_principal TEXT,
-                insecure       INTEGER,
-                created_at     TEXT,
-                updated_at     INTEGER,
-                UNIQUE(provider, name)
-            )",
-        )
-        .unwrap();
-        conn
+        crate::testing::test_conn().unwrap()
     }
 
     fn endpoints_row(id: &str, provider: &str, name: &str) -> DbRow {
@@ -1323,58 +1429,90 @@ mod exec_db_op_tests {
         assert_eq!(list_endpoints(&conn).rows.len(), 1);
     }
 
-    #[test]
-    fn write_to_registered_table_notifies_its_entity() {
-        let mut rx = crate::replicate::subscribe();
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE endpoints (id TEXT PRIMARY KEY, provider TEXT, name TEXT)",
-        )
-        .unwrap();
-        let mut r = DbRow::new();
-        r.insert("id".into(), DbValue::Text("e1".into()));
-        r.insert("provider".into(), DbValue::Text("p".into()));
-        r.insert("name".into(), DbValue::Text("n".into()));
-        exec_db_op(
-            &conn,
-            &DbOp::Insert {
-                namespace: String::new(),
-                table: "endpoints".into(),
-                row: r,
-            },
-        )
-        .unwrap();
-        let mut saw_endpoints = false;
-        while let Ok(ent) = rx.try_recv() {
-            if ent == "endpoints" {
-                saw_endpoints = true;
-            }
+    const RAFT_NOTES: &str = "plug__raftnotes__notes";
+
+    ::inventory::submit! {
+        ConsistentTable {
+            table: RAFT_NOTES,
+            key: &["name"],
+            columns: &["name", "body"],
+            mutable: &["body"],
+            unique: &[],
+            local: Some(crate::consistent::LocalColumns {
+                table: RAFT_NOTES,
+                columns: &["seen"],
+            }),
+            on_apply: None,
+            verify: None,
+            admit: None,
+            delete: crate::consistent::DeletePolicy::Verified,
+            expires: None,
+            node_only_read: false,
         }
-        assert!(
-            saw_endpoints,
-            "write to a registered table must notify_write its entity"
-        );
+    }
+
+    fn note(name: &str, body: &str) -> DbRow {
+        let mut r = DbRow::new();
+        r.insert("name".into(), DbValue::Text(name.into()));
+        r.insert("body".into(), DbValue::Text(body.into()));
+        r
+    }
+
+    fn notes_op(op: &DbOp) -> Result<DbReply> {
+        crate::pool::with_pooled_or_open(|conn| exec_db_op(conn, op))
     }
 
     #[test]
-    fn write_to_unregistered_table_does_not_notify() {
-        let mut rx = crate::replicate::subscribe();
-        let conn = setup();
-        exec_db_op(
-            &conn,
-            &DbOp::Insert {
-                namespace: String::new(),
-                table: "proxmox_endpoints".into(),
-                row: row("node-13", "https://x", true),
-            },
-        )
-        .unwrap();
-        while let Ok(ent) = rx.try_recv() {
-            assert_ne!(
-                ent, "proxmox_endpoints",
-                "unregistered table must not notify"
-            );
-        }
+    fn writes_to_a_consistent_plugin_table_go_through_raft() {
+        crate::consistent::testing::solo();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        let setup = crate::open_unencrypted(&path).unwrap();
+        setup
+            .execute_batch(&format!(
+                "CREATE TABLE {RAFT_NOTES} (name TEXT PRIMARY KEY, body TEXT, seen INTEGER)"
+            ))
+            .unwrap();
+        drop(setup);
+        crate::with_thread_db_path(&path, || {
+            let insert = |row| DbOp::Insert {
+                namespace: "raftnotes".into(),
+                table: "notes".into(),
+                row,
+            };
+            assert_eq!(notes_op(&insert(note("a", "one"))).unwrap().affected, 1);
+            assert!(notes_op(&insert(note("a", "dup"))).is_err());
+            let mut update = note("a", "two");
+            update.insert("seen".into(), DbValue::Int(1));
+            let updated = notes_op(&DbOp::Update {
+                namespace: "raftnotes".into(),
+                table: "notes".into(),
+                key_col: "name".into(),
+                row: update,
+            })
+            .unwrap();
+            assert_eq!(updated.affected, 1);
+            let got = notes_op(&DbOp::Get {
+                namespace: "raftnotes".into(),
+                table: "notes".into(),
+                key_col: "name".into(),
+                key: "a".into(),
+            })
+            .unwrap();
+            assert_eq!(got.rows[0].get("body"), Some(&DbValue::Text("two".into())));
+            assert_eq!(got.rows[0].get("seen"), Some(&DbValue::Int(1)));
+            let mut stray = note("b", "x");
+            stray.insert("nope".into(), DbValue::Int(1));
+            assert!(notes_op(&insert(stray)).is_err());
+            let delete = || DbOp::Delete {
+                namespace: "raftnotes".into(),
+                table: "notes".into(),
+                key_col: "name".into(),
+                key: "a".into(),
+            };
+            assert_eq!(notes_op(&delete()).unwrap().affected, 1);
+            assert_eq!(notes_op(&delete()).unwrap().affected, 0);
+        });
     }
 
     #[test]

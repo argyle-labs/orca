@@ -398,14 +398,6 @@ fn find_catalog_entry(
         })
 }
 
-fn catalog_repo_url(catalog: &[CatalogEntry], name: &str) -> Result<String> {
-    catalog
-        .iter()
-        .find(|e| e.name == name)
-        .map(|e| e.repo_url.clone())
-        .ok_or_else(|| anyhow::anyhow!("plugin '{name}' is not in this host's plugin catalog"))
-}
-
 #[must_use]
 pub fn install_dir_in(home: &Path) -> PathBuf {
     home.join(contract::config::APP_PLUGINS_SUBDIR)
@@ -509,6 +501,7 @@ fn purge_plugin_data(conn: &db::Conn, software: &str) -> Result<()> {
     if db::plugin_tables::validate_principal(software).is_ok() {
         db::plugin_tables::drop_namespace(&tx, software)?;
     }
+    db::plugin_store::purge(&tx, software)?;
     secrets::revoke_holder(&tx, software)?;
     db::plugin_installs::delete(&tx, db::plugin_installs::LOCAL_SYSTEM, software)?;
     tx.commit()?;
@@ -715,24 +708,36 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
     let Some(schema) = &report.declared_schema else {
         return;
     };
+    if let Some(instance_config) = &schema.instance_config {
+        register_instance_schema(&report.software, instance_config);
+    }
     if schema.tables.is_empty() {
         return;
     }
-    let conn = match db::open_default() {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(plugin = %report.software, error = %format!("{e:#}"),
-                "could not open db to apply plugin schema");
-            return;
+    let applied = db::pool::Db::process().write(|conn| {
+        Ok(
+            db::plugin_tables::apply_decl(conn, &report.software, schema).map(|reports| {
+                (
+                    reports.len(),
+                    secrets::plugin_columns::migrate_secret_columns(
+                        &report.software,
+                        schema,
+                        false,
+                    ),
+                )
+            }),
+        )
+    });
+    let migrated = match applied.and_then(|r| r) {
+        Ok((tables, migrated)) => {
+            tracing::info!(
+                plugin = %report.software,
+                namespace = %schema.namespace,
+                tables,
+                "applied plugin-declared SQL schema"
+            );
+            migrated
         }
-    };
-    match db::plugin_tables::apply_decl(&conn, &report.software, schema) {
-        Ok(reports) => tracing::info!(
-            plugin = %report.software,
-            namespace = %schema.namespace,
-            tables = reports.len(),
-            "applied plugin-declared SQL schema"
-        ),
         Err(e) => {
             tracing::warn!(
                 plugin = %report.software,
@@ -741,8 +746,8 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
             );
             return;
         }
-    }
-    match secrets::plugin_columns::migrate_secret_columns(&conn, &report.software, schema, false) {
+    };
+    match migrated {
         Ok(m) if m.moved + m.already_stored + m.skipped > 0 => tracing::info!(
             plugin = %report.software,
             moved = m.moved,
@@ -757,6 +762,22 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
             error = %format!("{e:#}"),
             "plugin secret column migration failed"
         ),
+    }
+}
+
+fn register_instance_schema(plugin: &str, schema_json: &str) {
+    let registered = db::pool::Db::process().write(|conn| {
+        db::config_store::register_schema(
+            conn,
+            &crate::instances::schema_noun(plugin),
+            schema_json,
+            &[],
+            contract::config_format::RequiredAuthority::Admin,
+        )
+    });
+    if let Err(e) = registered {
+        tracing::warn!(plugin = %plugin, error = %format!("{e:#}"),
+            "could not register the plugin's instance config schema");
     }
 }
 
@@ -917,9 +938,9 @@ fn raise_load_failure(software: &str, error: &PluginLoadError) {
 
 fn raise_plugin_finding(software: &str, code: &str, detail: &str, steps: &contract::ManualSteps) {
     let dedup_key = format!("{code}:{software}");
-    let raised = db::open_default().and_then(|conn| {
+    let raised = db::pool::Db::process().write(|conn| {
         db::action_items::raise(
-            &conn,
+            conn,
             db::action_items::Raise {
                 dedup_key: &dedup_key,
                 tool: UPDATE_TOOL,
@@ -1322,9 +1343,8 @@ async fn install_catalog_artifact(
             entry.target_software
         );
     }
-    db::pool::with_pooled_or_open(|c| {
-        db::plugins::refuse_undotted_secret_collision(c, &entry.target_software)
-    })?;
+    db::pool::Db::process()
+        .read(|c| db::plugins::refuse_undotted_secret_collision(c, &entry.target_software))?;
     let fetched =
         fetch_catalog_plugin(&entry, request.version, prereleases, request.unsigned, ctx).await?;
     if !request.pinned.is_empty() && request.version.is_none() {
@@ -1892,16 +1912,9 @@ async fn update_one(
     aliases = camel,
     args,
     verbatim,
-    no_clone,
-    description = "Args for [`plugin_serve_asset`].",
+    description = "Which release asset of a plugin to fetch.",
 )]
-pub struct PluginServeAssetArgs {
-    #[arg(long)]
-    #[orca(description = "Plugin name (also its `target_software` and release-asset prefix).")]
-    pub name: String,
-    #[arg(long)]
-    #[orca(description = "Ignored: the holder resolves the repo from its own catalog by `name`.")]
-    pub repo_url: String,
+pub struct PluginFileRequest {
     #[arg(long)]
     #[orca(
         description = "Rust target triple of the REQUESTER (e.g. `x86_64-unknown-linux-musl`). The holder may be a different arch, so the caller MUST specify the asset it needs."
@@ -1923,45 +1936,48 @@ pub struct PluginServeAssetArgs {
     aliases = camel,
     default,
     verbatim,
-    no_clone,
-    description = "Result of [`plugin_serve_asset`]. `asset_b64` is base64-STANDARD of the raw plugin executable; `sha256` is the hex digest the holder verified (callers MUST re-verify after decode before installing).",
+    description = "A plugin release asset fetched by the holder. `asset_b64` is base64-STANDARD of the raw executable; callers MUST re-verify `sha256` after decode before installing.",
 )]
-pub struct PluginServeAssetOutput {
+pub struct PluginAsset {
     pub asset_b64: String,
+    pub size: u64,
     pub sha256: String,
     pub version: String,
     #[orca(
         optional,
-        description = "The release's `<asset>.minisig`, unchecked by the holder; the caller verifies it before installing. Absent from older holders."
+        description = "The release's `<asset>.minisig`, unchecked by the holder; the caller verifies it before installing."
     )]
     pub minisig: Option<String>,
 }
 
-#[orca::tool(
-    id = "38b2ecf7-9e53-7898-ba43-32ca7430878b",
-    domain = "plugin",
-    verb = "serve_asset",
-    remote_admin = true,
-    description = "Serve a plugin release asset from GitHub on behalf of a peer that lacks the `github_token` secret. Fetches the asset for the requested `target` using the holder's own token, then returns the verified bytes base64-encoded."
-)]
-async fn plugin_serve_asset(
-    args: PluginServeAssetArgs,
+pub(crate) async fn plugin_file(
+    id: utils::id::Id,
+    request: PluginFileRequest,
     ctx: &ToolCtx,
-) -> Result<PluginServeAssetOutput> {
-    let repo_url = catalog_repo_url(&catalog_resolved(ctx).await, &args.name)?;
+) -> Result<PluginAsset> {
+    let mut named = None;
+    for entry in catalog_resolved(ctx).await {
+        if db::stable_ids::derived(crate::plugins::KIND, &entry.name)? == id {
+            named = Some(entry);
+            break;
+        }
+    }
+    let entry = named
+        .with_context(|| format!("no plugin in this host's plugin catalog has the id `{id}`"))?;
     let fetched = crate::plugin_fetch::fetch_for_target(
         crate::plugin_fetch::PluginSource {
-            name: &args.name,
-            repo_url: &repo_url,
-            version: args.version.as_deref(),
-            prereleases: crate::plugin_fetch::Prereleases::included(args.prerelease),
+            name: &entry.name,
+            repo_url: &entry.repo_url,
+            version: request.version.as_deref(),
+            prereleases: crate::plugin_fetch::Prereleases::included(request.prerelease),
             env: &ctx.config.env,
         },
-        &args.target,
+        &request.target,
     )
     .await?;
-    Ok(PluginServeAssetOutput {
+    Ok(PluginAsset {
         asset_b64: utils::encoding::base64_encode(&fetched.bytes),
+        size: u64::try_from(fetched.bytes.len())?,
         sha256: fetched.sha256,
         version: fetched.version,
         minisig: fetched.minisig,
@@ -1980,8 +1996,8 @@ async fn delegate_plugin_fetch(
         bail!("this daemon has no baked build target; cannot delegate a plugin fetch");
     }
 
-    let conn = db::open_default().context("open orca.db for peer enumeration")?;
-    let candidates: Vec<db::mesh::peerdb::PeerRow> = db::mesh::peerdb::list_peers(&conn)
+    let candidates: Vec<db::mesh::peerdb::PeerRow> = db::pool::Db::process()
+        .read(db::mesh::peerdb::list_peers)
         .context("list paired peers")?
         .into_iter()
         .filter(|p| p.departed_at.is_none())
@@ -1995,15 +2011,23 @@ async fn delegate_plugin_fetch(
 
     let mut errs: Vec<String> = Vec::new();
     for peer in &candidates {
-        let args = PluginServeAssetArgs {
-            name: entry.target_software.clone(),
-            repo_url: entry.repo_url.clone(),
-            target: target.clone(),
-            version: version.map(str::to_owned),
-            prerelease: prereleases == crate::plugin_fetch::Prereleases::Include,
+        let args = orca::tool_registry::resource::SubGetArgs {
+            key: crate::plugins::PluginKey {
+                id: db::stable_ids::derived(crate::plugins::KIND, &entry.target_software)?,
+            },
+            query: PluginFileRequest {
+                target: target.clone(),
+                version: version.map(str::to_owned),
+                prerelease: prereleases == crate::plugin_fetch::Prereleases::Include,
+            },
         };
-        let peered = ctx.clone().with_peer(peer.peer_id.clone());
-        let out = match plugin_serve_asset(args, &peered).await {
+        let fetched = orca::tool_registry::cli::exec_remote::<crate::plugins::PluginFileFetch>(
+            &peer.peer_id,
+            args,
+            ctx,
+        )
+        .await;
+        let out = match fetched {
             Ok(o) => o,
             Err(e) => {
                 errs.push(format!("{}: {e}", peer.peer_hostname));
@@ -2521,8 +2545,9 @@ mod tests {
         let json = serde_json::to_value(&rows[0]).unwrap();
         assert!(json["loadError"]["reason"].is_string(), "{json}");
 
-        let conn = db::open_default().unwrap();
-        let items = db::action_items::list(&conn, None).unwrap();
+        let items = db::pool::Db::process()
+            .read(|conn| db::action_items::list(conn, None))
+            .unwrap();
         assert!(
             items
                 .iter()
@@ -2883,79 +2908,28 @@ mod tests {
     }
 
     #[test]
-    fn serve_asset_args_omits_absent_version() {
-        let args = PluginServeAssetArgs {
-            name: "sonarr".to_owned(),
-            repo_url: "https://github.com/argyle-labs/sonarr".to_owned(),
-            target: "x86_64-unknown-linux-musl".to_owned(),
-            version: None,
-            prerelease: false,
-        };
-        let json = serde_json::to_string(&args).unwrap();
-        assert!(!json.contains("version"), "absent version omitted: {json}");
-        assert!(json.contains("\"prerelease\":false"), "{json}");
-    }
-
-    #[test]
-    fn serve_asset_args_includes_present_version() {
-        let args = PluginServeAssetArgs {
-            name: "sonarr".to_owned(),
-            repo_url: "https://github.com/argyle-labs/sonarr".to_owned(),
-            target: "aarch64-apple-darwin".to_owned(),
-            version: Some("0.1.1-rc.2".to_owned()),
-            prerelease: true,
-        };
-        let json = serde_json::to_string(&args).unwrap();
-        assert!(json.contains("\"version\":\"0.1.1-rc.2\""), "{json}");
-        assert!(json.contains("\"prerelease\":true"), "{json}");
-    }
-
-    #[test]
-    fn serve_asset_output_default_and_serde() {
-        let def = PluginServeAssetOutput::default();
-        assert!(def.asset_b64.is_empty());
-        assert!(def.sha256.is_empty());
-        assert!(def.version.is_empty());
-
-        let out = PluginServeAssetOutput {
-            minisig: None,
-            asset_b64: "YWJj".to_owned(),
-            sha256: "deadbeef".to_owned(),
-            version: "0.2.0".to_owned(),
-        };
-        let json = serde_json::to_string(&out).unwrap();
-        assert!(json.contains("\"sha256\":\"deadbeef\""), "{json}");
-        assert!(json.contains("\"version\":\"0.2.0\""), "{json}");
-    }
-
-    #[test]
-    fn serve_asset_args_and_output_are_sent_snake_case() {
-        let args = PluginServeAssetArgs {
-            name: "sonarr".into(),
-            repo_url: "https://github.com/argyle-labs/sonarr".into(),
+    fn plugin_file_request_and_file_are_sent_snake_case() {
+        let request = PluginFileRequest {
             target: "x86_64-unknown-linux-musl".into(),
             version: None,
             prerelease: false,
         };
-        let v = serde_json::to_value(&args).unwrap();
-        assert_eq!(
-            v["repo_url"], "https://github.com/argyle-labs/sonarr",
-            "{v}"
-        );
-        let out = PluginServeAssetOutput {
-            minisig: None,
+        let v = serde_json::to_value(&request).unwrap();
+        assert!(v.get("version").is_none(), "{v}");
+        assert_eq!(v["prerelease"], false, "{v}");
+        let file = PluginAsset {
             asset_b64: "YWJj".into(),
+            size: 3,
             sha256: "x".into(),
             version: "1".into(),
+            minisig: None,
         };
-        let v = serde_json::to_value(&out).unwrap();
+        let v = serde_json::to_value(&file).unwrap();
         assert_eq!(v["asset_b64"], "YWJj", "{v}");
-        let camel: PluginServeAssetArgs =
-            serde_json::from_str(r#"{"name":"a","repoUrl":"https://github.com/x/a","target":"t"}"#)
+        assert_eq!(v["size"], 3, "{v}");
+        let camel: PluginAsset =
+            serde_json::from_str(r#"{"assetB64":"YWJj","size":3,"sha256":"x","version":"1"}"#)
                 .unwrap();
-        assert_eq!(camel.repo_url, "https://github.com/x/a");
-        let camel: PluginServeAssetOutput =
-            serde_json::from_str(r#"{"assetB64":"YWJj","sha256":"x","version":"1"}"#).unwrap();
         assert_eq!(camel.asset_b64, "YWJj");
     }
 
@@ -3000,12 +2974,13 @@ mod tests {
         seed_catalog(&ctx, vec![entry("collide-xyz", "available")]);
         let dbf = tempfile::NamedTempFile::new().unwrap();
         db::with_db_path(dbf.path().to_path_buf(), async move {
-            db::open_default()
-                .unwrap()
-                .execute(
-                    "INSERT INTO secrets (name, backend) VALUES ('collide-xyz', 'env')",
-                    [],
-                )
+            db::pool::Db::process()
+                .write(|conn| {
+                    Ok(conn.execute(
+                        "INSERT INTO secrets (name, backend) VALUES ('collide-xyz', 'env')",
+                        [],
+                    )?)
+                })
                 .unwrap();
             let err = install_from_catalog(catalog_request("collide-xyz"), &ctx)
                 .await
@@ -3054,25 +3029,14 @@ mod tests {
         assert!(find_catalog_entry(Vec::new(), "../nut", true).is_none());
     }
 
-    #[test]
-    fn serve_asset_repo_comes_from_the_catalog_by_name() {
-        let catalog = vec![entry("sonarr", "available")];
-        assert_eq!(
-            catalog_repo_url(&catalog, "sonarr").unwrap(),
-            "https://github.com/argyle-labs/sonarr"
-        );
-        assert!(catalog_repo_url(&catalog, "evil").is_err());
-    }
-
     #[tokio::test]
-    async fn serve_asset_ignores_a_caller_supplied_repo() {
+    async fn plugin_file_refuses_a_plugin_outside_the_catalog() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(&ctx, vec![entry("sonarr", "available")]);
-        let Err(err) = plugin_serve_asset(
-            PluginServeAssetArgs {
-                name: "evil".into(),
-                repo_url: "https://attacker.example/evil".into(),
+        let Err(err) = plugin_file(
+            db::stable_ids::derived(crate::plugins::KIND, "evil").unwrap(),
+            PluginFileRequest {
                 target: "x86_64-unknown-linux-musl".into(),
                 version: None,
                 prerelease: false,
@@ -3081,11 +3045,11 @@ mod tests {
         )
         .await
         else {
-            panic!("serve_asset fetched a repo outside the catalog");
+            panic!("plugin_file fetched a plugin outside the catalog");
         };
         assert!(
             err.to_string()
-                .contains("not in this host's plugin catalog"),
+                .contains("no plugin in this host's plugin catalog has the id"),
             "{err}"
         );
     }
@@ -3277,6 +3241,79 @@ mod tests {
         .await;
     }
 
+    struct TokenHolder {
+        asset: Vec<u8>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl RemoteExec for TokenHolder {
+        async fn exec(
+            &self,
+            _peer: &str,
+            tool: &str,
+            args: utils::json::JsonRpcValue,
+            _origin: contract::RemoteCallOrigin,
+        ) -> Result<utils::json::JsonRpcValue> {
+            use contract::OrcaToolDef;
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(tool, <crate::plugins::PluginFileFetch as OrcaToolDef>::NAME);
+            let sonarr = db::stable_ids::derived(crate::plugins::KIND, "sonarr")?;
+            assert_eq!(args["id"], serde_json::json!(sonarr), "{args}");
+            Ok(serde_json::to_value(PluginAsset {
+                asset_b64: utils::encoding::base64_encode(&self.asset),
+                size: u64::try_from(self.asset.len())?,
+                sha256: utils::hash::sha256_hex(&self.asset),
+                version: "0.1.0".into(),
+                minisig: None,
+            })?)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tokenless_member_installs_through_a_peers_plugin_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = guard_ctx(&tmp);
+        let asset = b"plugin-bytes".to_vec();
+        let holder = Arc::new(TokenHolder {
+            asset: asset.clone(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let transport: Arc<dyn RemoteExec> = Arc::<TokenHolder>::clone(&holder);
+        ctx.register_service(transport);
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let peer_id = utils::id::new();
+            db::pool::Db::process()
+                .write(|conn| {
+                    db::mesh::peerdb::upsert_peer(
+                        conn,
+                        db::mesh::peerdb::PeerEndpoint {
+                            peer_id: &peer_id,
+                            hostname: "token-holder",
+                            addr: "10.0.0.12",
+                            port: 9443,
+                        },
+                        None,
+                        "",
+                    )
+                })
+                .expect("upsert peer");
+            let fetched = delegate_plugin_fetch(
+                &entry("sonarr", "available"),
+                None,
+                crate::plugin_fetch::Prereleases::Exclude,
+                crate::plugin_fetch::Unsigned::Allow,
+                &ctx,
+            )
+            .await
+            .expect("a peer holding the token serves the asset");
+            assert_eq!(fetched.bytes, asset);
+            assert_eq!(fetched.version, "0.1.0");
+            assert_eq!(holder.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        })
+        .await;
+    }
+
     #[test]
     #[cfg(unix)]
     fn scan_and_load_ignores_non_executable_dir_contents() {
@@ -3301,21 +3338,21 @@ mod tests {
         let db_path = tmp.path().join("orca.db");
         db::with_db_path(db_path, async {
             let peer_id = utils::id::new();
-            {
-                let conn = db::open_default().expect("open pinned orca.db");
-                db::mesh::peerdb::upsert_peer(
-                    &conn,
-                    db::mesh::peerdb::PeerEndpoint {
-                        peer_id: &peer_id,
-                        hostname: "member-host",
-                        addr: "10.0.0.11",
-                        port: 9443,
-                    },
-                    None,
-                    "",
-                )
+            db::pool::Db::process()
+                .write(|conn| {
+                    db::mesh::peerdb::upsert_peer(
+                        conn,
+                        db::mesh::peerdb::PeerEndpoint {
+                            peer_id: &peer_id,
+                            hostname: "member-host",
+                            addr: "10.0.0.11",
+                            port: 9443,
+                        },
+                        None,
+                        "",
+                    )
+                })
                 .expect("upsert peer");
-            }
 
             let entry = entry("sonarr", "available");
             let Err(err) = delegate_plugin_fetch(
@@ -3353,6 +3390,7 @@ mod tests {
 
     fn one_table_schema(namespace: &str, table: &str) -> plugin_toolkit::abi::SchemaDecl {
         plugin_toolkit::abi::SchemaDecl {
+            instance_config: None,
             namespace: namespace.to_owned(),
             tables: vec![plugin_toolkit::abi::TableDef {
                 table: table.to_owned(),
@@ -3379,15 +3417,17 @@ mod tests {
             let report = report_with_schema("covns", Some(one_table_schema("covns", "widgets")));
             apply_plugin_schema(&report);
 
-            let conn = db::open_default().expect("open pinned db");
-            let reply = db::plugin_tables::exec_db_op(
-                &conn,
-                &plugin_toolkit::abi::DbOp::List {
-                    namespace: "covns".to_owned(),
-                    table: "widgets".to_owned(),
-                },
-            )
-            .expect("declared table must exist after apply");
+            let reply = db::pool::Db::process()
+                .read(|conn| {
+                    db::plugin_tables::exec_db_op(
+                        conn,
+                        &plugin_toolkit::abi::DbOp::List {
+                            namespace: "covns".to_owned(),
+                            table: "widgets".to_owned(),
+                        },
+                    )
+                })
+                .expect("declared table must exist after apply");
             assert!(
                 reply.rows.is_empty(),
                 "a freshly materialized table holds no rows"
@@ -3405,14 +3445,15 @@ mod tests {
                 Some(one_table_schema("victim", "widgets")),
             ));
 
-            let conn = db::open_default().expect("open pinned db");
-            let n: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'plug\\_\\_%' ESCAPE '\\'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+            let n: i64 = db::pool::Db::process()
+                .read(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'plug\\_\\_%' ESCAPE '\\'",
+                        [],
+                        |r| r.get(0),
+                    )?)
+                })
+                .unwrap();
             assert_eq!(n, 0);
         });
     }
@@ -3425,14 +3466,15 @@ mod tests {
         db::with_thread_db_path(&tmp.path().join("orca.db"), || {
             apply_plugin_schema(&report_with_schema("covempty", None));
 
-            let conn = db::open_default().expect("open pinned db");
-            let plugin_tables: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'plug\\_\\_%' ESCAPE '\\'",
-                [],
-                |r| r.get(0),
-            )
-            .expect("count plug__ tables");
+            let plugin_tables: i64 = db::pool::Db::process()
+                .read(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'plug\\_\\_%' ESCAPE '\\'",
+                        [],
+                        |r| r.get(0),
+                    )?)
+                })
+                .expect("count plug__ tables");
             assert_eq!(
                 plugin_tables, 0,
                 "empty declaration must materialize no plugin tables"
@@ -3588,6 +3630,23 @@ mod tests {
         assert_discovered(resolves).await;
     }
 
+    fn churn(
+        conn: &db::Conn,
+        writing: &std::sync::atomic::AtomicBool,
+        started: &std::sync::mpsc::Sender<()>,
+    ) -> Result<i64> {
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS churn (n INTEGER)")?;
+        let insert = |n: i64| conn.execute("INSERT INTO churn (n) VALUES (?1)", [n]);
+        insert(0)?;
+        started.send(()).unwrap();
+        let mut writes: i64 = 1;
+        while writing.load(std::sync::atomic::Ordering::Acquire) {
+            insert(writes)?;
+            writes += 1;
+        }
+        Ok(writes)
+    }
+
     fn spawn_db_writer(
         db_path: PathBuf,
         writing: Arc<std::sync::atomic::AtomicBool>,
@@ -3595,21 +3654,9 @@ mod tests {
     ) -> std::thread::JoinHandle<i64> {
         std::thread::spawn(move || {
             db::with_thread_db_path(&db_path, || {
-                let conn = db::open_default().unwrap();
-                conn.execute_batch("CREATE TABLE IF NOT EXISTS churn (n INTEGER)")
-                    .unwrap();
-                let insert = |n: i64| {
-                    conn.execute("INSERT INTO churn (n) VALUES (?1)", [n])
-                        .unwrap();
-                };
-                insert(0);
-                started.send(()).unwrap();
-                let mut writes: i64 = 1;
-                while writing.load(std::sync::atomic::Ordering::Acquire) {
-                    insert(writes);
-                    writes += 1;
-                }
-                writes
+                db::pool::Db::process()
+                    .write(|conn| churn(conn, &writing, &started))
+                    .unwrap()
             })
         })
     }

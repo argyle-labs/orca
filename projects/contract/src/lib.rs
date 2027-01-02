@@ -107,12 +107,14 @@ pub mod patch;
 pub mod refusal;
 pub mod remediation;
 pub mod resource;
+pub mod view;
 pub use remediation::{
     ACTION_REQUIRED_FIELD, ActionItem, ActionState, Blocked, Completion, CompletionInput,
     FollowUpCall, ManualStep, ManualSteps, MissingAccess, Remediation, Remedy, SaveTarget,
 };
 pub mod plan;
 pub mod risk;
+pub mod rules;
 pub use risk::Risk;
 
 pub use utils::extension::*;
@@ -204,7 +206,7 @@ pub mod roles;
 mod tool;
 
 pub use cluster_roster::{AggregateClusterRoster, ClusterEntry, ClusterNode, ClusterRoster};
-pub use ctx::{Outgoing, ToolCtx};
+pub use ctx::{Outgoing, PluginPrincipal, ToolCtx};
 pub use remote::{CallerIdentity, InPersonSession, PeerRef, RemoteCallOrigin, RemoteExec};
 pub use tool::OrcaTool;
 
@@ -213,18 +215,19 @@ pub mod tz;
 pub use topology::TopologyClaim;
 
 pub mod host_facts;
-pub use host_facts::{HostFacts, HostFactsProvider};
+pub use host_facts::{HostFacts, HostFactsProvider, MountUsage};
 
 pub mod secret_arg;
 pub use secret_arg::{SecretRefArg, SecretRefResolver};
 pub mod secrets_backend;
+pub mod tool_domain;
 pub use secrets_backend::SecretsBackend;
 
 pub mod service_identity;
 pub use service_identity::{ServicePrimitive, ServiceRegistration};
 
 pub mod diagnostics;
-pub use diagnostics::{DelegatedRepair, Finding, RepairOutcome, RepairSpec, Severity};
+pub use diagnostics::{Finding, Severity};
 
 pub mod guest_exec;
 pub use guest_exec::{ExecOutput, ExecRequest, GuestExec, GuestRef, WriteFileRequest};
@@ -254,6 +257,8 @@ pub use template_kind::{
 
 pub mod agent_host;
 pub mod change_host;
+pub mod download;
+pub mod forge;
 pub mod host_reclaim;
 pub mod host_registry;
 pub mod model_backend;
@@ -266,14 +271,20 @@ pub mod vpn;
 
 pub mod area;
 pub mod automation;
+pub mod cert;
 pub mod device;
+pub mod dns;
 pub mod network;
 pub mod provider_registry;
+pub mod proxy;
 pub mod route;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
 pub mod app_logs;
+pub mod registry;
+pub mod schedule;
+pub mod task;
 pub mod ups;
 pub use ups::{UpsConfig, UpsConfigOutcome, UpsProvider, UpsState};
 

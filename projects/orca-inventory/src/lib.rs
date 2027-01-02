@@ -3,6 +3,7 @@ use mesh::{MeshInstance, collect_mesh_instances, match_clusters_instances};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub mod device;
+pub mod hardening_verbs;
 pub mod workload;
 
 #[orca::object(verbatim)]
@@ -1747,33 +1748,23 @@ mod tests {
     #[test]
     fn topology_reads_stack_ids_without_writing() {
         let dir = tempfile::tempdir().unwrap();
-        db::with_thread_db_path(&dir.path().join("orca.db"), || {
-            let conn = db::open_default().unwrap();
-            db::schema_fragments::apply_fragments(&conn).unwrap();
-            let rows = || -> i64 {
-                conn.query_row(
-                    "SELECT (SELECT COUNT(*) FROM unit_identities) + (SELECT COUNT(*) FROM claim_identity)",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap()
-            };
+        db::with_fragment_db(&dir.path().join("orca.db"), || {
+            let key = "host1\u{1f}/opt/stacks/arr";
             let unseen = arr_stack_host(None);
             assert_eq!(
                 pending_cause(&arr_stack(&unseen, &system::unit_identity::lookup)),
                 Some(IdPendingCause::StackNotMinted)
             );
-            assert_eq!(rows(), 0);
-            let minted =
-                system::unit_identity::resolve_or_mint("host1\u{1f}/opt/stacks/arr").unwrap();
-            let before = rows();
+            assert_eq!(system::unit_identity::lookup(key).unwrap(), None);
+            let minted = system::unit_identity::resolve_or_mint(key).unwrap();
             let first = arr_stack(&unseen, &system::unit_identity::lookup);
             assert_eq!(first.identity.id(), Some(&minted));
             let (roots, kids, claims) = build_forest(std::slice::from_ref(&unseen), &[]);
             let tree = bucket_empty(&roots, &kids, &claims);
             assert_eq!(tree[0].roots[0].children[0].id(), Some(minted.as_str()));
-            assert_eq!(rows(), before);
-        });
+            assert_eq!(system::unit_identity::lookup(key).unwrap(), Some(minted));
+        })
+        .unwrap();
     }
 
     #[test]

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 pub use inventory;
 pub use lock::{Lock, LockedColumn, LockedIndex, LockedTable, LockedTrigger};
-pub use plan::{MigrationPlan, TableDeclaration, plan};
+pub(crate) use plan::create_sql;
+pub use plan::{BACKED_UP_FIRST, MigrationPlan, TableDeclaration, plan};
 
 pub const NOW: &str = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))";
 
@@ -15,11 +16,13 @@ pub enum ColumnKind {
     Text,
     Integer,
     Real,
+    Blob,
 }
 
 #[orca::object(no_schema, copy, eq, no_default, rename_all = "kebab-case")]
 pub enum Constraint {
     Key,
+    Auto,
     Unique,
     Index,
 }
@@ -31,6 +34,29 @@ impl ColumnKind {
             Self::Text => "TEXT",
             Self::Integer => "INTEGER",
             Self::Real => "REAL",
+            Self::Blob => "BLOB",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ColumnCheck {
+    OneOf(&'static [&'static str]),
+    NotEmpty,
+}
+
+impl ColumnCheck {
+    #[must_use]
+    pub fn sql(self, column: &str) -> String {
+        match self {
+            Self::OneOf(values) => {
+                let quoted: Vec<String> = values
+                    .iter()
+                    .map(|v| format!("'{}'", v.replace('\'', "''")))
+                    .collect();
+                format!("{column} IN ({})", quoted.join(", "))
+            }
+            Self::NotEmpty => format!("{column} <> ''"),
         }
     }
 }
@@ -38,11 +64,13 @@ impl ColumnKind {
 pub trait Column {
     const KIND: ColumnKind;
     const NULLABLE: bool = false;
+    const CHECK: Option<ColumnCheck> = None;
 }
 
 impl<T: Column> Column for Option<T> {
     const KIND: ColumnKind = T::KIND;
     const NULLABLE: bool = true;
+    const CHECK: Option<ColumnCheck> = T::CHECK;
 }
 
 macro_rules! columns {
@@ -56,6 +84,7 @@ macro_rules! columns {
 columns!(Text: String, utils::time::Timestamp);
 columns!(Integer: bool, i8, i16, i32, i64, u8, u16, u32, u64);
 columns!(Real: f64);
+columns!(Blob: Vec<u8>);
 
 impl<R> Column for utils::id::Id<R> {
     const KIND: ColumnKind = ColumnKind::Text;
@@ -68,6 +97,8 @@ pub struct ColumnSchema {
     pub nullable: bool,
     pub constraint: Option<Constraint>,
     pub references: Option<&'static TableSchema>,
+    pub cascade: bool,
+    pub check: Option<ColumnCheck>,
     pub default: Option<&'static str>,
     pub was: Option<&'static str>,
 }
@@ -173,6 +204,28 @@ pub fn check_drift(lock: &str) -> anyhow::Result<()> {
         stale.is_empty(),
         "schema.lock disagrees with the declared tables {}: run `orca db migrate --name <change>` and commit the migration and schema.lock",
         stale.join(", ")
+    );
+    Ok(())
+}
+
+pub fn check_migrated(conn: &rusqlite::Connection) -> anyhow::Result<()> {
+    let declared = declarations();
+    let stored = declared.iter().flat_map(|declared| {
+        let columns = declared.table.columns.iter().map(|c| c.name.as_str());
+        columns.map(|column| (declared.name.as_str(), column))
+    });
+    let consistent = inventory::iter::<crate::consistent::ConsistentTable>()
+        .flat_map(|table| table.columns.iter().map(|column| (table.table, *column)));
+    let mut missing = Vec::new();
+    for (table, column) in stored.chain(consistent) {
+        if !crate::schema_fragments::column_exists(conn, table, column)? {
+            missing.push(format!("{table}.{column}"));
+        }
+    }
+    anyhow::ensure!(
+        missing.is_empty(),
+        "no migration creates {}: drop the table from schema.lock, run `orca db migrate --name <change>` and commit the migration and schema.lock",
+        missing.join(", ")
     );
     Ok(())
 }

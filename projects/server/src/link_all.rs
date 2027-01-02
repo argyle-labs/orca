@@ -31,10 +31,11 @@ use ::pki as _;
 use ::plugin_abi as _;
 use ::plugin_proto as _;
 use ::plugin_toolkit as _;
-use ::replicate as _;
+use ::raft_store as _;
 use ::rollout as _;
 use ::secrets as _;
 use ::service as _;
+use ::settings as _;
 use ::spec as _;
 use ::storage as _;
 use ::system as _;
@@ -44,6 +45,7 @@ use ::system_plugins as _;
 use ::system_services as _;
 use ::system_storage as _;
 use ::tool_registry as _;
+use ::topology as _;
 use ::utils as _;
 use ::views as _;
 use ::wire as _;
@@ -68,6 +70,8 @@ pub fn link_all() -> Vec<&'static str> {
         ::contract::template_kind::TemplateKindProviderSeam::link(),
         ::contract::agent_host::AgentHostSeam::link(),
         ::contract::change_host::ChangeHostSeam::link(),
+        ::contract::download::DownloadHostSeam::link(),
+        ::contract::forge::ForgeHostSeam::link(),
         ::contract::host_reclaim::HostReclaimProviderSeam::link(),
         ::contract::model_backend::ModelBackendProviderSeam::link(),
         ::contract::release_host::ReleaseHostSeam::link(),
@@ -75,9 +79,15 @@ pub fn link_all() -> Vec<&'static str> {
         ::contract::security::SecurityScannerSeam::link(),
         ::contract::tunnel::TunnelProviderSeam::link(),
         ::contract::vpn::VpnProviderSeam::link(),
+        ::contract::cert::CertProviderSeam::link(),
+        ::contract::dns::DnsProviderSeam::link(),
         ::contract::network::ItemProviderSeam::link(),
+        ::contract::proxy::ProxyBackendSeam::link(),
         ::contract::route::RouteRealizerSeam::link(),
         ::contract::app_logs::AppLogProviderSeam::link(),
+        ::contract::registry::RegistryHostSeam::link(),
+        ::contract::schedule::ScheduleHostSeam::link(),
+        ::contract::task::TaskHostSeam::link(),
         ::contract::ups::UpsProviderSeam::link(),
         ::contract::web::WebProviderSeam::link(),
         ::contract::subprocess_env::EnvProviderSeam::link(),

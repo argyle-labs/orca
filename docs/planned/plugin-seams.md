@@ -1088,9 +1088,9 @@ Seams: backup, account, task, health observations.
 | `task.detail` | M | task | Detail |  |
 | `host.enroll` | M | account | Create{kind=ServiceToken, grants} | core enrolment composite |
 | `host.revoke` | M | account | Delete |  |
-| `config_backup.detail` | C | backup | `activities` ([gap](../dev/api-cutover-gaps/README.md)) | BackupKindPlugin already registered |
-| `config_restore` | C | backup | `activities` ([gap](../dev/api-cutover-gaps/README.md)) |  |
-| `config_recover` | C | backup | `activities` restore, resume/rollback ([gap](../dev/api-cutover-gaps/README.md)) | interrupted-restore settlement is core txn |
+| `config_backup.detail` | C | backup | `activities` (gap) | BackupKindPlugin already registered |
+| `config_restore` | C | backup | `activities` (gap) |  |
+| `config_recover` | C | backup | `activities` restore, resume/rollback (gap) | interrupted-restore settlement is core txn |
 
 ### opnsense (26)
 

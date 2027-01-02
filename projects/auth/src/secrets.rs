@@ -6,6 +6,7 @@ use contract::resource::{
     SubResourceDecl,
 };
 use contract::{OrcaError, ToolCtx};
+use secrets::vault_policy::{self, ToolDomain};
 use tool_registry::resource::SubResourceAuditStore;
 use utils::BoxFuture;
 use utils::id::Id;
@@ -43,7 +44,7 @@ pub struct SecretAccessGrant {
     filter(name = SecretFilter, description = "Filter secrets."),
     sort(name = SecretSortKey, description = "What a list of secrets is ordered by."),
     resource = "secrets",
-    verbs(list, get, create, patch, delete),
+    verbs(list, get, create, patch, delete, upsert(step_up)),
     sub(reveals = SecretReveal),
 )]
 pub struct OrcaSecret {
@@ -200,15 +201,20 @@ impl std::fmt::Debug for SecretReveal {
     }
 }
 
-pub async fn get_secret(name: &str) -> anyhow::Result<(String, utils::secret::Secret<String>)> {
+pub async fn get_secret(
+    name: &str,
+    caller: Option<&ToolDomain>,
+) -> anyhow::Result<(String, utils::secret::Secret<String>)> {
     let row = db::pool::Db::process()
         .read(|c| secrets::get(c, name))?
         .ok_or_else(|| anyhow!("no secret named '{name}'"))?;
-    let value = match row.backend.as_str() {
-        "inline" => db::pool::Db::process()
-            .read(|c| secrets::read_inline_value(c, &row.name))?
-            .ok_or_else(|| anyhow!("inline secret '{}' has no stored value", row.name))?,
-        _ => contract::secrets_backend::resolve(&row.backend, &row.ref_path).await?,
+    let value = if row.backend == INLINE {
+        db::pool::Db::process()
+            .read(|_| secrets::read_inline_value(&row.name))?
+            .ok_or_else(|| anyhow!("inline secret '{}' has no stored value", row.name))?
+    } else {
+        authorize_vault(&row.backend, &row.ref_path, caller)?;
+        secrets::holders::resolve(&row.backend, &row.ref_path, caller).await?
     };
     Ok((row.backend, utils::secret::Secret::new(value)))
 }
@@ -279,15 +285,16 @@ fn backend_epoch(backend: &str) -> anyhow::Result<String> {
         .ok_or_else(|| anyhow!("no secrets backend '{backend}' is registered on this host"))
 }
 
-fn record_in(conn: &rusqlite::Connection, name: &str) -> anyhow::Result<secrets::SecretRecord> {
-    secrets::get(conn, name)?.ok_or_else(|| anyhow!("no secret named '{name}'"))
+fn registered(name: &str) -> anyhow::Result<Option<secrets::SecretRecord>> {
+    db::pool::Db::process().read(|c| secrets::get(c, name))
 }
 
-fn ensure_unchanged(
-    conn: &rusqlite::Connection,
-    before: &secrets::SecretRecord,
-) -> anyhow::Result<()> {
-    let after = secrets::get(conn, &before.name)?;
+fn record_in(name: &str) -> anyhow::Result<secrets::SecretRecord> {
+    registered(name)?.ok_or_else(|| anyhow!("no secret named '{name}'"))
+}
+
+fn ensure_unchanged(before: &secrets::SecretRecord) -> anyhow::Result<()> {
+    let after = registered(&before.name)?;
     if after
         .as_ref()
         .map(|r| (&r.backend, &r.ref_path, &r.updated_at))
@@ -312,7 +319,7 @@ pub async fn put_secret(name: &str, value: &str) -> anyhow::Result<String> {
     }
     let _guard = lock_secret(name).await?;
     let row = db::pool::Db::process().tx(|c| {
-        let row = record_in(c, name)?;
+        let row = record_in(name)?;
         secrets::ensure_write_allowed(c, name)?;
         if row.backend == "inline" {
             secrets::put_inline_value(c, name, value)?;
@@ -323,7 +330,7 @@ pub async fn put_secret(name: &str, value: &str) -> anyhow::Result<String> {
         let epoch = backend_epoch(&row.backend)?;
         contract::secrets_backend::put(&row.backend, &row.ref_path, value).await?;
         db::pool::Db::process().tx(|c| {
-            ensure_unchanged(c, &row)?;
+            ensure_unchanged(&row)?;
             secrets::arm_external_restore(c, &row, &epoch)
         })?;
     }
@@ -333,7 +340,7 @@ pub async fn put_secret(name: &str, value: &str) -> anyhow::Result<String> {
 pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
     let _guard = lock_secret(name).await?;
     let row = db::pool::Db::process().tx(|c| {
-        let row = record_in(c, name)?;
+        let row = record_in(name)?;
         if row.backend == "inline" {
             secrets::restore_inline_value(c, name)?;
         } else {
@@ -343,26 +350,24 @@ pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
     })?;
     if row.backend != "inline" {
         contract::secrets_backend::restore_previous(&row.backend, &row.ref_path).await?;
-        db::pool::Db::process().tx(|c| {
-            secrets::disarm_external_restore(c, name)?;
-            ensure_unchanged(c, &row)
+        db::pool::Db::process().tx(|_| {
+            secrets::disarm_external_restore(name)?;
+            ensure_unchanged(&row)
         })?;
     }
     Ok(row.backend)
 }
 
-const ONEPASSWORD_BACKEND: &str = "onepassword";
-const ORCA_VAULT_REF_PREFIX: &str = "op://orca/";
-
-fn ensure_ref_in_orca_vault(backend: &str, ref_path: &str) -> anyhow::Result<()> {
-    let in_orca_vault = ref_path
-        .strip_prefix(ORCA_VAULT_REF_PREFIX)
-        .is_some_and(|item_and_field| !item_and_field.is_empty());
-    if backend == ONEPASSWORD_BACKEND && !in_orca_vault {
-        return Err(OrcaError::invalid(format!(
-            "1Password refs must live in the `orca` vault ({ORCA_VAULT_REF_PREFIX}<item>/<field>); got '{ref_path}'"
-        ))
-        .into());
+pub(crate) fn authorize_vault(
+    backend: &str,
+    ref_path: &str,
+    caller: Option<&ToolDomain>,
+) -> anyhow::Result<()> {
+    let policies = vault_policy::load(backend)?;
+    if vault_policy::authorize(backend, &policies, ref_path, caller)?
+        == vault_policy::VaultAccess::Operator
+    {
+        tracing::info!(target: "audit", backend = %backend, ref_path = %ref_path, "operator secret resolve");
     }
     Ok(())
 }
@@ -373,6 +378,7 @@ pub(crate) struct SecretRegistration<'a> {
     pub(crate) path: Option<&'a str>,
     pub(crate) value: Option<&'a str>,
     pub(crate) description: Option<&'a str>,
+    pub(crate) caller: Option<&'a ToolDomain>,
 }
 
 pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Result<()> {
@@ -382,6 +388,7 @@ pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Re
         path,
         value,
         description,
+        caller,
     } = registration;
     let stored_path = if source == INLINE {
         ""
@@ -394,18 +401,32 @@ pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Re
                 ),
             )
         })?;
-        ensure_ref_in_orca_vault(source, path)?;
+        authorize_vault(source, path, caller)?;
         secrets::ensure_backend_registered(source)?;
         path
     };
     let _guard = lock_secret(id).await?;
-    db::pool::Db::process().tx(|conn| {
+    let previous = secrets::refs::get(id)?;
+    secrets::refs::publish(&secrets::refs::SecretLocation {
+        name: id.to_owned(),
+        backend: source.to_owned(),
+        ref_path: stored_path.to_owned(),
+        description: description.map(str::to_owned),
+    })?;
+    let stored = db::pool::Db::process().tx(|conn| {
         secrets::upsert(conn, id, source, stored_path, description)?;
         if let Some(value) = value.filter(|_| source == INLINE) {
             secrets::write_inline_value(conn, id, value)?;
         }
         Ok(())
-    })
+    });
+    if let Err(e) = stored {
+        if let Err(undo) = secrets::refs::restore(id, previous.as_ref()) {
+            tracing::warn!(secret = %id, "the replicated ref could not be rolled back: {undo:#}");
+        }
+        return Err(e);
+    }
+    Ok(())
 }
 
 fn not_found(key: &str) -> anyhow::Error {
@@ -626,6 +647,7 @@ async fn apply(
     ctx: &ToolCtx,
 ) -> anyhow::Result<OrcaSecret> {
     let wanted = changes.grants.as_deref().map(holders).transpose()?;
+    let caller_domain = ctx.caller().and_then(|caller| caller.tool_domain);
     let source = changes
         .source
         .clone()
@@ -657,6 +679,7 @@ async fn apply(
             path: path.as_deref(),
             value: changes.value.as_deref(),
             description: description.as_deref(),
+            caller: caller_domain.as_ref(),
         })
         .await?;
     }
@@ -740,6 +763,37 @@ impl Resource for OrcaSecret {
         })
     }
 
+    fn upsert(draft: SecretDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            secrets::ensure_valid_name(&draft.name)
+                .map_err(|e| OrcaError::invalid_field("name", e.to_string()))?;
+            let id = draft.name.clone();
+            let current = load_named(&id).ok();
+            let changes = SecretChanges::from(draft);
+            if let Some(grants) = &changes.grants {
+                holders(grants)?;
+            }
+            if ctx.dry_run() {
+                let planned = planned_changes(&id, current.as_ref(), &changes);
+                let verdict = if current.is_some() {
+                    "replaced"
+                } else {
+                    "created"
+                };
+                return Ok(plan(
+                    Self::TOOLS.upsert.name,
+                    "name",
+                    &id,
+                    format!("secret `{id}` would be {verdict}"),
+                    planned,
+                ));
+            }
+            Ok(Mutation::Applied {
+                value: apply(&id, current, changes, ctx).await?,
+            })
+        })
+    }
+
     fn patch(
         key: SecretKey,
         changes: SecretChanges,
@@ -782,6 +836,7 @@ impl Resource for OrcaSecret {
                 ));
             }
             let _guard = lock_secret(&name).await?;
+            secrets::refs::forget(&name)?;
             db::pool::Db::process().tx(|conn| secrets::delete(conn, &name))?;
             Ok(Mutation::Applied { value: current })
         })
@@ -819,9 +874,9 @@ impl SubResource for SecretReveal {
                 ));
             }
             if row.backend != INLINE {
-                crate::secret_refs::authorize_ref(&row.backend, &row.ref_path).await?;
+                crate::secret_refs::authorize_ref(&row.backend, &row.ref_path, None).await?;
             }
-            let (source, value) = get_secret(&name).await?;
+            let (source, value) = get_secret(&name, None).await?;
             Ok(Mutation::Applied {
                 value: Self {
                     id: key.id,
@@ -861,6 +916,7 @@ mod tests {
             path: None,
             value: Some(value),
             description: None,
+            caller: None,
         }
     }
 
@@ -875,6 +931,7 @@ mod tests {
             path: Some(path),
             value: None,
             description: None,
+            caller: None,
         }
     }
 
@@ -948,7 +1005,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn onepassword_refs_outside_the_orca_vault_are_refused() {
+    async fn onepassword_refs_outside_a_served_vault_are_refused() {
         let registration = external(
             "lidarr.lidarr.api_key",
             "onepassword",
@@ -957,25 +1014,7 @@ mod tests {
         let Err(err) = register(registration).await else {
             panic!("a ref outside the orca vault must be refused");
         };
-        assert!(err.to_string().contains("`orca` vault"), "{err}");
-        assert!(ensure_ref_in_orca_vault("onepassword", "op://orca/lidarr/api key").is_ok());
-    }
-
-    #[test]
-    fn onepassword_refs_must_name_the_orca_vault_exactly() {
-        for near_miss in [
-            "op://orca-evil/x/y",
-            "op://ORCA/x/y",
-            "op://orca",
-            "op://orca/",
-            " op://orca/x/y",
-        ] {
-            assert!(
-                ensure_ref_in_orca_vault("onepassword", near_miss).is_err(),
-                "{near_miss}"
-            );
-        }
-        assert!(ensure_ref_in_orca_vault("vault", "kv/orca").is_ok());
+        assert!(err.to_string().contains("no vault 'Homelab'"), "{err}");
     }
 
     #[tokio::test]
@@ -999,6 +1038,7 @@ mod tests {
                 anyhow::bail!("unused")
             }
         }
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             contract::secrets_backend::register_provider(std::sync::Arc::new(Upsertable)).unwrap();
@@ -1013,7 +1053,9 @@ mod tests {
                 "upsert-test-backend"
             ));
 
-            let err = get_secret("gh").await.expect_err("no backend registered");
+            let err = get_secret("gh", None)
+                .await
+                .expect_err("no backend registered");
             assert!(
                 err.to_string().contains("no secrets backend"),
                 "unexpected error: {err}"
@@ -1068,6 +1110,7 @@ mod tests {
 
     #[tokio::test]
     async fn put_and_restore_route_through_the_secret_backend() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             inline_put_and_restore_round_trip().await;
@@ -1084,17 +1127,29 @@ mod tests {
     async fn inline_put_and_restore_round_trip() {
         register(inline("s", "one")).await.expect("seed inline");
         assert_eq!(put_secret("s", "two").await.unwrap(), "inline");
-        assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "two");
+        assert_eq!(
+            get_secret("s", None).await.unwrap().1.expose_secret(),
+            "two"
+        );
         restore_secret("s").await.unwrap();
-        assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "one");
+        assert_eq!(
+            get_secret("s", None).await.unwrap().1.expose_secret(),
+            "one"
+        );
         assert!(restore_secret("s").await.is_err());
-        assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "one");
+        assert_eq!(
+            get_secret("s", None).await.unwrap().1.expose_secret(),
+            "one"
+        );
         put_secret("s", "two").await.unwrap();
         register(inline("s", "three"))
             .await
             .expect("re-register inline");
         assert!(restore_secret("s").await.is_err());
-        assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "three");
+        assert_eq!(
+            get_secret("s", None).await.unwrap().1.expose_secret(),
+            "three"
+        );
         assert!(put_secret("s", "").await.is_err());
     }
 
@@ -1121,6 +1176,7 @@ mod tests {
                 path: Some(&path),
                 value: None,
                 description: None,
+                caller: None,
             })
             .await
             .expect("seed external");
@@ -1203,6 +1259,7 @@ mod tests {
             username: role.to_owned(),
             role: role.to_owned(),
             can_mutate: true,
+            tool_domain: None,
         }));
         ctx
     }
@@ -1246,6 +1303,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_secret_is_created_listed_patched_and_deleted_without_its_value() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             let ctx = admin("super-admin");
@@ -1285,12 +1343,20 @@ mod tests {
             };
             applied(OrcaSecret::patch(key("app.token"), changes, &ctx).await);
             assert_eq!(
-                get_secret("app.token").await.unwrap().1.expose_secret(),
+                get_secret("app.token", None)
+                    .await
+                    .unwrap()
+                    .1
+                    .expose_secret(),
                 "v2"
             );
             restore_secret("app.token").await.unwrap();
             assert_eq!(
-                get_secret("app.token").await.unwrap().1.expose_secret(),
+                get_secret("app.token", None)
+                    .await
+                    .unwrap()
+                    .1
+                    .expose_secret(),
                 "v1"
             );
             applied(OrcaSecret::delete(key("app.token"), &ctx).await);
@@ -1310,6 +1376,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_created_secret_has_a_uuid_found_by_id_and_by_name() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             let ctx = admin("super-admin");
@@ -1350,6 +1417,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_dry_run_plans_without_writing_or_echoing_the_value() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             let mut ctx = admin("super-admin");
@@ -1366,6 +1434,7 @@ mod tests {
 
     #[tokio::test]
     async fn grants_are_a_field_patched_on_the_secret() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             let ctx = admin("super-admin");
@@ -1426,6 +1495,7 @@ mod tests {
     #[tokio::test]
     async fn a_reveal_returns_the_value_and_records_who_why_and_which() {
         use contract::OrcaTool as _;
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             let ctx = admin("super-admin");

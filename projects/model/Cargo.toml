@@ -10,6 +10,7 @@ name = "model"
 path = "src/lib.rs"
 
 [dependencies]
+settings = { workspace = true }
 clap = { workspace = true }
 orca = { workspace = true }
 contract = { workspace = true, default-features = true }
@@ -22,7 +23,6 @@ files = { workspace = true }
 db = { workspace = true, default-features = true }
 
 anyhow = { workspace = true }
-rusqlite = { workspace = true }
 colored = { workspace = true }
 futures-util = { workspace = true }
 serde = { workspace = true }

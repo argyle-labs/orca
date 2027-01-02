@@ -637,20 +637,14 @@ fn planned<P: Provided>(name: &str, upsert: bool, providers: usize) -> PlannedCh
     PlannedChange::new(format!("{}.{name}", P::NAME), action).with_detail(detail)
 }
 
-fn finding(id: String, cause: String, steps: ManualSteps) -> Finding {
-    Finding {
-        id,
-        cause,
-        remediation: vec![steps.into()],
-        dismissed: false,
-    }
+fn finding<P: Provided>(kind: &str, cause: String, steps: ManualSteps) -> Finding {
+    contract::diagnostics::finding(kind, P::NAME, contract::Severity::Warn, cause, "").fix(steps)
 }
 
 fn unrealized_finding<P: Provided>() -> Finding {
-    let id = format!("{}.unrealized", P::NAME);
     if P::registry().providers().is_empty() {
-        return finding(
-            id,
+        return finding::<P>(
+            "unrealized",
             format!(
                 "No plugin provides {}s, so this one is not applied anywhere.",
                 P::NAME
@@ -664,8 +658,8 @@ fn unrealized_finding<P: Provided>() -> Finding {
             ),
         );
     }
-    finding(
-        id,
+    finding::<P>(
+        "unrealized",
         format!(
             "No provider holds this {}, so it is not applied anywhere.",
             P::NAME
@@ -681,8 +675,8 @@ fn unrealized_finding<P: Provided>() -> Finding {
 }
 
 fn refreshing_finding<P: Provided>() -> Finding {
-    finding(
-        format!("{}.refreshing", P::NAME),
+    finding::<P>(
+        "refreshing",
         format!(
             "orca is still reading {}s from their providers; this shows the desired state.",
             P::NAME
@@ -695,8 +689,8 @@ fn refreshing_finding<P: Provided>() -> Finding {
 }
 
 fn drift_finding<P: Provided>() -> Finding {
-    finding(
-        format!("{}.drift", P::NAME),
+    finding::<P>(
+        "drift",
         format!(
             "Providers disagree on this {}, or hold a version other than the desired one.",
             P::NAME
@@ -712,8 +706,8 @@ fn drift_finding<P: Provided>() -> Finding {
 }
 
 fn unlisted_finding<P: Provided>(count: usize) -> Finding {
-    finding(
-        format!("{}.unlisted", P::NAME),
+    finding::<P>(
+        "unlisted",
         format!(
             "{count} provider(s) could not list their {}s, so what they hold is not shown.",
             P::NAME
@@ -726,8 +720,8 @@ fn unlisted_finding<P: Provided>(count: usize) -> Finding {
 }
 
 fn invalid_finding<P: Provided>(count: usize) -> Finding {
-    finding(
-        format!("{}.invalid", P::NAME),
+    finding::<P>(
+        "invalid",
         format!(
             "{count} {} item(s) listed by a provider failed validation and are not served.",
             P::NAME
@@ -744,8 +738,8 @@ fn invalid_finding<P: Provided>(count: usize) -> Finding {
 
 fn refused_finding<P: Provided>(method: Method, refusals: usize, targets: usize) -> Finding {
     let verb = method.verb();
-    finding(
-        format!("{}.refused", P::NAME),
+    finding::<P>(
+        "refused",
         format!(
             "{refusals} of {targets} provider(s) could not apply the {} {verb}.",
             P::NAME

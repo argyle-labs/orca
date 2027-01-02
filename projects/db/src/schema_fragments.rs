@@ -128,6 +128,7 @@ fn reconcile_mounts(conn: &Connection) -> Result<()> {
             conn.execute_batch("UPDATE mounts SET health = 'missing' WHERE health IS NULL;")
                 .map_err(|e| anyhow::anyhow!("mounts health null backfill: {e}"))?;
         }
+        move_mount_state(conn).map_err(|e| anyhow::anyhow!("mounts local state move: {e}"))?;
         conn.execute_batch("UPDATE mounts SET id = uuidv7() WHERE id IS NULL OR id = '';")
             .map_err(|e| anyhow::anyhow!("mounts null-id backfill: {e}"))?;
     }
@@ -223,6 +224,39 @@ fn warn_legacy_secret_names(conn: &Connection) -> Result<()> {
                 "secret `{name}` has an undotted name; rename it to <provider>.<instance>.<field>"
             );
         }
+    }
+    Ok(())
+}
+
+fn move_mount_state(conn: &Connection) -> Result<()> {
+    if !column_exists(conn, "mounts", "health")? || !table_exists(conn, "mount_state")? {
+        return Ok(());
+    }
+    let mut columns = vec!["host", "name"];
+    for column in [
+        "health",
+        "active_route",
+        "active_options",
+        "drift",
+        "multi_mounted",
+    ] {
+        if column_exists(conn, "mounts", column)? {
+            columns.push(column);
+        }
+    }
+    let columns = columns.join(", ");
+    conn.execute_batch(&format!(
+        "INSERT OR IGNORE INTO mount_state ({columns}) SELECT {columns} FROM mounts;"
+    ))?;
+    for column in [
+        "health",
+        "active_route",
+        "active_options",
+        "drift",
+        "multi_mounted",
+        "updated_at",
+    ] {
+        drop_column_if_present(conn, "mounts", column)?;
     }
     Ok(())
 }

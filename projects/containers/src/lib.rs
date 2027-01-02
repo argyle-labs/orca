@@ -12,6 +12,9 @@ pub use ffi::{InvokeThunk, link};
 pub mod breaker;
 #[cfg(test)]
 mod fake_runtime;
+pub mod hardening;
+pub mod hardening_live;
+pub mod hardening_policy;
 pub mod reconciler;
 pub mod wedge;
 
@@ -240,6 +243,7 @@ fn publish_audit()
 
 pub fn register_audit() {
     contract::diagnostics::register_audit(PUBLISH_AUDIT, publish_audit);
+    hardening_live::register_audit();
     contract::topology::register_collector(Arc::new(LocalContainerClaims));
 }
 
@@ -356,6 +360,7 @@ pub(crate) mod tests {
             restart_count: 0,
             exit_code: None,
             startup: None,
+            security: container_runtime::ContainerSecurity::default(),
         }
     }
 
@@ -422,6 +427,7 @@ pub(crate) mod tests {
             restart_count: 0,
             exit_code: None,
             startup: None,
+            security: container_runtime::ContainerSecurity::default(),
         }
     }
 

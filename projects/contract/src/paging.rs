@@ -29,6 +29,11 @@ impl PageParams {
             .unwrap_or(usize::MAX)
     }
 
+    #[must_use]
+    pub fn page_number(&self) -> usize {
+        self.start_offset() / self.effective_limit() + 1
+    }
+
     pub fn start_offset(&self) -> usize {
         self.cursor
             .as_deref()
@@ -63,6 +68,18 @@ pub struct Page<T> {
 }
 
 impl<T> Page<T> {
+    #[must_use]
+    pub fn from_fetched(items: Vec<T>, params: &PageParams) -> Self {
+        let full = items.len() >= params.effective_limit();
+        let next = params.start_offset().saturating_add(items.len());
+        Self {
+            items,
+            next_cursor: full.then(|| encode_offset_cursor(next)),
+            total: None,
+            findings: Vec::new(),
+        }
+    }
+
     #[must_use]
     pub fn from_slice(all: Vec<T>, params: &PageParams) -> Self {
         let total = u64::try_from(all.len()).unwrap_or(u64::MAX);
@@ -268,6 +285,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_full_fetched_page_points_at_the_next_one() {
+        let first = PageParams {
+            limit: Some(2),
+            cursor: None,
+        };
+        let page = Page::from_fetched(vec![1, 2], &first);
+        let next = PageParams {
+            limit: Some(2),
+            cursor: page.next_cursor,
+        };
+        assert_eq!(next.page_number(), 2);
+        assert_eq!(first.page_number(), 1);
+        assert!(Page::from_fetched(vec![1], &first).next_cursor.is_none());
+    }
+
+    #[test]
     fn list_query_searches_case_insensitively_then_pages() {
         let query = ListQuery {
             search: Some("FLEET".into()),
@@ -286,15 +319,16 @@ mod tests {
     fn page_findings_are_omitted_when_empty_and_kept_when_set() {
         let bare = serde_json::to_value(Page::from_slice(vec![1], &PageParams::default()));
         assert!(bare.is_ok_and(|v| v.get("findings").is_none()));
-        let finding = crate::api::Finding {
-            id: "network.unlisted".into(),
-            cause: "a provider could not be read".into(),
-            remediation: Vec::new(),
-            dismissed: false,
-        };
+        let finding = crate::diagnostics::finding(
+            "unlisted",
+            "network",
+            crate::Severity::Warn,
+            "a provider could not be read",
+            "",
+        );
         let page = Page::from_slice(vec![1], &PageParams::default()).with_findings(vec![finding]);
         let shown = serde_json::to_value(&page);
-        assert!(shown.is_ok_and(|v| v["findings"][0]["id"] == "network.unlisted"));
+        assert!(shown.is_ok_and(|v| v["findings"][0]["kind"] == "unlisted"));
     }
 
     #[test]

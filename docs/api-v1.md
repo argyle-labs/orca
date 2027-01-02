@@ -65,8 +65,8 @@ A resource that declares the `watch` verb streams changes: `GET <list
 path>?watch=true` upgrades to a WebSocket, and the CLI's `orca <resource> watch`
 prints each frame. Each frame is a `Change<T>` (`cursor`, `op`:
 `upsert`/`delete`/`leave`/`resync`, `value`); on `resync` the client re-reads the
-list. `systems`, `meshes`, `workloads`, `routes`, `shares`, `titles` and
-`plugins` serve watch.
+list. `systems`, `meshes`, `workloads`, `routes`, `shares`, `titles`,
+`plugins` and `topology` serve watch.
 
 ### Roles
 
@@ -75,6 +75,17 @@ says otherwise below.
 
 A refusal's message is generic and carries a `ref` to its audit record. Admins
 and super-admins also get the reason in the error's `detail`.
+
+## Topology
+
+Fields, verbs and filters: [`topology`](api/topology.md).
+
+One read-only graph of the fleet answered from the mesh cache: systems and
+workloads of every kind, routes, networks with their VLANs, devices, shares
+and service endpoints. Each node carries its `kind`, `status`, finding count,
+the system and networks it sits on, its edges and a `link` to the resource
+item it opens. A node sits on a network when one of its addresses falls in the
+network's subnet.
 
 ## Settings
 
@@ -314,8 +325,9 @@ deleted.
 
 A token create mints an API token for an active user
 and returns its secret once. Its role is `super-admin`, `admin` or `read` and
-never above the user's or the caller's. On a host with no tokens yet, a
-loopback caller may mint the first one.
+never above the user's or the caller's, and needs a `reason` and a
+signed-in caller. A new host gets its first user through the bootstrap
+token and sign-up, then that user mints tokens.
 
 ## Session
 

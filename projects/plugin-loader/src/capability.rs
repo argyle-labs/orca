@@ -6,7 +6,7 @@ use utils::sync::LockExt;
 use anyhow::{Result, anyhow};
 use plugin_toolkit::abi::{
     AgentRegistration, DbOp, HttpRequest, HttpResponse, HttpStreamChunk, HttpStreamRequest,
-    SecretOp, WsClose, WsOpen, WsRecv, WsSend,
+    SecretOp, StoreOp, WsClose, WsOpen, WsRecv, WsSend,
 };
 use plugin_toolkit::serde_json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -15,6 +15,7 @@ use tracing::Instrument;
 pub const CAPABILITIES: &[&str] = &[
     "db.op",
     "secret.op",
+    "store.op",
     "http.request",
     "http.stream",
     "ws.open",
@@ -220,6 +221,7 @@ pub fn handle_cap(cap: &str, args: JsonRpcValue, principal: &str) -> Result<Json
     match cap {
         "db.op" => cap_db_op(args, principal),
         "secret.op" => cap_secret_op(args, principal),
+        "store.op" => cap_store_op(args, principal),
         "http.request" => cap_http_request(args, principal),
         "ws.open" => {
             let req: WsOpen = serde_json::from_value(args)
@@ -262,6 +264,13 @@ fn cap_secret_op(args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue> {
         serde_json::from_value(args).map_err(|e| anyhow!("secret.op: bad op payload: {e}"))?;
     let reply =
         secrets::exec_secret_op_pooled(&secrets::Principal::Plugin(principal.to_owned()), &op)?;
+    Ok(serde_json::to_value(reply)?)
+}
+
+fn cap_store_op(args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue> {
+    let op: StoreOp =
+        serde_json::from_value(args).map_err(|e| anyhow!("store.op: bad op payload: {e}"))?;
+    let reply = db::plugin_store::PluginStore::of(principal)?.exec(&op)?;
     Ok(serde_json::to_value(reply)?)
 }
 

@@ -1,8 +1,9 @@
-use contract::api::{Finding, Health, HealthState, Mutation};
+use contract::api::{Health, HealthState, Mutation};
 use contract::plan::{Confirmation, PlanRefusal, PlannedChange};
 use contract::remediation::ManualSteps;
 use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
 use contract::{ActionItem, ActionState, OrcaError, ToolCtx};
+use contract::{Severity, diagnostics::finding};
 use dispatch::plan_store::RecordedPlanView;
 use utils::BoxFuture;
 use utils::id::Id;
@@ -145,15 +146,19 @@ fn of_action(item: ActionItem) -> anyhow::Result<ActivityItem> {
     let health = if item.state == ActionState::Pending {
         Health {
             state: HealthState::Degraded,
-            findings: vec![Finding {
-                id: "activities.waiting".to_owned(),
-                cause: format!(
-                    "A call to `{}` waits on a person: {}",
-                    item.tool, item.detail
-                ),
-                remediation: vec![item.steps.clone().into()],
-                dismissed: false,
-            }],
+            findings: vec![
+                finding(
+                    "waiting",
+                    item.id.clone(),
+                    Severity::Info,
+                    format!(
+                        "A call to `{}` waits on a person: {}",
+                        item.tool, item.detail
+                    ),
+                    "",
+                )
+                .fix(item.steps.clone()),
+            ],
         }
     } else {
         calm()
@@ -210,7 +215,8 @@ fn admin(ctx: &ToolCtx) -> bool {
 
 fn listed(ctx: &ToolCtx) -> anyhow::Result<Vec<ActivityItem>> {
     let mut items = if admin(ctx) {
-        db::action_items::list(&db::open_default()?, None)?
+        db::pool::Db::process()
+            .read(|conn| db::action_items::list(conn, None))?
             .into_iter()
             .map(of_action)
             .collect::<anyhow::Result<Vec<_>>>()?
@@ -232,9 +238,12 @@ fn find(id: &Id, ctx: &ToolCtx) -> anyhow::Result<ActivityItem> {
         })
 }
 
+fn action_item(id: &Id) -> anyhow::Result<Option<ActionItem>> {
+    db::pool::Db::process().read(|conn| db::action_items::get(conn, id.as_str()))
+}
+
 fn action_now(id: &Id) -> anyhow::Result<ActivityItem> {
-    let conn = db::open_default()?;
-    db::action_items::get(&conn, id.as_str())?
+    action_item(id)?
         .ok_or_else(|| OrcaError::not_found(format!("no activity has the id `{id}`")))
         .map_err(anyhow::Error::from)
         .and_then(of_action)
@@ -257,8 +266,7 @@ async fn complete(
             })
         }
         ActivityKind::Action => {
-            let conn = db::open_default()?;
-            let item = db::action_items::get(&conn, current.id.as_str())?.ok_or_else(|| {
+            let item = action_item(&current.id)?.ok_or_else(|| {
                 OrcaError::not_found(format!("no activity has the id `{}`", current.id))
             })?;
             let plain = crate::action_items::parse_values(&changes.values)?;

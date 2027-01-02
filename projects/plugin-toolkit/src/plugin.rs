@@ -13,6 +13,7 @@ pub struct PluginServer {
     defs: Vec<BackendDef>,
     dispatchers: Vec<Dispatcher>,
     schema_json: String,
+    instance_config: Option<String>,
     tool_calls: Vec<String>,
     invalid: Vec<String>,
 }
@@ -61,6 +62,24 @@ pub fn stamped_version(package_version: &str) -> String {
     format!("{package_version}{VERSION_SUFFIX}")
 }
 
+fn with_instance_config(
+    plugin: &str,
+    schema_json: String,
+    instance_config: Option<String>,
+) -> anyhow::Result<String> {
+    let Some(instance_config) = instance_config else {
+        return Ok(schema_json);
+    };
+    let declared: Option<crate::abi::SchemaDecl> = serde_json::from_str(&schema_json)?;
+    let mut decl = declared.unwrap_or_else(|| crate::abi::SchemaDecl {
+        namespace: plugin.to_owned(),
+        tables: Vec::new(),
+        instance_config: None,
+    });
+    decl.instance_config = Some(instance_config);
+    Ok(serde_json::to_string(&decl)?)
+}
+
 impl PluginServer {
     pub fn named(name: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
@@ -70,6 +89,7 @@ impl PluginServer {
             defs: Vec::new(),
             dispatchers: Vec::new(),
             schema_json: crate::backend_def::EMPTY_SCHEMAS.to_owned(),
+            instance_config: None,
             tool_calls: Vec::new(),
             invalid: Vec::new(),
         }
@@ -97,6 +117,15 @@ impl PluginServer {
     #[must_use]
     pub fn schemas(mut self, namespace: &str, tables: Vec<TableDef>) -> Self {
         self.schema_json = crate::backend_def::schemas_json(namespace, tables);
+        self
+    }
+
+    #[must_use]
+    pub fn instance_config<T: crate::instances::InstanceConfig>(mut self) -> Self {
+        match serde_json::to_string(&schemars::schema_for!(T)) {
+            Ok(schema) => self.instance_config = Some(schema),
+            Err(e) => self.invalid.push(format!("instance config schema: {e}")),
+        }
         self
     }
 
@@ -489,6 +518,30 @@ impl PluginServer {
     }
 
     #[must_use]
+    pub fn dns_provider<P: contract::dns::DnsProvider + 'static>(self, provider: P) -> Self {
+        let def = crate::backend_def::provider_backend_def(contract::dns::DOMAIN, provider.name());
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::dns::dispatch_op(&provider, op, args))
+        })
+    }
+
+    #[must_use]
+    pub fn proxy_backend<B: contract::proxy::ProxyBackend + 'static>(self, backend: B) -> Self {
+        let def = crate::backend_def::provider_backend_def(contract::proxy::DOMAIN, backend.name());
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::proxy::dispatch_op(&backend, op, args))
+        })
+    }
+
+    #[must_use]
+    pub fn cert_provider<P: contract::cert::CertProvider + 'static>(self, provider: P) -> Self {
+        let def = crate::backend_def::provider_backend_def(contract::cert::DOMAIN, provider.name());
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::cert::dispatch_op(&provider, op, args))
+        })
+    }
+
+    #[must_use]
     pub fn network_provider<P: contract::network::NetworkProvider + 'static>(
         self,
         provider: P,
@@ -648,24 +701,19 @@ impl PluginServer {
     }
 
     #[must_use]
+    pub fn forge<H: contract::forge::ForgeHost + 'static>(self, host: H) -> Self {
+        let def = crate::backend_def::provider_backend_def("forge", host.name());
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::forge::dispatch_op(&host, op, args))
+        })
+    }
+
+    #[must_use]
     pub fn agent_host<H: contract::agent_host::AgentHost + 'static>(self, host: H) -> Self {
-        let name = host.name().to_owned();
-        let prefix = format!("agent_host.__backend.{name}");
-        let def = BackendDef {
-            domain: "agent_host".to_owned(),
-            name,
-            invoke_prefix: prefix.clone(),
-            ..Default::default()
-        };
-        self.backend(
-            def,
-            Box::new(move |tool: &str, args: JsonRpcValue| {
-                let op = tool.strip_prefix(&prefix)?.strip_prefix('.')?;
-                Some(crate::reactor::block_on(contract::agent_host::dispatch_op(
-                    &host, op, args,
-                )))
-            }),
-        )
+        let def = crate::backend_def::provider_backend_def("agent_host", host.name());
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::agent_host::dispatch_op(&host, op, args))
+        })
     }
 
     #[must_use]
@@ -745,6 +793,7 @@ impl PluginServer {
             domain: "diagnostics".to_owned(),
             name: provider.name().to_owned(),
             invoke_prefix: prefix.clone(),
+            capabilities: provider.kinds().into_iter().map(|k| k.0).collect(),
             ..Default::default()
         });
         self.dispatchers
@@ -886,6 +935,38 @@ impl PluginServer {
     }
 
     #[must_use]
+    pub fn download<H: contract::download::DownloadHost + 'static>(self, host: H) -> Self {
+        let def = crate::backend_def::provider_backend_def("download", host.name());
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::download::dispatch_op(&host, op, args))
+        })
+    }
+
+    #[must_use]
+    pub fn task<H: contract::task::TaskHost + 'static>(self, host: H) -> Self {
+        let def = crate::backend_def::provider_backend_def("task", host.name());
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::task::dispatch_op(&host, op, args))
+        })
+    }
+
+    #[must_use]
+    pub fn schedule<H: contract::schedule::ScheduleHost + 'static>(self, host: H) -> Self {
+        let def = crate::backend_def::provider_backend_def("schedule", host.name());
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::schedule::dispatch_op(&host, op, args))
+        })
+    }
+
+    #[must_use]
+    pub fn registry<H: contract::registry::RegistryHost + 'static>(self, host: H) -> Self {
+        let def = crate::backend_def::provider_backend_def("registry", host.name());
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::registry::dispatch_op(&host, op, args))
+        })
+    }
+
+    #[must_use]
     pub fn backend(mut self, def: BackendDef, dispatcher: Dispatcher) -> Self {
         self.defs.push(def);
         self.dispatchers.push(dispatcher);
@@ -918,6 +999,7 @@ impl PluginServer {
         dispatcher: &'static tool_registry::ToolDispatcher,
     ) -> anyhow::Result<PluginSpec> {
         self.validate()?;
+        let schema_json = with_instance_config(&self.name, self.schema_json, self.instance_config)?;
         let prefixes = if self.prefixes.is_empty() {
             vec![format!("{}.", self.name)]
         } else {
@@ -939,7 +1021,7 @@ impl PluginServer {
                 self.defs,
                 &self.tool_calls,
             )),
-            schema_json: self.schema_json,
+            schema_json,
             backend_dispatch,
             dispatcher,
         })
@@ -1042,6 +1124,33 @@ mod tests {
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
         assert_eq!(spec.prefixes, ["sonarr.", "radarr."]);
+    }
+
+    struct DemoDiagnostics;
+
+    impl contract::diagnostics::DiagnosticsProvider for DemoDiagnostics {
+        fn name(&self) -> &'static str {
+            "demo-diag"
+        }
+        fn kinds(&self) -> Vec<contract::diagnostics::FindingKind> {
+            vec!["stale".into()]
+        }
+        fn diagnose(
+            &self,
+            _args: contract::diagnostics::DiagnoseArgs,
+        ) -> contract::BoxFuture<'_, anyhow::Result<Vec<contract::Finding>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    #[test]
+    fn diagnostics_declares_its_kinds_as_capabilities() {
+        let spec = PluginServer::named("demo", crate::plugin_version!())
+            .diagnostics(DemoDiagnostics)
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
+        let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
+        assert_eq!(defs[0].capabilities, ["stale"]);
     }
 
     #[cfg(feature = "containers")]

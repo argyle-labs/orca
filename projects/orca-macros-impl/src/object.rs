@@ -16,7 +16,14 @@ const COMPANIONS: [(&str, &str); 5] = [
 struct Sub {
     name: Ident,
     child: syn::Path,
-    listed: bool,
+    shape: SubShape,
+}
+
+#[derive(Clone, Copy)]
+enum SubShape {
+    Post,
+    List,
+    Get,
 }
 
 #[derive(Default)]
@@ -52,6 +59,10 @@ struct ObjectAttr {
     parent: Option<Parent>,
     parent_guards: ParentGuards,
     table_extras: Vec<MetaList>,
+    table_key: Option<Expr>,
+    delete_options: Option<Expr>,
+    store: Option<Expr>,
+    rules: Vec<MetaList>,
 }
 
 struct Parent {
@@ -88,22 +99,40 @@ impl ObjectAttr {
                         listed: nv.path.is_ident("sublist_of"),
                     });
                 }
+                Meta::NameValue(nv) if nv.path.is_ident("delete_options") => {
+                    out.delete_options = Some(nv.value.clone());
+                }
                 Meta::NameValue(nv) if nv.path.is_ident("resource") => {
                     out.resource = Some(crate::lit_str(&nv.value)?);
                 }
                 Meta::List(l) if l.path.is_ident("replicate") => out.replicate = Some(l.clone()),
+                Meta::NameValue(nv) if nv.path.is_ident("key") => {
+                    out.table_key = Some(nv.value.clone());
+                }
+                Meta::NameValue(nv) if nv.path.is_ident("store") => {
+                    out.store = Some(nv.value.clone());
+                }
                 Meta::NameValue(nv) if nv.path.is_ident("table") => {
                     out.body = ObjectKind::Row(crate::lit_str(&nv.value)?);
                 }
-                Meta::List(l) if l.path.is_ident("index") || l.path.is_ident("trigger") => {
+                Meta::List(l)
+                    if l.path.is_ident("index")
+                        || l.path.is_ident("trigger")
+                        || l.path.is_ident("conflict") =>
+                {
                     out.table_extras.push(l.clone());
                 }
                 Meta::List(l) if l.path.is_ident("table") => {
                     out.body = ObjectKind::Table(l.clone());
                 }
                 Meta::List(l) if l.path.is_ident("verbs") => out.parse_verbs(l)?,
+                Meta::List(l) if l.path.is_ident("rules") => out.rules.push(l.clone()),
                 Meta::Path(p) if p.is_ident("federated") => out.federated = true,
-                Meta::List(l) if l.path.is_ident("sub") || l.path.is_ident("sublist") => {
+                Meta::List(l)
+                    if l.path.is_ident("sub")
+                        || l.path.is_ident("sublist")
+                        || l.path.is_ident("subget") =>
+                {
                     out.subs.extend(parse_subs(l)?);
                 }
                 Meta::List(l) if l.path.is_ident("step_up") => {
@@ -117,15 +146,36 @@ impl ObjectAttr {
                 }
             }
         }
+        out.stored_row(ty)?;
         if let Some(first) = out.table_extras.first()
             && !matches!(out.body, ObjectKind::Row(_))
         {
             return Err(syn::Error::new_spanned(
                 first,
-                "`index` and `trigger` belong to a `table = \"...\"` row",
+                "`index`, `trigger` and `conflict` belong to a `table = \"...\"` row",
             ));
         }
         Ok(out)
+    }
+}
+
+impl ObjectAttr {
+    fn stored_row(&mut self, ty: &Ident) -> syn::Result<()> {
+        if self.store.is_some() && matches!(self.body, ObjectKind::Shape) && self.shape.is_empty() {
+            self.body = ObjectKind::Row(LitStr::new(
+                &crate::table_schema::snake_table(ty),
+                Span::call_site(),
+            ));
+        }
+        if let Some(store) = &self.store
+            && !matches!(self.body, ObjectKind::Row(_))
+        {
+            return Err(syn::Error::new_spanned(
+                store,
+                "`store = ...` declares a stored row; drop other shape keys or add `table = \"...\"`",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -188,7 +238,13 @@ impl ObjectAttr {
 }
 
 fn parse_subs(list: &MetaList) -> syn::Result<Vec<Sub>> {
-    let listed = list.path.is_ident("sublist");
+    let shape = if list.path.is_ident("sublist") {
+        SubShape::List
+    } else if list.path.is_ident("subget") {
+        SubShape::Get
+    } else {
+        SubShape::Post
+    };
     list.parse_args_with(Punctuated::<syn::MetaNameValue, Token![,]>::parse_terminated)?
         .into_iter()
         .map(|nv| {
@@ -200,7 +256,7 @@ fn parse_subs(list: &MetaList) -> syn::Result<Vec<Sub>> {
             Ok(Sub {
                 name,
                 child: crate::parse_path(&nv.value)?,
-                listed,
+                shape,
             })
         })
         .collect()
@@ -245,6 +301,13 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
     if let Some(case) = attr.aliases {
         input = syn::parse2(crate::snake_aliases::expand(input, case))?;
     }
+    if attr.store.is_some() {
+        crate::inference::infer(&mut input, attr.table_key.is_some())?;
+    }
+    let validated = !matches!(attr.body, ObjectKind::Error)
+        && (attr.store.is_some() || !attr.rules.is_empty() || declares_rules(&input));
+    let declared = crate::rules::take(&mut input, &attr.rules)?;
+    let validate = validated.then(|| crate::rules::validate_impl(&input, &declared));
     let replicated = attr
         .replicate
         .as_ref()
@@ -258,7 +321,20 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
             crate::endpoint_resource_attr::expand(table, &item)?
         }
         ObjectKind::Row(table) => {
-            crate::table_schema::expand(table, &attr.table_extras, input.clone())?
+            let shape = &attr.shape;
+            let shape = (!shape.is_empty())
+                .then(|| syn::parse2::<crate::plugin_struct::PluginStructAttr>(quote!(#(#shape),*)))
+                .transpose()?;
+            crate::table_schema::expand(
+                &crate::table_schema::RowDecl {
+                    table,
+                    extras: &attr.table_extras,
+                    table_key: attr.table_key.as_ref(),
+                    store: attr.store.as_ref(),
+                },
+                shape.as_ref(),
+                input.clone(),
+            )?
         }
         ObjectKind::Plain => input.to_token_stream(),
         ObjectKind::Shape => {
@@ -278,6 +354,7 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
         .transpose()?;
     Ok(quote! {
         #body
+        #validate
         #replicated
         #registry
         #parent
@@ -294,31 +371,41 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
     let (watch, verbs): (Vec<&Ident>, Vec<&Ident>) = registered.iter().partition(|v| *v == "watch");
     let step_up = &attr.step_up;
     let second_factor = &attr.second_factor;
+    let delete_options = attr.delete_options.as_ref().map_or_else(
+        || quote!(#registry::contract::api::Singleton),
+        ToTokens::to_token_stream,
+    );
     let declared = (!verbs.is_empty()).then(|| {
-        quote!(#registry::__orca_resource!(#kind #ty = #name, [#(#verbs),*], step_up [#(#step_up),*], second_factor [#(#second_factor),*]);)
+        quote!(#registry::__orca_resource!(#kind #ty = #name, [#(#verbs),*], step_up [#(#step_up),*], second_factor [#(#second_factor),*], delete_options [#delete_options]);)
     });
-    let watched = (!watch.is_empty()).then(|| quote!(#registry::__orca_watch!(#ty = #name);));
+    let listed = verbs.iter().any(|v| *v == "list" || *v == "federated_list");
+    let inferred_watch = (listed && watch.is_empty())
+        .then(|| quote!(impl #registry::contract::resource::Watchable for #ty {}));
+    let watchable = listed || !watch.is_empty();
+    let watched = watchable.then(|| quote!(#registry::__orca_watch!(#ty = #name);));
     let subs = attr.subs.iter().map(
         |Sub {
              name: sub,
              child: path,
-             listed,
+             shape,
          }| {
             let step_up = attr.guards.step_up.contains(sub);
             let second_factor = attr.guards.second_factor.contains(sub);
             let sub = LitStr::new(&sub.to_string(), Span::call_site());
-            if *listed {
-                quote!(#registry::__orca_sublist!(#path = #name / #sub);)
-            } else {
-                quote!(#registry::__orca_subresource!(#path = #name / #sub, step_up = #step_up, second_factor = #second_factor);)
+            match shape {
+                SubShape::List => quote!(#registry::__orca_sublist!(#path = #name / #sub);),
+                SubShape::Get => quote!(#registry::__orca_subget!(#path = #name / #sub);),
+                SubShape::Post => {
+                    quote!(#registry::__orca_subresource!(#path = #name / #sub, step_up = #step_up, second_factor = #second_factor);)
+                }
             }
         },
     );
     let federated = attr.federated.then(|| {
-        let watch = if watch.is_empty() {
-            quote!(None)
-        } else {
+        let watch = if watchable {
             quote!(Some(#registry::federation::watch::<#ty>))
+        } else {
+            quote!(None)
         };
         quote! {
             #registry::inventory::submit! {
@@ -328,6 +415,7 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
     });
     quote! {
         #declared
+        #inferred_watch
         #watched
         #federated
         #(#subs)*
@@ -355,5 +443,19 @@ fn parent_registration(
         quote!(#registry::__orca_sublist!(#ty = #of / #sub);)
     } else {
         quote!(#registry::__orca_subresource!(#ty = #of / #sub, step_up = #step_up, second_factor = #second_factor);)
+    })
+}
+
+fn declares_rules(input: &DeriveInput) -> bool {
+    let syn::Data::Struct(data) = &input.data else {
+        return false;
+    };
+    data.fields.iter().flat_map(|f| &f.attrs).any(|a| {
+        crate::plugin_struct::is_orca_field_attr(a)
+            && a.meta
+                .require_list()
+                .ok()
+                .and_then(|l| crate::listing::nested(l).ok())
+                .is_some_and(|m| m.iter().any(|m| m.path().is_ident("rules")))
     })
 }

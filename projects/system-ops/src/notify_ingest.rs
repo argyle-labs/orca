@@ -1,8 +1,6 @@
 use anyhow::Result;
-use contract::notification_source::{self, FixLink, Ingested, Severity as SourceSeverity};
-use notifications::dismissable::{
-    self as store, Fix, RaiseInput, Severity as NotifySeverity, State,
-};
+use contract::notification_source::{self, Ingested, Severity as SourceSeverity};
+use notifications::dismissable::{self as store, RaiseInput, Severity as NotifySeverity, State};
 use std::collections::HashSet;
 
 const fn map_severity(s: SourceSeverity) -> NotifySeverity {
@@ -14,16 +12,6 @@ const fn map_severity(s: SourceSeverity) -> NotifySeverity {
     }
 }
 
-fn map_fix(f: FixLink) -> Fix {
-    Fix {
-        url: f.url.and_then(|u| u.parse().ok()),
-        provider: f.provider,
-        repair_id: f.repair_id,
-        unit: f.unit.as_deref().and_then(contract::unit::UnitId::of_path),
-        action: f.action,
-    }
-}
-
 fn ingest_key(source: &str, source_ref: &str) -> String {
     format!("{source}:{source_ref}")
 }
@@ -32,10 +20,12 @@ fn raise_input_for(source: &str, ing: Ingested) -> RaiseInput {
     RaiseInput {
         key: ingest_key(source, &ing.source_ref),
         source: source.to_owned(),
+        kind: String::new(),
+        subject: ing.source_ref.clone(),
         source_ref: Some(ing.source_ref),
         severity: map_severity(ing.severity),
         actionable: ing.actionable,
-        fix: ing.fix.map(map_fix),
+        fix: ing.fix,
         title: ing.title,
         body: ing.body,
         user_id: None,
@@ -135,8 +125,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("notify-ingest.db");
         db::with_thread_db_path(&path, || {
-            let conn = db::open_default().expect("open temp db");
-            drop(conn);
+            db::pool::Db::process()
+                .write(|_| Ok(()))
+                .expect("open temp db");
             let rt = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .expect("runtime");

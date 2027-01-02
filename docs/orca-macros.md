@@ -26,7 +26,7 @@ Source: `OrcaUser` in [`projects/auth/src/users.rs`](../projects/auth/src/users.
 - REST: one `/v1/users` route per verb: `GET` list and get, `POST`, `PATCH` and `DELETE`, with cursor pages, search, `filter` and `sort` ([`api/users.md`](api/users.md)).
 - CLI: `orca users list|get|create|patch|delete` ([`cli/users.md`](cli/users.md)).
 - MCP: one tool per verb, for example `users_list` ([`mcp/users.md`](mcp/users.md)).
-- `watch` adds a live stream of changes.
+- Every `list` is watchable: `?watch=true` streams `Change` frames, refreshed on any store write. Naming `watch` and implementing `Watchable::changes` narrows the feed to the tables the rows come from.
 
 ## Per-verb `step_up` and `second_factor`
 
@@ -83,27 +83,31 @@ Source: `MeshInstance` in [`projects/mesh/src/lib.rs`](../projects/mesh/src/lib.
 - List and watch also answer for meshes linked to this one. Each page carries a per-mesh cursor.
 - REST, CLI and MCP are the same as for a local resource ([`api/systems.md`](api/systems.md), [`cli/systems.md`](cli/systems.md), [`mcp/systems.md`](mcp/systems.md)).
 
-## `replicate(signed, immutable_fields, ...)`
+## `replicate(tier = "consistent", ...)`
 
 ```rust
 #[orca::object(
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", signed = "true",
-        immutable_fields = "user_id,user_handle,rp_id,public_key,aaguid,created_at",
-        sealed_fields = "suspect", max = "sign_count",
-        peer_writable = "name,sign_count,backup_eligible,backed_up,last_used_at",
-        verify = owner_is_a_local_user)
+    replicate(crate = ::orca, tier = "consistent", table = "user_passkeys",
+        mutable = "name,sign_count,backup,suspect,last_used_at,updated_at,sealed_by,sealed_at,seal")
 )]
+#[derive(orca::SqlRow)]
+#[sql(table = "user_passkeys", key = "id")]
 pub struct StoredPasskey { /* ... */ }
 ```
 
 Source: `StoredPasskey` in [`projects/auth/src/passkeys/store.rs`](../projects/auth/src/passkeys/store.rs).
 
-- This generates peer-to-peer row sync for the table. `lww` resolves conflicts: the last write wins. `signed` seals rows: it requires `sealed_by`, `sealed_at` and `seal` fields plus `immutable_fields`, and rejects rows whose seal does not verify. `ca_signed` requires `signature`, `signer_id` and `ca_fp` fields and a `ca_signature_holds(&self, conn) -> bool` method; merge rejects rows whose mesh CA signature fails, and readers verify it again. `immutable_fields` (or `immutable = "true"` for the whole row) rejects changes to those columns. `peer_writable` limits what a peer may change. `max` keeps the larger value. `verify` runs a custom check.
+- This registers the table on the consistent tier ([`raft-store.md`](raft-store.md)): it is read and written only through `db::consistent::Consistent<R>`. The row also derives `SqlRow`. `mutable` lists the columns an update may change; `pk` (default `id`) names the key; `on_apply` runs after every committed change to the table on every system.
+- Other keys do not apply to this tier.
+
+## `replicate(signed, immutable_fields, ...)`
+
+- Without `tier`, this generates peer-to-peer row sync for the table. `lww` resolves conflicts: the last write wins. `signed` seals rows: it requires `sealed_by`, `sealed_at` and `seal` fields plus `immutable_fields`, and rejects rows whose seal does not verify. `ca_signed` requires `signature`, `signer_id` and `ca_fp` fields and a `ca_signature_holds(&self, conn) -> bool` method; merge rejects rows whose mesh CA signature fails, and readers verify it again. `immutable_fields` (or `immutable = "true"` for the whole row) rejects changes to those columns. `peer_writable` limits what a peer may change. `max` keeps the larger value. `verify` runs a custom check.
 - Other keys: `pk`, `unique`, `peer_delete`.
-- It has no API surface. See [`replication.md`](replication.md).
+- It has no API surface. See [`raft-store.md`](raft-store.md).
 
 ## An action
 

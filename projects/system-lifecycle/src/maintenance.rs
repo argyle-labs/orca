@@ -207,7 +207,7 @@ async fn baseline_plugin_tick() -> anyhow::Result<()> {
 async fn sweep_tick() -> anyhow::Result<()> {
     tokio::task::spawn_blocking(|| {
         system::update::prune_check_cache();
-        let r = db::pool::with_pooled_or_open(|conn| {
+        let r = db::pool::Db::process().write(|conn| {
             let days = db::maintenance::session_events_retention_days(conn);
             if let Err(e) = db::maintenance::sweep_session_events(conn, days) {
                 tracing::debug!("[maintenance] sweep_session_events: {e:#}");
@@ -218,12 +218,6 @@ async fn sweep_tick() -> anyhow::Result<()> {
                 }
                 Ok(_) => {}
                 Err(e) => tracing::debug!("[maintenance] sweep_expired_mesh_offers: {e:#}"),
-            }
-            let now_ms = utils::time::now_millis_since_epoch();
-            match db::replication_ops::reap(conn, now_ms, db::replication_ops::DEFAULT_TTL_MS) {
-                Ok(n) if n > 0 => tracing::info!("[maintenance] reaped {n} replication op(s)"),
-                Ok(_) => {}
-                Err(e) => tracing::debug!("[maintenance] replication_ops reap: {e:#}"),
             }
             Ok(())
         });
@@ -249,14 +243,14 @@ async fn db_size_tick() -> anyhow::Result<()> {
 }
 
 fn db_size_pass() -> DbSizePass {
-    let r = db::pool::with_pooled_or_open(|conn| {
-        let warn_bytes = threshold(conn, "db.maintenance.warn_bytes", DEFAULT_WARN_BYTES);
-        let max_bytes = threshold(conn, "db.maintenance.max_bytes", DEFAULT_MAX_BYTES);
+    let r = db::pool::Db::process().write(|conn| {
+        let warn_bytes = threshold("db.maintenance.warn_bytes", DEFAULT_WARN_BYTES);
+        let max_bytes = threshold("db.maintenance.max_bytes", DEFAULT_MAX_BYTES);
         if let Err(e) = db::maintenance::incremental_vacuum(conn, INCREMENTAL_VACUUM_PAGES) {
             tracing::debug!("[maintenance] incremental_vacuum: {e:#}");
         }
-        let wal_busy = checkpoint_wal(conn);
-        vacuum_when_oversized(conn, max_bytes)?;
+        let wal_busy = checkpoint_wal();
+        vacuum_when_oversized(max_bytes)?;
         let after = db::maintenance::db_size(conn)?;
         tracing::info!(
             "[maintenance] db_size: {} MiB used, free {:.0}% (warn≥{} MiB, cap≥{} MiB)",
@@ -280,8 +274,8 @@ fn db_size_pass() -> DbSizePass {
     })
 }
 
-fn checkpoint_wal(conn: &rusqlite::Connection) -> bool {
-    match db::maintenance::wal_checkpoint_truncate(conn) {
+fn checkpoint_wal() -> bool {
+    match db::pool::Db::process().write(db::maintenance::wal_checkpoint_truncate) {
         Ok((busy, wal_pages, ckpt)) => {
             tracing::debug!(
                 "[maintenance] wal_checkpoint: busy={busy} wal_pages={wal_pages} checkpointed={ckpt}"
@@ -295,8 +289,8 @@ fn checkpoint_wal(conn: &rusqlite::Connection) -> bool {
     }
 }
 
-fn vacuum_when_oversized(conn: &rusqlite::Connection, max_bytes: i64) -> anyhow::Result<()> {
-    let size = db::maintenance::db_size(conn)?;
+fn vacuum_when_oversized(max_bytes: i64) -> anyhow::Result<()> {
+    let size = db::pool::Db::process().read(db::maintenance::db_size)?;
     let bloated =
         size.total_bytes >= DEFAULT_MIN_VACUUM_BYTES && size.free_ratio() >= FREE_RATIO_TRIGGER;
     if size.total_bytes >= max_bytes || bloated {
@@ -307,7 +301,7 @@ fn vacuum_when_oversized(conn: &rusqlite::Connection, max_bytes: i64) -> anyhow:
             size.total_bytes >= max_bytes,
             bloated
         );
-        if let Err(e) = db::maintenance::vacuum(conn) {
+        if let Err(e) = db::pool::Db::process().write(db::maintenance::vacuum) {
             tracing::warn!("[maintenance] full VACUUM failed: {e:#}");
         }
     }
@@ -347,11 +341,14 @@ fn wal_blocked_warning() -> Event {
     )
 }
 
-fn threshold(conn: &rusqlite::Connection, key: &str, default: i64) -> i64 {
-    match db::settings::get(conn, key) {
-        Ok(Some(v)) => v.trim().parse::<i64>().unwrap_or(default),
-        _ => default,
-    }
+fn threshold(key: &str, default: i64) -> i64 {
+    let raw = settings::get(key);
+    parse_threshold(raw.ok().flatten().as_deref(), default)
+}
+
+fn parse_threshold(raw: Option<&str>, default: i64) -> i64 {
+    raw.and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(default)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -538,12 +535,17 @@ fn notify_filling(host: &str, samples: &[VolumeSample]) {
             Some(hours) => raise_dismissable(&notifications::dismissable::RaiseInput {
                 key,
                 source: LOW_DISK_SOURCE.to_owned(),
+                kind: String::new(),
+                subject: s.mount.clone(),
                 source_ref: Some(s.mount.clone()),
                 severity: notifications::dismissable::Severity::Warn,
                 actionable: true,
                 fix: Some(notifications::dismissable::Fix {
-                    action: Some(system_storage::disk_guard::REPAIR_ACTION.to_owned()),
-                    ..Default::default()
+                    url: None,
+                    remediation: Some(contract::Remediation::Automatic {
+                        tool: system_storage::disk_guard::REPAIR_ACTION.to_owned(),
+                        args: contract::JsonAny::default(),
+                    }),
                 }),
                 title: filling_title(host, s, hours),
                 body: Some(filling_cause(s, hours)),
@@ -622,12 +624,17 @@ fn log_finding_input(
     notifications::dismissable::RaiseInput {
         key: f.key(),
         source: LOG_GUARD_SOURCE.to_owned(),
+        kind: String::new(),
+        subject: f.subject.clone(),
         source_ref: Some(f.subject.clone()),
         severity: notifications::dismissable::Severity::Warn,
         actionable: !f.actions.is_empty(),
         fix: Some(notifications::dismissable::Fix {
-            action: Some(system_storage::disk_guard::REPAIR_ACTION.to_owned()),
-            ..Default::default()
+            url: None,
+            remediation: Some(contract::Remediation::Automatic {
+                tool: system_storage::disk_guard::REPAIR_ACTION.to_owned(),
+                args: contract::JsonAny::default(),
+            }),
         }),
         title: f.title.clone(),
         body: Some(f.cause.clone()),
@@ -708,12 +715,6 @@ struct FilesystemUsage {
     total_gb: u64,
 }
 
-struct LocalVolume {
-    mount: String,
-    total: u64,
-    avail: u64,
-}
-
 struct DiskTransition {
     sample: VolumeSample,
     event: Option<Event>,
@@ -729,6 +730,8 @@ fn raise_low_disk(host: &str, s: &VolumeSample) {
     let input = notifications::dismissable::RaiseInput {
         key: low_disk_key(&s.mount),
         source: LOW_DISK_SOURCE.to_owned(),
+        kind: String::new(),
+        subject: s.mount.clone(),
         source_ref: Some(s.mount.clone()),
         severity: match s.level {
             DiskLevel::Critical => notifications::dismissable::Severity::Critical,
@@ -736,8 +739,11 @@ fn raise_low_disk(host: &str, s: &VolumeSample) {
         },
         actionable: true,
         fix: Some(notifications::dismissable::Fix {
-            action: Some(system_storage::disk_guard::REPAIR_ACTION.to_owned()),
-            ..Default::default()
+            url: None,
+            remediation: Some(contract::Remediation::Automatic {
+                tool: system_storage::disk_guard::REPAIR_ACTION.to_owned(),
+                args: contract::JsonAny::default(),
+            }),
         }),
         title: low_disk_title(host, s.avail),
         body: Some(s.cause.clone()),
@@ -772,11 +778,11 @@ async fn disk_tick() -> anyhow::Result<()> {
             raise_low_disk(host, &t.sample);
         }
         let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", t.sample.mount);
-        let r = db::pool::with_pooled_or_open(|conn| {
+        let r = db::pool::Db::process().write(|_| {
             if t.sample.level == DiskLevel::Ok {
-                db::settings::delete(conn, &key)?;
+                settings::delete(&key)?;
             } else {
-                db::settings::set(conn, &key, t.sample.level.as_token())?;
+                settings::set(&key, t.sample.level.as_token())?;
             }
             Ok(())
         });
@@ -900,21 +906,21 @@ async fn auto_cleanup(cfg: system_storage::disk_guard::DiskGuardConfig) {
     }
 }
 
-fn sample(v: &LocalVolume, t: &Thresholds) -> VolumeSample {
+fn sample(v: &contract::MountUsage, t: &Thresholds) -> VolumeSample {
     let free_pct = if v.total == 0 {
         0
     } else {
-        100 - used_percent(v.total, v.avail).min(100)
+        100 - used_percent(v.total, v.free).min(100)
     };
     VolumeSample {
         mount: v.mount.clone(),
         total: v.total,
-        avail: v.avail,
-        level: DiskLevel::of(t.tone(v.total, v.avail)),
+        avail: v.free,
+        level: DiskLevel::of(t.tone(v.total, v.free)),
         cause: format!(
             "{} has {} GB free of {} GB ({free_pct}% free); {}",
             v.mount,
-            v.avail / GIB,
+            v.free / GIB,
             v.total / GIB,
             t.describe()
         ),
@@ -929,7 +935,8 @@ fn disk_pass() -> (
     let host = system::host_identity::display_hostname();
     let cfg = system_storage::disk_guard::load();
     let thresholds = cfg.thresholds();
-    let mut samples: Vec<VolumeSample> = probe_local_disks()
+    let mut samples: Vec<VolumeSample> = system::system_info::current_or_collect()
+        .disks
         .iter()
         .map(|v| sample(v, &thresholds))
         .collect();
@@ -946,12 +953,13 @@ fn disk_pass() -> (
     for s in samples {
         let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", s.mount);
         let prev = remembered(&s.mount).unwrap_or_else(|| {
-            db::pool::with_pooled_or_open(|conn| {
-                Ok(DiskLevel::parse(
-                    db::settings::get(conn, &key)?.as_deref().unwrap_or(""),
-                ))
-            })
-            .unwrap_or(DiskLevel::Ok)
+            db::pool::Db::process()
+                .write(|_| {
+                    Ok(DiskLevel::parse(
+                        settings::get(&key)?.as_deref().unwrap_or(""),
+                    ))
+                })
+                .unwrap_or(DiskLevel::Ok)
         });
         remember(&s.mount, s.level);
         if prev == s.level {
@@ -986,50 +994,6 @@ fn disk_event(host: &str, s: &VolumeSample) -> Event {
     Event::new(EventClass::Alert, severity, title, LOW_DISK_SOURCE)
         .with_host(host.to_owned())
         .with_body(body)
-}
-
-fn is_data_volume(mount: &str) -> bool {
-    if cfg!(target_os = "macos") {
-        mount == "/System/Volumes/Data" || mount.starts_with("/Volumes/")
-    } else {
-        true
-    }
-}
-
-fn posix_avail(mount: &std::path::Path) -> Option<u64> {
-    let st = rustix::fs::statvfs(mount).ok()?;
-    Some(st.f_bavail.saturating_mul(st.f_frsize))
-}
-
-fn probe_local_disks() -> Vec<LocalVolume> {
-    let disks = sysinfo::Disks::new_with_refreshed_list();
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for d in disks.list() {
-        if d.is_removable()
-            || !system_storage::log_guard::is_measured_filesystem(
-                &d.file_system().to_string_lossy(),
-                d.is_read_only(),
-            )
-        {
-            continue;
-        }
-        let total = d.total_space();
-        if total == 0 {
-            continue;
-        }
-        let mount = d.mount_point().display().to_string();
-        if !is_data_volume(&mount) || !seen.insert(mount.clone()) {
-            continue;
-        }
-        let avail = posix_avail(d.mount_point()).unwrap_or_else(|| d.available_space());
-        out.push(LocalVolume {
-            mount,
-            total,
-            avail,
-        });
-    }
-    out
 }
 
 fn parse_df_root(stdout: &str) -> Option<FilesystemUsage> {
@@ -1108,12 +1072,13 @@ async fn guest_root_usage(vmid: &str, name: &str) -> Option<FilesystemUsage> {
 
 async fn alert_guest_disk(vmid: &str, name: &str, usage: &FilesystemUsage, new: DiskLevel) {
     let key = guest_disk_key(vmid, &usage.mount);
-    let prev = db::pool::with_pooled_or_open(|conn| {
-        Ok(DiskLevel::parse(
-            db::settings::get(conn, &key)?.as_deref().unwrap_or(""),
-        ))
-    })
-    .unwrap_or(DiskLevel::Ok);
+    let prev = db::pool::Db::process()
+        .write(|_| {
+            Ok(DiskLevel::parse(
+                settings::get(&key)?.as_deref().unwrap_or(""),
+            ))
+        })
+        .unwrap_or(DiskLevel::Ok);
     if !should_emit(prev, new) {
         return;
     }
@@ -1125,11 +1090,11 @@ async fn alert_guest_disk(vmid: &str, name: &str, usage: &FilesystemUsage, new: 
         usage.total_gb
     );
     drop(notifications::emit(&guest_disk_event(vmid, name, usage, new)).await);
-    let r = db::pool::with_pooled_or_open(|conn| {
+    let r = db::pool::Db::process().write(|_| {
         if new == DiskLevel::Ok {
-            db::settings::delete(conn, &key)?;
+            settings::delete(&key)?;
         } else {
-            db::settings::set(conn, &key, new.as_token())?;
+            settings::set(&key, new.as_token())?;
         }
         Ok(())
     });
@@ -1260,28 +1225,28 @@ struct WedgeAction {
 }
 
 async fn runner_wedge_tick() -> anyhow::Result<()> {
-    let cfg = db::pool::with_pooled_or_open(read_wedge_config)
-        .unwrap_or_else(|_| WedgeConfig::defaults());
+    let cfg = read_wedge_config().unwrap_or_else(|_| WedgeConfig::defaults());
     if !cfg.enabled || cfg.prefix.trim().is_empty() || !system::capability::is_available("docker") {
         return Ok(());
     }
     let observed = observe_wedge_candidates(&cfg).await;
     let now_unix = utils::time::now_secs_since_epoch();
-    let (policy, actions) = db::pool::with_pooled_or_open(|conn| {
-        let policy = remediation::policy(conn).unwrap_or_else(|e| {
-            tracing::warn!(
-                "[maintenance] runner_wedge: policy read failed ({e}); defaulting to notify"
-            );
-            remediation::RemediationPolicy::default()
+    let (policy, actions) = db::pool::Db::process()
+        .tx(|_| {
+            let policy = remediation::policy().unwrap_or_else(|e| {
+                tracing::warn!(
+                    "[maintenance] runner_wedge: policy read failed ({e}); defaulting to notify"
+                );
+                remediation::RemediationPolicy::default()
+            });
+            let actions = advance_wedge_streaks(&cfg, &observed, now_unix)?;
+            forget_vanished_containers(&observed)?;
+            Ok((policy, actions))
+        })
+        .unwrap_or_else(|e| {
+            tracing::debug!("[maintenance] runner_wedge: state pass failed: {e:#}");
+            (remediation::RemediationPolicy::default(), Vec::new())
         });
-        let actions = advance_wedge_streaks(conn, &cfg, &observed, now_unix)?;
-        forget_vanished_containers(conn, &observed)?;
-        Ok((policy, actions))
-    })
-    .unwrap_or_else(|e| {
-        tracing::debug!("[maintenance] runner_wedge: state pass failed: {e:#}");
-        (remediation::RemediationPolicy::default(), Vec::new())
-    });
     for action in &actions {
         remediate_wedge(action, &policy).await;
     }
@@ -1300,87 +1265,77 @@ impl WedgeConfig {
     }
 }
 
-fn read_wedge_config(conn: &rusqlite::Connection) -> anyhow::Result<WedgeConfig> {
-    let enabled =
-        db::settings::get(conn, "ci.runner.wedge.enabled")?.is_some_and(|v| is_truthy(&v));
-    let prefix = db::settings::get(conn, "ci.runner.wedge.container_prefix")?
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_WEDGE_PREFIX.to_owned());
-    let max_age_min = threshold(
-        conn,
-        "ci.runner.wedge.max_age_min",
-        DEFAULT_WEDGE_MAX_AGE_MIN,
-    );
-    let stall_ticks = threshold(
-        conn,
-        "ci.runner.wedge.stall_ticks",
-        DEFAULT_WEDGE_STALL_TICKS,
-    );
-    let min_cpu_pct = threshold(
-        conn,
-        "ci.runner.wedge.min_cpu_pct",
-        DEFAULT_WEDGE_MIN_CPU_PCT,
-    );
-    Ok(WedgeConfig {
-        enabled,
-        prefix,
-        max_age_secs: max_age_min.max(0) * 60,
-        stall_ticks: tick_count(stall_ticks),
-        min_cpu_pct: cpu_percent(min_cpu_pct),
+fn read_wedge_config() -> anyhow::Result<WedgeConfig> {
+    db::pool::Db::process().read(|_| {
+        let enabled = settings::get("ci.runner.wedge.enabled")?.is_some_and(|v| is_truthy(&v));
+        let prefix = settings::get("ci.runner.wedge.container_prefix")?
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_WEDGE_PREFIX.to_owned());
+        let max_age_min = threshold("ci.runner.wedge.max_age_min", DEFAULT_WEDGE_MAX_AGE_MIN);
+        let stall_ticks = threshold("ci.runner.wedge.stall_ticks", DEFAULT_WEDGE_STALL_TICKS);
+        let min_cpu_pct = threshold("ci.runner.wedge.min_cpu_pct", DEFAULT_WEDGE_MIN_CPU_PCT);
+        Ok(WedgeConfig {
+            enabled,
+            prefix,
+            max_age_secs: max_age_min.max(0) * 60,
+            stall_ticks: tick_count(stall_ticks),
+            min_cpu_pct: cpu_percent(min_cpu_pct),
+        })
     })
 }
 
 fn advance_wedge_streaks(
-    conn: &rusqlite::Connection,
     cfg: &WedgeConfig,
     observed: &[WedgeObserved],
     now_unix: i64,
 ) -> anyhow::Result<Vec<WedgeAction>> {
-    let mut actions: Vec<WedgeAction> = Vec::new();
-    for o in observed {
-        let streak_key = format!("{WEDGE_STREAK_PREFIX}{}", o.id);
-        let prev: u32 = db::settings::get(conn, &streak_key)?
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(0);
-        let streak = o
-            .cpu_pct
-            .map_or(0, |cpu| next_streak(prev, cpu, cfg.min_cpu_pct));
-        db::settings::set(conn, &streak_key, &streak.to_string())?;
+    db::pool::Db::process().tx(|_| {
+        let mut actions: Vec<WedgeAction> = Vec::new();
+        for o in observed {
+            let streak_key = format!("{WEDGE_STREAK_PREFIX}{}", o.id);
+            let prev: u32 = settings::get(&streak_key)?
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0);
+            let streak = o
+                .cpu_pct
+                .map_or(0, |cpu| next_streak(prev, cpu, cfg.min_cpu_pct));
+            settings::set(&streak_key, &streak.to_string())?;
 
-        let age = o.started_unix.map_or(0, |s| age_secs(s, now_unix));
-        let wedged =
-            o.started_unix.is_some() && is_wedged(age, cfg.max_age_secs, streak, cfg.stall_ticks);
-        let alerted_key = format!("{WEDGE_ALERTED_PREFIX}{}", o.id);
-        if wedged && db::settings::get(conn, &alerted_key)?.is_none() {
-            actions.push(WedgeAction {
-                id: o.id.clone(),
-                name: o.name.clone(),
-                age_min: age / 60,
-                cpu_pct: o.cpu_pct.unwrap_or(0.0),
-                streak,
-            });
-        }
-    }
-    Ok(actions)
-}
-
-fn forget_vanished_containers(
-    conn: &rusqlite::Connection,
-    observed: &[WedgeObserved],
-) -> anyhow::Result<()> {
-    let present: std::collections::HashSet<&str> = observed.iter().map(|o| o.id.as_str()).collect();
-    for prefix in [WEDGE_STREAK_PREFIX, WEDGE_ALERTED_PREFIX] {
-        for (key, _) in db::settings::list_prefix(conn, prefix)? {
-            let id = key.strip_prefix(prefix).unwrap_or(&key);
-            if !present.contains(id)
-                && let Err(e) = db::settings::delete(conn, &key)
-            {
-                tracing::debug!("[maintenance] runner_wedge: state cleanup {key}: {e:#}");
+            let age = o.started_unix.map_or(0, |s| age_secs(s, now_unix));
+            let wedged = o.started_unix.is_some()
+                && is_wedged(age, cfg.max_age_secs, streak, cfg.stall_ticks);
+            let alerted_key = format!("{WEDGE_ALERTED_PREFIX}{}", o.id);
+            if wedged && settings::get(&alerted_key)?.is_none() {
+                actions.push(WedgeAction {
+                    id: o.id.clone(),
+                    name: o.name.clone(),
+                    age_min: age / 60,
+                    cpu_pct: o.cpu_pct.unwrap_or(0.0),
+                    streak,
+                });
             }
         }
-    }
-    Ok(())
+        Ok(actions)
+    })
+}
+
+fn forget_vanished_containers(observed: &[WedgeObserved]) -> anyhow::Result<()> {
+    db::pool::Db::process().tx(|_| {
+        let present: std::collections::HashSet<&str> =
+            observed.iter().map(|o| o.id.as_str()).collect();
+        for prefix in [WEDGE_STREAK_PREFIX, WEDGE_ALERTED_PREFIX] {
+            for (key, _) in settings::list_prefix(prefix)? {
+                let id = key.strip_prefix(prefix).unwrap_or(&key);
+                if !present.contains(id)
+                    && let Err(e) = settings::delete(&key)
+                {
+                    tracing::debug!("[maintenance] runner_wedge: state cleanup {key}: {e:#}");
+                }
+            }
+        }
+        Ok(())
+    })
 }
 
 async fn remediate_wedge(action: &WedgeAction, policy: &remediation::RemediationPolicy) {
@@ -1390,8 +1345,8 @@ async fn remediate_wedge(action: &WedgeAction, policy: &remediation::Remediation
     }
     emit_wedge_event(action, killed).await;
     let alerted_key = format!("{WEDGE_ALERTED_PREFIX}{}", action.id);
-    let r = db::pool::with_pooled_or_open(|conn| {
-        db::settings::set(conn, &alerted_key, "1")?;
+    let r = db::pool::Db::process().write(|_| {
+        settings::set(&alerted_key, "1")?;
         Ok(())
     });
     if let Err(e) = r {
@@ -1530,24 +1485,12 @@ async fn emit_wedge_event(action: &WedgeAction, killed: bool) {
 mod tests {
     use super::*;
 
-    fn conn_with_settings() -> rusqlite::Connection {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL,
-                updated_at TEXT
-            );",
-        )
-        .unwrap();
-        conn
-    }
-
-    fn volume(mount: &str, total_gb: u64, avail_gb: u64) -> LocalVolume {
-        LocalVolume {
+    fn volume(mount: &str, total_gb: u64, avail_gb: u64) -> contract::MountUsage {
+        contract::MountUsage {
             mount: mount.into(),
             total: total_gb * GIB,
-            avail: avail_gb * GIB,
+            used: (total_gb - avail_gb) * GIB,
+            free: avail_gb * GIB,
         }
     }
 
@@ -1618,12 +1561,6 @@ mod tests {
     }
 
     #[test]
-    fn posix_free_space_is_what_the_volume_can_write_now() {
-        let avail = posix_avail(std::path::Path::new("/")).unwrap();
-        assert!(avail > 0);
-    }
-
-    #[test]
     fn a_low_disk_remedy_offers_the_cleanup_plan_first() {
         let t = system_storage::disk_guard::DiskGuardConfig::default().thresholds();
         let r = low_disk_remedy("mint", &sample(&volume("/data", 1000, 34), &t));
@@ -1636,58 +1573,11 @@ mod tests {
     }
 
     #[test]
-    fn only_data_volumes_are_sampled_on_macos() {
-        if cfg!(target_os = "macos") {
-            assert!(is_data_volume("/System/Volumes/Data"));
-            assert!(is_data_volume("/Volumes/ext"));
-            assert!(!is_data_volume("/"));
-            assert!(!is_data_volume("/System/Volumes/VM"));
-        } else {
-            assert!(is_data_volume("/"));
-        }
-    }
-
-    #[test]
-    fn threshold_returns_default_when_unset() {
-        let conn = conn_with_settings();
-        assert_eq!(
-            threshold(&conn, "db.maintenance.warn_bytes", DEFAULT_WARN_BYTES),
-            DEFAULT_WARN_BYTES
-        );
-    }
-
-    #[test]
-    fn threshold_reads_override_when_present() {
-        let conn = conn_with_settings();
-        db::settings::set(&conn, "db.maintenance.max_bytes", "12345").unwrap();
-        assert_eq!(
-            threshold(&conn, "db.maintenance.max_bytes", DEFAULT_MAX_BYTES),
-            12345
-        );
-    }
-
-    #[test]
-    fn threshold_trims_whitespace() {
-        let conn = conn_with_settings();
-        db::settings::set(&conn, "k", "  777  ").unwrap();
-        assert_eq!(threshold(&conn, "k", 1), 777);
-    }
-
-    #[test]
-    fn threshold_falls_back_on_unparseable_value() {
-        let conn = conn_with_settings();
-        db::settings::set(&conn, "k", "not-a-number").unwrap();
-        assert_eq!(
-            threshold(&conn, "k", DEFAULT_MIN_VACUUM_BYTES),
-            DEFAULT_MIN_VACUUM_BYTES
-        );
-    }
-
-    #[test]
-    fn threshold_accepts_negative_override() {
-        let conn = conn_with_settings();
-        db::settings::set(&conn, "k", "-5").unwrap();
-        assert_eq!(threshold(&conn, "k", 100), -5);
+    fn parse_threshold_trims_and_falls_back() {
+        assert_eq!(parse_threshold(None, 9), 9);
+        assert_eq!(parse_threshold(Some("  777  "), 1), 777);
+        assert_eq!(parse_threshold(Some("-5"), 100), -5);
+        assert_eq!(parse_threshold(Some("not-a-number"), 3), 3);
     }
 
     #[test]
@@ -1795,11 +1685,12 @@ mod tests {
     #[test]
     fn db_size_pass_warns_when_over_configured_warn_bytes() {
         let pass = with_temp_db(|| {
-            db::pool::with_pooled_or_open(|conn| {
-                db::settings::set(conn, "db.maintenance.warn_bytes", "1").unwrap();
-                Ok(())
-            })
-            .unwrap();
+            db::pool::Db::process()
+                .write(|_| {
+                    settings::set("db.maintenance.warn_bytes", "1").unwrap();
+                    Ok(())
+                })
+                .unwrap();
             db_size_pass()
         });
         assert_eq!(pass.warnings.len(), 1, "expected exactly one size warning");
@@ -1831,11 +1722,12 @@ mod tests {
     #[tokio::test]
     async fn db_size_tick_completes_on_migrated_db() {
         let res = with_temp_db_async(|| async {
-            db::pool::with_pooled_or_open(|conn| {
-                db::settings::set(conn, "db.maintenance.warn_bytes", "1").unwrap();
-                Ok(())
-            })
-            .unwrap();
+            db::pool::Db::process()
+                .write(|_| {
+                    settings::set("db.maintenance.warn_bytes", "1").unwrap();
+                    Ok(())
+                })
+                .unwrap();
             db_size_tick().await
         })
         .await;

@@ -20,16 +20,18 @@ pub enum Method {
     Patch,
     BulkPatch,
     Delete,
+    Upsert,
 }
 
 impl Method {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::List,
         Self::Get,
         Self::Create,
         Self::Patch,
         Self::BulkPatch,
         Self::Delete,
+        Self::Upsert,
     ];
 
     #[must_use]
@@ -41,6 +43,7 @@ impl Method {
             Self::Patch => "patch",
             Self::BulkPatch => "bulk-patch",
             Self::Delete => "delete",
+            Self::Upsert => "upsert",
         }
     }
 
@@ -51,6 +54,7 @@ impl Method {
             Self::Create => HttpMethod::Post,
             Self::Patch | Self::BulkPatch => HttpMethod::Patch,
             Self::Delete => HttpMethod::Delete,
+            Self::Upsert => HttpMethod::Put,
         }
     }
 
@@ -63,6 +67,7 @@ impl Method {
                 | (Self::Patch, Self::Patch)
                 | (Self::BulkPatch, Self::BulkPatch)
                 | (Self::Delete, Self::Delete)
+                | (Self::Upsert, Self::Upsert)
         )
     }
 
@@ -87,7 +92,7 @@ impl Method {
     pub const fn writes(self) -> bool {
         matches!(
             self,
-            Self::Create | Self::Patch | Self::BulkPatch | Self::Delete
+            Self::Create | Self::Patch | Self::BulkPatch | Self::Delete | Self::Upsert
         )
     }
 }
@@ -97,6 +102,7 @@ pub enum HttpMethod {
     Get,
     Post,
     Patch,
+    Put,
     Delete,
     Any,
 }
@@ -115,6 +121,7 @@ pub struct ResourceTools {
     pub patch: ResourceToolName,
     pub bulk_patch: ResourceToolName,
     pub delete: ResourceToolName,
+    pub upsert: ResourceToolName,
 }
 
 impl ResourceTools {
@@ -127,11 +134,13 @@ impl ResourceTools {
             Method::Patch => self.patch,
             Method::BulkPatch => self.bulk_patch,
             Method::Delete => self.delete,
+            Method::Upsert => self.upsert,
         }
     }
 }
 
 pub trait ResourceDecl: Sized + Send + Sync + 'static {
+    type DeleteOptions: ResourceData + clap::Args;
     const NAME: &'static str;
     const SINGLETON: bool;
     const METHODS: &'static [Method];
@@ -143,9 +152,12 @@ pub trait ResourceDecl: Sized + Send + Sync + 'static {
     fn declares(method: Method) -> bool {
         match method {
             Method::BulkPatch => !Self::SINGLETON && Self::METHODS.contains(&Method::Patch),
-            Method::List | Method::Get | Method::Create | Method::Patch | Method::Delete => {
-                Self::METHODS.contains(&method)
-            }
+            Method::List
+            | Method::Get
+            | Method::Create
+            | Method::Patch
+            | Method::Delete
+            | Method::Upsert => Self::METHODS.contains(&method),
         }
     }
 
@@ -177,6 +189,18 @@ pub type Query<R> = ListQuery<<R as Resource>::Filter, <R as Resource>::SortKey>
 pub struct StdinField {
     pub field: &'static str,
     pub flag: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FollowUp {
+    pub prompt: &'static str,
+    pub carry: &'static [Carry],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Carry {
+    pub from: &'static str,
+    pub into: &'static str,
 }
 
 #[orca_macros::object(partial_eq, no_schema, verbatim)]
@@ -370,7 +394,57 @@ impl<T: Clone + Send> ChangeFeed for BroadcastChanges<T> {
 }
 
 pub trait Watchable: Resource {
-    fn changes() -> Box<dyn ChangeFeed>;
+    #[must_use]
+    fn changes() -> Box<dyn ChangeFeed> {
+        writes::every_write()
+    }
+}
+
+pub mod writes {
+    use super::ChangeFeed;
+
+    #[cfg(feature = "in-process")]
+    const CAPACITY: usize = 256;
+
+    #[cfg(feature = "in-process")]
+    fn sender() -> &'static tokio::sync::broadcast::Sender<&'static str> {
+        static SENDER: std::sync::OnceLock<tokio::sync::broadcast::Sender<&'static str>> =
+            std::sync::OnceLock::new();
+        SENDER.get_or_init(|| tokio::sync::broadcast::channel(CAPACITY).0)
+    }
+
+    #[cfg(feature = "in-process")]
+    pub fn announce(entity: &'static str) {
+        drop(sender().send(entity));
+    }
+
+    #[cfg(feature = "in-process")]
+    #[must_use]
+    pub fn subscribe() -> tokio::sync::broadcast::Receiver<&'static str> {
+        sender().subscribe()
+    }
+
+    #[cfg(feature = "in-process")]
+    #[must_use]
+    pub fn every_write() -> Box<dyn ChangeFeed> {
+        Box::new(super::BroadcastChanges(subscribe()))
+    }
+
+    #[cfg(not(feature = "in-process"))]
+    #[must_use]
+    pub fn every_write() -> Box<dyn ChangeFeed> {
+        Box::new(Closed)
+    }
+
+    #[cfg(not(feature = "in-process"))]
+    struct Closed;
+
+    #[cfg(not(feature = "in-process"))]
+    impl ChangeFeed for Closed {
+        fn next(&mut self) -> utils::BoxFuture<'_, super::ChangeSignal> {
+            Box::pin(async { super::ChangeSignal::Closed })
+        }
+    }
 }
 
 pub trait WatchSnapshots<T>: Send {
@@ -478,6 +552,7 @@ pub trait Resource: ResourceDecl {
     const CREATE_ROLE: &'static str = Self::WRITE_ROLE;
     const DELETE_ROLE: &'static str = Self::WRITE_ROLE;
     const STDIN_FIELDS: &'static [StdinField] = &[];
+    const CREATE_FOLLOW_UP: Option<FollowUp> = None;
 
     fn patch_role(_changes: &Self::Changes) -> &'static str {
         Self::WRITE_ROLE
@@ -498,6 +573,10 @@ pub trait Resource: ResourceDecl {
         Box::pin(async { Err(missing::<Self>(Method::Create)) })
     }
 
+    fn upsert(_draft: Self::Draft, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self::Item>>> {
+        Box::pin(async { Err(missing::<Self>(Method::Upsert)) })
+    }
+
     fn patch(
         _key: Self::Key,
         _changes: Self::Changes,
@@ -508,6 +587,14 @@ pub trait Resource: ResourceDecl {
 
     fn delete(_key: Self::Key, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self::Item>>> {
         Box::pin(async { Err(missing::<Self>(Method::Delete)) })
+    }
+
+    fn delete_with(
+        key: Self::Key,
+        _options: Self::DeleteOptions,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<Self::Item>>> {
+        Self::delete(key, ctx)
     }
 
     fn check_bulk_changes(_changes: &Self::Changes) -> Result<()> {
@@ -550,6 +637,7 @@ pub trait SubResource: SubResourceDecl {
     type Output: ResourceData;
     const REQUIRED_ROLE: &'static str = "admin";
     const SENSITIVE: bool = false;
+    const REVEALS: bool = true;
 
     fn reason(_body: &Self::Body) -> Option<&str> {
         None
@@ -574,6 +662,19 @@ pub trait SubList: SubResourceDecl {
     ) -> BoxFuture<'_, Result<Page<Self::Item>>>;
 }
 
+pub trait SubGet: SubResourceDecl {
+    type Of: Resource;
+    type Query: ResourceData + clap::Args;
+    type Output: ResourceData;
+    const READ_ROLE: &'static str = "admin";
+
+    fn get(
+        key: <Self::Of as Resource>::Key,
+        query: Self::Query,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Self::Output>>;
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Placement {
     pub parent: Option<utils::id::StoredId>,
@@ -588,7 +689,7 @@ pub fn set_raft_voters(voters: fn() -> Vec<String>) {
     }
 }
 
-fn raft_voters() -> Vec<String> {
+pub fn raft_voters() -> Vec<String> {
     RAFT_VOTERS.get().map(|voters| voters()).unwrap_or_default()
 }
 

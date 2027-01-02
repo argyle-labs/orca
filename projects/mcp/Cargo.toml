@@ -11,12 +11,11 @@ path = "src/lib.rs"
 
 [features]
 default = ["db"]
-db = ["dep:db", "dep:rusqlite"]
+db = ["dep:db"]
 
 [dependencies]
 contract = { workspace = true, features = ["in-process"] }
 orca = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 
 utils = { workspace = true, features = ["reactor"] }
@@ -24,7 +23,6 @@ net = { workspace = true }
 wire = { workspace = true, features = ["framing"] }
 db = { workspace = true, default-features = true, optional = true }
 anyhow = { workspace = true }
-rusqlite = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync", "time", "io-util", "process"] }
 futures-util = { workspace = true }
 tracing = { workspace = true }

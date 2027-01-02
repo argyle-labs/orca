@@ -7,7 +7,6 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 use contract::config::{Config, DevMode, EntryPoint, OrcaEnv};
 use dev::dev_serve as dev_serve_cmd;
-use dev::mode as dev_mode;
 use orca_server::mcp;
 use orca_server::serve;
 use system_lifecycle::hook::{self as hook_cmd, HookAction};
@@ -55,14 +54,13 @@ enum Command {
     },
 
     #[command(
-        about = "Dev mode. With no subcommand: start an in-process dev server that parks the stable daemon on the port and reclaims on exit. Subcommands manage an ISOLATED working-checkout overlay that runs alongside prod (own home + port), leaving the prod daemon untouched."
+        name = "dev-park",
+        about = "Start an in-process dev server that parks the stable daemon on the port and reclaims it on exit. The isolated working-checkout overlay is the `dev` resource."
     )]
     Dev {
-        #[command(subcommand)]
-        action: Option<DevAction>,
         #[arg(short, long)]
         #[arg(
-            help = "HTTP port for the in-process parking dev server (no-subcommand form). Unset ⇒ resolved per-instance via `db::ports::http_port()` (env > persisted DB port > const)."
+            help = "HTTP port for the in-process parking dev server. Unset ⇒ resolved per-instance via `db::ports::http_port()` (env > persisted DB port > const)."
         )]
         port: Option<u16>,
     },
@@ -80,12 +78,6 @@ enum Command {
         #[arg(long, default_value_t = 12009)]
         #[arg(help = "Port to listen on (default: 12009)")]
         port: u16,
-    },
-
-    #[command(about = "Mesh networking — bootstrap, pairing, trust, peer management")]
-    Mesh {
-        #[command(subcommand)]
-        action: MeshAction,
     },
 
     #[command(
@@ -108,6 +100,18 @@ enum Command {
     Openapi {
         #[command(subcommand)]
         action: OpenapiAction,
+    },
+
+    #[command(about = "Print the resource views document or its JSON Schema as raw JSON")]
+    Views {
+        #[command(subcommand)]
+        action: ViewsAction,
+    },
+
+    #[command(about = "Maintain the spec/since field baseline")]
+    Spec {
+        #[command(subcommand)]
+        action: SpecAction,
     },
 
     #[command(about = "Schema migrations generated from the declared tables")]
@@ -136,84 +140,6 @@ enum Command {
 }
 
 #[derive(Subcommand)]
-enum DevAction {
-    #[command(
-        about = "Bring up an isolated dev daemon built from your WORKING CHECKOUT (uncommitted changes included) on its own port + home. Prod keeps running untouched — no park, no shared state."
-    )]
-    Enable {
-        #[arg(long, value_name = "DIR")]
-        #[arg(help = "Working-checkout repo root. Default: git toplevel of the cwd.")]
-        path: Option<std::path::PathBuf>,
-    },
-    #[command(about = "Stop the isolated dev daemon. State is preserved unless `--purge`.")]
-    Disable {
-        #[arg(long)]
-        #[arg(help = "Also remove the isolated dev home (fresh state on next enable)")]
-        purge: bool,
-    },
-    #[command(about = "Show the isolated dev instance: running, home, port, pid, git rev/dirty")]
-    Status,
-    #[command(
-        about = "Run a command against the dev instance (`ORCA_HOME`/`ORCA_HTTP_PORT` set), e.g. `orca dev exec -- orca system list`."
-    )]
-    Exec {
-        #[arg(
-            trailing_var_arg = true,
-            allow_hyphen_values = true,
-            value_name = "CMD"
-        )]
-        cmd: Vec<String>,
-    },
-    #[command(about = "`git pull --ff-only` the cloned `$ORCA_HOME/dev/orca` repo")]
-    Sync,
-}
-
-#[derive(Subcommand)]
-enum MeshAction {
-    #[command(
-        about = "Founder bootstrap. Creates the mesh CA + this host's mesh cert. Idempotent."
-    )]
-    Init,
-    #[command(about = "Show orcas seen on the network (mDNS-discovered)")]
-    Discover,
-    #[command(about = "Show pending mesh-membership offers awaiting `orca mesh accept`")]
-    Pending,
-    #[command(about = "Accept an inbound offer by pairing code (printed on the inviter's CLI)")]
-    Accept { code: String },
-    #[command(
-        about = "Manual fallback when mDNS doesn't see the inviter — point at a specific addr `host[:port]`. Alias for `orca mesh join`."
-    )]
-    Connect {
-        addr: String,
-        #[arg(long)]
-        #[arg(help = "Join token; `-` reads it from stdin. Falls back to `ORCA_JOIN_TOKEN`.")]
-        token: Option<String>,
-    },
-    #[command(
-        about = "Joiner-initiated handshake. Dials the inviter over the bootstrap channel (TOFU first contact, then signed-echo fp check) and lands a pending inbound offer ready for `orca mesh accept`. Requires a join token from `orca mesh token` on the inviter."
-    )]
-    Join {
-        addr: String,
-        #[arg(long)]
-        #[arg(help = "Join token; `-` reads it from stdin. Falls back to `ORCA_JOIN_TOKEN`.")]
-        token: Option<String>,
-    },
-    #[command(about = "Issue a single-use, short-lived join token for one joiner")]
-    Token,
-    #[command(about = "List known peers")]
-    List,
-    #[command(
-        about = "Leave the mesh. Notifies peers, wipes mesh PKI + mesh tables. Use `--wipe-secrets` to also truncate the secrets table; `--wipe-all` for a near-fresh-install state (also wipes plugin_data, oauth tokens, profile credentials). Bootstrap identity (host pubkey) is preserved."
-    )]
-    Leave {
-        #[arg(long)]
-        wipe_secrets: bool,
-        #[arg(long)]
-        wipe_all: bool,
-    },
-}
-
-#[derive(Subcommand)]
 enum DbAction {
     #[command(
         about = "Diff the declared tables against schema.lock, write the up and down migration, and update the lock. Run from the repo root."
@@ -234,6 +160,25 @@ enum DbAction {
 }
 
 #[derive(Subcommand)]
+enum SpecAction {
+    #[command(
+        about = "Record every unrecorded field in spec/since at the workspace version; existing entries are never rewritten"
+    )]
+    Stamp {
+        #[arg(long, default_value = "projects/tool-registry/spec/since")]
+        dir: std::path::PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum ViewsAction {
+    #[command(about = "Print the views document peacock generates its screens from")]
+    Emit,
+    #[command(about = "Print the versioned JSON Schema of the views document")]
+    Schema,
+}
+
+#[derive(Subcommand)]
 enum OpenapiAction {
     #[command(about = "Print the live OpenAPI 3 JSON spec to stdout (no envelope, no server boot)")]
     Emit,
@@ -241,7 +186,9 @@ enum OpenapiAction {
 
 #[derive(Subcommand)]
 enum DocsAction {
-    #[command(about = "Write docs/api, docs/mcp, docs/cli and docs/seams from the registrations")]
+    #[command(
+        about = "Write the REST, MCP, CLI, seam and cutover references from the registrations"
+    )]
     Generate {
         #[arg(
             long,
@@ -252,7 +199,7 @@ enum DocsAction {
         #[arg(
             long,
             default_value = "docs",
-            help = "The directory that holds the four reference trees"
+            help = "The directory that holds the reference trees"
         )]
         out: std::path::PathBuf,
     },
@@ -260,18 +207,6 @@ enum DocsAction {
 
 #[derive(Subcommand)]
 enum AdminAction {
-    #[command(
-        about = "Reset a user's password. Reads the new password from stdin (no plaintext on argv). Requires shell access to this host's `orca` user — there is deliberately no REST/MCP/peer surface for this command."
-    )]
-    ResetPassword {
-        #[arg(help = "Username (case-insensitive). Must already exist in `users`.")]
-        username: String,
-        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-        #[arg(
-            help = "Revoke every active session for the user after the password change. Default true."
-        )]
-        revoke_sessions: bool,
-    },
     #[command(
         about = "Privileged autofs applier: reads a JSON `PrivilegedOp` from stdin and executes it as root (write validated config files + restart autofs, or force-unmount wedged mounts). Invoked by the daemon via `sudo -n` — the one privileged surface for storage. Never exposed over REST/MCP/peer."
     )]
@@ -297,7 +232,7 @@ enum AdminAction {
     )]
     UnitMigrate,
     #[command(
-        about = "Apply the mesh-port firewall as root: reads a JSON `MeshFirewallIntent` (mesh port, listen addresses, admitted peers) from stdin, capped in size, and replaces the `inet orca_mesh` nftables table so only admitted peers reach the mesh port. Invoked by the daemon via `sudo -n`; never exposed over REST/MCP/peer."
+        about = "Apply the mesh firewall as root: reads a JSON `MeshFirewallIntent` (mesh and raft ports, listen addresses, admitted peers) from stdin, capped in size, and replaces the `inet orca_mesh` nftables table so only admitted peers reach those ports. Invoked by the daemon via `sudo -n`; never exposed over REST/MCP/peer."
     )]
     MeshFirewallApply,
     #[command(
@@ -318,31 +253,6 @@ enum AdminAction {
         about = "`plugin-trust` with the signature required and the plugin name read from stdin, so its sudoers grant names no argument wildcard. Invoked by the daemon via `sudo -n` after a catalog install saves a signature."
     )]
     PluginTrustSigned,
-    #[command(
-        about = "List all users (id, username, role, updated_at). Local-only; requires shell + DB access. Used to diagnose replicated user-id divergence."
-    )]
-    ListUsers,
-    #[command(
-        about = "Delete a single user row by id. Local-only. Used to remove a divergent duplicate user (same username, different id) that is blocking `users` replication merge (UNIQUE(username_lower))."
-    )]
-    PruneUser {
-        #[arg(help = "The exact `users.id` to delete")]
-        id: String,
-        #[arg(long, default_value_t = false)]
-        #[arg(
-            help = "Delete even if it is the last admin on this host. Safe in a mesh: a fleet-canonical admin backfills via replication once the colliding row is gone."
-        )]
-        force: bool,
-    },
-    #[command(
-        about = "Set a user's role. Local-only. The only way to grant `super-admin` — there is deliberately no REST/MCP path to self-promote."
-    )]
-    SetRole {
-        #[arg(help = "The exact `users.id` to update (see `list-users`)")]
-        id: String,
-        #[arg(help = "One of `read-only`, `user`, `admin`, `super-admin`")]
-        role: String,
-    },
 }
 
 fn daemon_log_path() -> Option<String> {
@@ -411,13 +321,6 @@ fn say(line: impl std::fmt::Display) -> Result<()> {
 
 fn say_err(line: impl std::fmt::Display) -> Result<()> {
     writeln!(std::io::stderr().lock(), "{line}")?;
-    Ok(())
-}
-
-fn prompt(text: &str) -> Result<()> {
-    let mut err = std::io::stderr().lock();
-    write!(err, "{text}")?;
-    err.flush()?;
     Ok(())
 }
 
@@ -500,7 +403,7 @@ async fn route_registered_op(env: &OrcaEnv, dev_mode: DevMode) -> Option<Result<
 async fn run_registered_op(rest: Vec<String>, env: OrcaEnv, dev_mode: DevMode) -> Result<()> {
     let config = db::startup::load_config(env)?.with_dev_mode(dev_mode);
     system::host_identity::init(&config.app_dir)?;
-    stamp_system_id_and_reconcile_config(&config);
+    stamp_system_id_and_reconcile_config();
     dispatch_op(rest, std::sync::Arc::new(config)).await
 }
 
@@ -530,7 +433,7 @@ async fn run() -> Result<()> {
         tee_keep: None,
     })?;
 
-    orca_server::daemon_client::HttpDaemonClient::install();
+    orca_server::daemon_client::HttpDaemonClient::install(env.token.clone());
     dispatch::init()?;
     system::init()?;
 
@@ -542,6 +445,15 @@ async fn run() -> Result<()> {
     }) = Cli::try_parse()
     {
         return cmd_db_migrate(name.as_deref(), check);
+    }
+
+    if let Ok(Cli {
+        command: Some(Command::Spec {
+            action: SpecAction::Stamp { dir },
+        }),
+    }) = Cli::try_parse()
+    {
+        return cmd_spec_stamp(&dir);
     }
 
     if let Some(result) = route_registered_op(&env, dev_mode).await {
@@ -558,7 +470,7 @@ async fn run() -> Result<()> {
         db::startup::install_shared_config(db::startup::load_config(env)?.with_dev_mode(dev_mode));
     system::host_identity::init(&config.app_dir)?;
     db::startup::init(&config);
-    stamp_system_id_and_reconcile_config(&config);
+    stamp_system_id_and_reconcile_config();
     if let Err(e) = bootstrap_default_profile(&config) {
         tracing::warn!("profile bootstrap failed: {e}");
     }
@@ -566,6 +478,12 @@ async fn run() -> Result<()> {
 }
 
 async fn run_command(command: Option<Command>, config: std::sync::Arc<Config>) -> Result<()> {
+    if !matches!(
+        command,
+        Some(Command::Serve { .. } | Command::Daemon { .. } | Command::Dev { .. })
+    ) {
+        serve::install_daemon_client();
+    }
     match command {
         Some(Command::McpServe) => {
             serve::install_panic_hook();
@@ -581,14 +499,16 @@ async fn run_command(command: Option<Command>, config: std::sync::Arc<Config>) -
             serve::run_daemon(port, std::sync::Arc::clone(&config)).await?;
             exit_for_requested_restart()
         }
-        Some(Command::Dev { action, port }) => cmd_dev_action(action, port, &config).await,
+        Some(Command::Dev { port }) => {
+            let port = port.unwrap_or_else(db::ports::http_port);
+            cmd_dev(port, &config).await
+        }
         Some(Command::Hook { action }) => hook_cmd::cmd_hook(action, &config.env),
         Some(Command::Admin { action }) => cmd_admin(action, &config).await,
         Some(Command::Op(argv)) => dispatch_op(argv, config).await,
         Some(Command::DevServe { binary, port }) => {
             dev_serve_cmd::cmd_dev_serve(binary.as_deref(), port).await
         }
-        Some(Command::Mesh { action }) => cmd_mesh(action, &config.env).await,
         Some(Command::Install(install)) => run_local(config, |ctx| {
             system_lifecycle::commands::system_create(install, ctx)
         }),
@@ -596,78 +516,21 @@ async fn run_command(command: Option<Command>, config: std::sync::Arc<Config>) -
             system_lifecycle::commands::system_delete(uninstall, ctx)
         }),
         Some(Command::Db { .. }) => anyhow::bail!("`orca db` runs before startup"),
+        Some(Command::Spec { .. }) => anyhow::bail!("`orca spec` runs before startup"),
         Some(Command::Openapi {
             action: OpenapiAction::Emit,
         }) => cmd_openapi_emit(),
+        Some(Command::Views {
+            action: ViewsAction::Emit,
+        }) => say(serve::openapi::committed_views()?),
+        Some(Command::Views {
+            action: ViewsAction::Schema,
+        }) => say(serve::openapi::views_json_schema()?),
         Some(Command::Docs {
             action: DocsAction::Generate { spec, out },
         }) => cmd_docs_generate(&spec, &out),
         None => anyhow::bail!("no command given; run `orca --help`"),
     }
-}
-
-async fn cmd_mesh(action: MeshAction, env: &OrcaEnv) -> Result<()> {
-    match action {
-        MeshAction::Init => cmd_mesh_init(),
-        MeshAction::Discover => mesh::cli::cmd_mesh_discover(),
-        MeshAction::Pending => mesh::cli::cmd_mesh_pending(),
-        MeshAction::Accept { code } => mesh::cli::cmd_mesh_accept(&code).await,
-        MeshAction::Connect { addr, token } => {
-            let token = mesh::cli::resolve_join_token(token.as_deref(), env)?;
-            mesh::cli::cmd_mesh_connect(&addr, &token).await
-        }
-        MeshAction::Join { addr, token } => {
-            let token = mesh::cli::resolve_join_token(token.as_deref(), env)?;
-            mesh::cli::cmd_mesh_join(&addr, &token).await
-        }
-        MeshAction::Token => {
-            let out = mesh::exec::issue_join_token()?;
-            say(&out.token)?;
-            say_err(format_args!(
-                "  single-use; expires at {} — on the joiner run `orca mesh join <this-host> --token -` and paste it",
-                out.expires_at.to_rfc3339()
-            ))
-        }
-        MeshAction::List => mesh::cli::cmd_mesh_list(),
-        MeshAction::Leave {
-            wipe_secrets,
-            wipe_all,
-        } => {
-            let wipe = if wipe_all {
-                mesh::cli::LeaveWipe::All
-            } else if wipe_secrets {
-                mesh::cli::LeaveWipe::Secrets
-            } else {
-                mesh::cli::LeaveWipe::Membership
-            };
-            mesh::cli::cmd_mesh_leave(wipe).await
-        }
-    }
-}
-
-fn cmd_mesh_init() -> Result<()> {
-    let pki = mesh::pki_dir();
-    let host = system::host_identity::machine_id().to_owned();
-    pki::init_mesh_ca(&pki, &host)?;
-    pki::load_or_init_bootstrap_cert(&pki)?;
-    let conn = db::open_default()?;
-    db::mesh::set_secure(&conn, true)?;
-    let mesh_id = utils::id::new();
-    db::mesh::set_mesh_id(&conn, &mesh_id)?;
-    say(format_args!(
-        "✓ mesh CA initialized at {}",
-        pki.join("mesh").display()
-    ))?;
-    say(format_args!("  mesh id: {mesh_id}"))?;
-    say(format_args!(
-        "  founder peer id: {host}  (machine_id; display: {})",
-        system::host_identity::hostname()
-    ))?;
-    say("  tier: secure (may hold other members' secrets)")?;
-    say(
-        "  next: start the daemon, then admit a host with `orca mesh token` here + \
-         `orca mesh join <this-host> --token <token>` on the joiner.",
-    )
 }
 
 fn cli_command() -> clap::Command {
@@ -695,7 +558,7 @@ fn mcp_tools() -> Result<Vec<api_docs::mcp::DocTool>> {
         .collect()
 }
 
-fn docs_tree(api_spec: &str) -> Result<api_docs::DocTree> {
+fn docs_tree(api_spec: &str, legacy_spec: &str) -> Result<api_docs::DocTree> {
     let live_spec = api_docs::parse_spec(&serve::openapi::committed_spec()?)?;
     let mcp_tools = mcp_tools()?;
     let seams = contract::seam::seam_docs()
@@ -703,6 +566,7 @@ fn docs_tree(api_spec: &str) -> Result<api_docs::DocTree> {
         .collect::<Result<Vec<_>>>()?;
     api_docs::render_tree(&api_docs::Sources {
         api_spec,
+        legacy_spec,
         live_spec: &live_spec,
         mcp_tools: &mcp_tools,
         cli: &cli_command(),
@@ -711,34 +575,38 @@ fn docs_tree(api_spec: &str) -> Result<api_docs::DocTree> {
 }
 
 fn cmd_docs_generate(spec: &std::path::Path, out: &std::path::Path) -> Result<()> {
-    let text = std::fs::read_to_string(spec).with_context(|| format!("read {}", spec.display()))?;
-    api_docs::write_tree(out, &docs_tree(&text)?)
+    let read = |path: &std::path::Path| {
+        std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
+    };
+    let legacy = out
+        .join(api_docs::CUTOVER_DIR)
+        .join(api_docs::cutover::LEGACY_SPEC_FILE);
+    api_docs::write_tree(out, &docs_tree(&read(spec)?, &read(&legacy)?)?)
+}
+
+fn cmd_spec_stamp(dir: &std::path::Path) -> Result<()> {
+    let fields = tool_registry::resource::field_paths(&tool_registry::resource::openapi());
+    let stamped = orca_server::spec_stamp::stamp(dir, &fields, env!("CARGO_PKG_VERSION"))?;
+    say(format_args!(
+        "stamped {stamped} field(s) in {}",
+        dir.display()
+    ))
 }
 
 fn cmd_openapi_emit() -> Result<()> {
     say(serve::openapi::committed_spec()?)
 }
 
-fn stamp_system_id_and_reconcile_config(config: &Config) {
-    let Ok(conn) = db::open(&config.db_path) else {
-        return;
-    };
+fn stamp_system_id_and_reconcile_config() {
     let id = system::host_identity::machine_id();
-    if let Err(e) = db::settings::set(&conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, id) {
+    if let Err(e) = settings::set(db::config_store::LOCAL_SYSTEM_ID_SETTING, id) {
         tracing::warn!(error = %e, "could not stamp this host's system id");
-        return;
-    }
-    match db::config_store::reconcile_ownership(&conn, id) {
-        Ok(0) => {}
-        Ok(n) => tracing::info!(changed = n, system = %id, "reconciled config-row ownership"),
-        Err(e) => tracing::warn!(error = %e, "could not reconcile config-row ownership"),
     }
 }
 
 fn bootstrap_default_profile(config: &Config) -> Result<()> {
-    let conn = db::open(&config.db_path)?;
     let mgr = namespace::NamespaceManager::from_config(config);
-    let p = mgr.ensure_default_for(&conn, contract::config::LOCAL_USER)?;
+    let p = mgr.ensure_default_for(contract::config::LOCAL_USER)?;
     tracing::trace!(profile_id = %p.id, "active profile resolved");
     Ok(())
 }
@@ -760,125 +628,6 @@ fn unknown_command(name: &str) -> anyhow::Error {
     anyhow::anyhow!(
         "unknown command '{name}'. Resources run as `orca <resource> <verb>`; `orca --help` lists commands."
     )
-}
-
-async fn cmd_dev_action(
-    action: Option<DevAction>,
-    port: Option<u16>,
-    config: &Config,
-) -> Result<()> {
-    match action {
-        None => {
-            let port = port.unwrap_or_else(db::ports::http_port);
-            cmd_dev(port, config).await
-        }
-        Some(DevAction::Enable { path }) => cmd_dev_enable(&config.env, path.as_deref()),
-        Some(DevAction::Disable { purge }) => cmd_dev_disable(&config.env, purge),
-        Some(DevAction::Status) => cmd_dev_status(&config.env),
-        Some(DevAction::Exec { cmd }) => cmd_dev_exec(&config.env, &cmd),
-        Some(DevAction::Sync) => cmd_dev_sync(&config.env),
-    }
-}
-
-fn cmd_dev_enable(env: &OrcaEnv, path: Option<&std::path::Path>) -> Result<()> {
-    let r = dev_mode::cmd_dev_overlay_enable(env, path)?;
-    let supervisor = if r.used_cargo_watch {
-        "cargo watch (hot reload)"
-    } else {
-        "cargo run (cargo-watch not found — no hot reload)"
-    };
-    let fresh = if r.bootstrapped {
-        " (fresh PKI/vault)"
-    } else {
-        ""
-    };
-    say("[orca] dev overlay up — prod daemon untouched")?;
-    say(format_args!("  checkout : {}", r.checkout))?;
-    say(format_args!("  dev home : {}{fresh}", r.dev_home))?;
-    say(format_args!("  port     : {} (dev)", r.http_port))?;
-    say(format_args!("  pid      : {}", r.pid))?;
-    say(format_args!("  builder  : {supervisor}"))?;
-    say(format_args!(
-        "  drive it : orca dev exec -- <cmd>   (or export ORCA_HOME={} ORCA_HTTP_PORT={})",
-        r.dev_home, r.http_port
-    ))
-}
-
-fn cmd_dev_disable(env: &OrcaEnv, purge: bool) -> Result<()> {
-    let r = dev_mode::cmd_dev_overlay_disable(env, purge)?;
-    let Some(home) = r.dev_home else {
-        return say("[orca] no dev overlay running");
-    };
-    say(format_args!(
-        "[orca] dev overlay stopped{}",
-        if r.stopped { "" } else { " (was not running)" }
-    ))?;
-    if r.purged {
-        say(format_args!("  purged dev home: {home}"))
-    } else {
-        say(format_args!(
-            "  dev home preserved: {home} (use --purge to remove)"
-        ))
-    }
-}
-
-fn cmd_dev_status(env: &OrcaEnv) -> Result<()> {
-    let s = dev_mode::cmd_dev_overlay_status(env)?;
-    if !s.running && s.pid.is_none() {
-        return say("[orca] dev overlay: not running");
-    }
-    say(format_args!(
-        "[orca] dev overlay: {}",
-        if s.running {
-            "running"
-        } else {
-            "stopped (stale overlay)"
-        }
-    ))?;
-    if let Some(c) = s.checkout {
-        let rev = s.git_rev.unwrap_or_else(|| "?".into());
-        let dirty = match s.dirty {
-            Some(true) => " (dirty)",
-            Some(false) | None => "",
-        };
-        say(format_args!("  checkout : {c} @ {rev}{dirty}"))?;
-    }
-    if let Some(h) = s.dev_home {
-        say(format_args!("  dev home : {h}"))?;
-    }
-    if let Some(p) = s.http_port {
-        say(format_args!("  port     : {p}"))?;
-    }
-    if let Some(pid) = s.pid {
-        say(format_args!("  pid      : {pid}"))?;
-    }
-    Ok(())
-}
-
-fn cmd_dev_exec(env: &OrcaEnv, cmd: &[String]) -> Result<()> {
-    let Some((program, args)) = cmd.split_first() else {
-        anyhow::bail!("usage: orca dev exec -- <cmd> [args...]");
-    };
-    let vars = dev_mode::dev_overlay_exec_env(env)?;
-    let mut c = utils::command::new(program);
-    c.args(args);
-    for (k, v) in vars {
-        c.env(k, v);
-    }
-    let status = c.status().context("spawn dev exec command")?;
-    Err(ExitWith(status.code().unwrap_or(1)).into())
-}
-
-fn cmd_dev_sync(env: &OrcaEnv) -> Result<()> {
-    let r = dev_mode::cmd_dev_sync(env)?;
-    if r.already_up_to_date {
-        say("[orca] dev repo already up to date")
-    } else {
-        say(format_args!(
-            "[orca] dev repo synced ({} commit(s))\n{}",
-            r.commits_pulled, r.detail
-        ))
-    }
 }
 
 async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
@@ -1037,10 +786,6 @@ async fn run_admin_action(action: AdminAction, config: &Config) -> Result<()> {
             | AdminAction::PluginTrustSigned
     );
     let result = match action {
-        AdminAction::ResetPassword {
-            username,
-            revoke_sessions,
-        } => cmd_admin_reset_password(&username, revoke_sessions),
         AdminAction::StorageApply => cmd_admin_storage_apply().await,
         AdminAction::LxcExec => cmd_admin_lxc_exec().await,
         AdminAction::LxcPush => cmd_admin_lxc_push().await,
@@ -1053,9 +798,6 @@ async fn run_admin_action(action: AdminAction, config: &Config) -> Result<()> {
             cmd_admin_plugin_trust(&name, unsigned, config)
         }
         AdminAction::PluginTrustSigned => cmd_admin_plugin_trust_signed(config),
-        AdminAction::ListUsers => cmd_admin_list_users(),
-        AdminAction::PruneUser { id, force } => cmd_admin_prune_user(&id, force),
-        AdminAction::SetRole { id, role } => cmd_admin_set_role(&id, &role),
     };
     if is_privileged_op {
         let _marked = utils::privileged::mark_done();
@@ -1078,72 +820,11 @@ const fn root_deadline(action: &AdminAction) -> Option<(&'static str, std::time:
         AdminAction::MeshFirewallApply => {
             Some(("mesh-firewall-apply", p::ROOT_MESH_FIREWALL_APPLY_TIMEOUT))
         }
-        AdminAction::ResetPassword { .. }
-        | AdminAction::LxcExec
+        AdminAction::LxcExec
         | AdminAction::CronApply
         | AdminAction::PluginApply
-        | AdminAction::PluginTrust { .. }
-        | AdminAction::ListUsers
-        | AdminAction::PruneUser { .. }
-        | AdminAction::SetRole { .. } => None,
+        | AdminAction::PluginTrust { .. } => None,
     }
-}
-
-fn cmd_admin_list_users() -> Result<()> {
-    let conn = db::open_default().context("open orca.db")?;
-    let users = identities::users::list_full(&conn).context("list users")?;
-    for (id, username, role, updated_at) in &users {
-        say(format_args!("{id}\t{username}\t{role}\t{updated_at}"))?;
-    }
-    say(format_args!("{} user(s)", users.len()))?;
-    Ok(())
-}
-
-fn cmd_admin_prune_user(id: &str, force: bool) -> Result<()> {
-    let conn = db::open_default().context("open orca.db")?;
-    let target = identities::users::find_by_id(&conn, id)
-        .context("lookup user")?
-        .ok_or_else(|| anyhow::anyhow!("no such user id: {id}"))?;
-
-    if (target.role == "admin" || target.role == "super-admin")
-        && identities::users::count_admins(&conn).context("count admins")? <= 1
-        && !force
-    {
-        anyhow::bail!(
-            "refusing to delete the last admin user without --force (a divergent \
-             replicated admin will backfill from the mesh once the collision clears)"
-        );
-    }
-    if target.role == "super-admin"
-        && identities::users::count_super_admins(&conn).context("count super-admins")? <= 1
-        && !force
-    {
-        anyhow::bail!("refusing to delete the last super-admin on this system without --force");
-    }
-
-    let deleted = identities::users::delete_by_id(&conn, id).context("delete user")?;
-    anyhow::ensure!(deleted, "user row vanished mid-operation");
-
-    say(format_args!(
-        "pruned user {id} (username={}, role={})",
-        target.username, target.role
-    ))?;
-    Ok(())
-}
-
-fn cmd_admin_set_role(id: &str, role: &str) -> Result<()> {
-    let conn = db::open_default().context("open orca.db")?;
-    let target = identities::users::find_by_id(&conn, id)
-        .context("lookup user")?
-        .ok_or_else(|| anyhow::anyhow!("no such user id: {id}"))?;
-    let now = utils::time::now_rfc3339();
-    let updated = identities::users::set_role(&conn, id, role, &now).context("set role")?;
-    anyhow::ensure!(updated, "user row vanished mid-operation");
-    say(format_args!(
-        "set role for {id} (username={}): {} -> {role}",
-        target.username, target.role
-    ))?;
-    Ok(())
 }
 
 async fn cmd_admin_storage_apply() -> Result<()> {
@@ -1394,50 +1075,6 @@ fn cmd_admin_plugin_trust(name: &str, unsigned: bool, config: &Config) -> Result
     Ok(())
 }
 
-fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()> {
-    use std::io::{IsTerminal, Read};
-
-    let conn = db::open_default().context("open orca.db")?;
-    let row = identities::users::find_auth_by_username(&conn, username)
-        .context("lookup user")?
-        .ok_or_else(|| anyhow::anyhow!("no such user: {username}"))?;
-
-    let mut new_pw = String::new();
-    if std::io::stdin().is_terminal() {
-        prompt(&format!("New password for {}: ", row.username))?;
-        new_pw = rpassword::read_password().context("read password")?;
-        prompt("Confirm: ")?;
-        let confirm = rpassword::read_password().context("read confirmation")?;
-        if new_pw != confirm {
-            anyhow::bail!("passwords do not match");
-        }
-    } else {
-        std::io::stdin().read_to_string(&mut new_pw)?;
-        new_pw = new_pw.trim_end_matches(['\r', '\n']).to_owned();
-    }
-    if new_pw.len() < 8 {
-        anyhow::bail!("password must be at least 8 characters");
-    }
-
-    let hash = auth::password::hash_password(&new_pw).context("hash password")?;
-    let now = utils::time::now_rfc3339();
-    let updated = identities::users::set_password_hash(&conn, &row.id, &hash, &now)
-        .context("write new hash")?;
-    anyhow::ensure!(updated, "user row vanished mid-operation");
-
-    let revoked = if revoke_sessions {
-        auth::sessions::revoke_all_for_user(&conn, &row.id, &now).context("revoke sessions")?
-    } else {
-        0
-    };
-
-    say(format_args!(
-        "password reset for {} (role={}, sessions_revoked={})",
-        row.username, row.role, revoked
-    ))?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1479,31 +1116,66 @@ mod tests {
         "mcp-serve",
         "serve",
         "daemon",
-        "dev",
+        "dev-park",
         "dev-serve",
-        "mesh",
         "install",
         "uninstall",
         "openapi",
+        "views",
         "docs",
         "admin",
         "hook",
         "db",
+        "spec",
         "help",
     ];
     use contract::config::{Config, DevMode, Model, Ports};
     use std::path::PathBuf;
 
+    const COMMITTED_DOCS: [(&str, include_dir::Dir<'static>); 5] = [
+        (
+            api_docs::API_DIR,
+            include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../docs/api"),
+        ),
+        (
+            api_docs::MCP_DIR,
+            include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../docs/mcp"),
+        ),
+        (
+            api_docs::CLI_DIR,
+            include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../docs/cli"),
+        ),
+        (
+            api_docs::SEAMS_DIR,
+            include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../docs/seams"),
+        ),
+        (
+            api_docs::CUTOVER_DIR,
+            include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../docs/dev/api-cutover-gaps"),
+        ),
+    ];
+
     #[test]
     fn committed_docs_match_the_registrations() {
         dispatch::init().unwrap();
-        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
-        let spec = std::fs::read_to_string(root.join("openapi.json")).unwrap();
-        let rendered = docs_tree(&spec).unwrap();
-        let committed = api_docs::read_tree(&root.join("docs")).unwrap();
-        for dir in api_docs::DOC_DIRS {
+        let rendered = docs_tree(
+            include_str!("../../../openapi.json"),
+            include_str!("../../../docs/dev/api-cutover-gaps/legacy-openapi.json"),
+        )
+        .unwrap();
+        for (dir, committed) in &COMMITTED_DOCS {
+            let committed: api_docs::RenderedDocs = committed
+                .files()
+                .filter(|file| file.path().extension().is_some_and(|ext| ext == "md"))
+                .filter_map(|file| {
+                    Some((
+                        file.path().file_name()?.to_str()?.to_owned(),
+                        file.contents_utf8()?.to_owned(),
+                    ))
+                })
+                .collect();
             assert!(
-                rendered.get(dir) == committed.get(dir),
+                rendered.get(dir) == Some(&committed),
                 "docs/{dir} is out of date with the registrations; run `orca docs generate`"
             );
         }
@@ -1627,135 +1299,18 @@ mod tests {
         }
     }
 
-    fn seed_user(conn: &db::Conn, username: &str, role: &str) -> String {
-        let id = utils::id::new();
-        let now = utils::time::now_rfc3339();
-        identities::users::insert(
-            conn,
-            &identities::users::NewUser {
-                id: &id,
-                username,
-                password_hash: "x-hash",
-                role,
-                now: &now,
-            },
-        )
-        .unwrap();
-        id
-    }
-
-    #[test]
-    fn prune_user_errors_on_unknown_id() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        db::with_thread_db_path(&db_path, || {
-            let err = cmd_admin_prune_user("nope-does-not-exist", false).unwrap_err();
-            assert!(err.to_string().contains("no such user id"), "got: {err}");
-        });
-    }
-
-    #[test]
-    fn prune_user_refuses_last_admin_without_force() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        db::with_thread_db_path(&db_path, || {
-            let conn = db::open_default().unwrap();
-            let admin_id = seed_user(&conn, "solo-admin", "admin");
-            drop(conn);
-
-            let err = cmd_admin_prune_user(&admin_id, false).unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("refusing to delete the last admin"),
-                "got: {err}"
-            );
-            let conn = db::open_default().unwrap();
-            assert!(
-                identities::users::find_by_id(&conn, &admin_id)
-                    .unwrap()
-                    .is_some()
-            );
-        });
-    }
-
-    #[test]
-    fn prune_user_deletes_last_admin_with_force() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        db::with_thread_db_path(&db_path, || {
-            let conn = db::open_default().unwrap();
-            let admin_id = seed_user(&conn, "forced-admin", "admin");
-            drop(conn);
-
-            cmd_admin_prune_user(&admin_id, true).unwrap();
-            let conn = db::open_default().unwrap();
-            assert!(
-                identities::users::find_by_id(&conn, &admin_id)
-                    .unwrap()
-                    .is_none()
-            );
-        });
-    }
-
-    #[test]
-    fn prune_user_deletes_non_admin_without_force() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        db::with_thread_db_path(&db_path, || {
-            let conn = db::open_default().unwrap();
-            seed_user(&conn, "keep-admin", "admin");
-            let user_id = seed_user(&conn, "regular-user", "member");
-            drop(conn);
-
-            cmd_admin_prune_user(&user_id, false).unwrap();
-            let conn = db::open_default().unwrap();
-            assert!(
-                identities::users::find_by_id(&conn, &user_id)
-                    .unwrap()
-                    .is_none()
-            );
-            assert_eq!(identities::users::count_admins(&conn).unwrap(), 1);
-        });
-    }
-
-    #[test]
-    fn list_users_succeeds_and_counts_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        db::with_thread_db_path(&db_path, || {
-            let conn = db::open_default().unwrap();
-            seed_user(&conn, "alice", "admin");
-            seed_user(&conn, "bob", "member");
-            let rows = identities::users::list_full(&conn).unwrap();
-            drop(conn);
-            assert_eq!(rows.len(), 2);
-            cmd_admin_list_users().unwrap();
-        });
-    }
-
-    #[test]
-    fn reset_password_errors_on_unknown_user() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        db::with_thread_db_path(&db_path, || {
-            let err = cmd_admin_reset_password("ghost", true).unwrap_err();
-            assert!(err.to_string().contains("no such user"), "got: {err}");
-        });
-    }
-
     #[test]
     fn bootstrap_default_profile_creates_profile_for_local_user() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
-        drop(db::open(&db_path).unwrap());
-        let cfg = test_config(db_path, dir.path().to_path_buf());
-        bootstrap_default_profile(&cfg).expect("first bootstrap must succeed");
-        bootstrap_default_profile(&cfg).expect("second bootstrap must be idempotent");
-        let conn = db::open(&cfg.db_path).unwrap();
-        let mgr = namespace::NamespaceManager::from_config(&cfg);
-        let p = mgr
-            .ensure_default_for(&conn, contract::config::LOCAL_USER)
-            .expect("default profile must resolve after bootstrap");
+        let cfg = test_config(db_path.clone(), dir.path().to_path_buf());
+        let p = db::with_thread_db_path(&db_path, || {
+            bootstrap_default_profile(&cfg).expect("first bootstrap must succeed");
+            bootstrap_default_profile(&cfg).expect("second bootstrap must be idempotent");
+            let mgr = namespace::NamespaceManager::from_config(&cfg);
+            mgr.ensure_default_for(contract::config::LOCAL_USER)
+        })
+        .expect("default profile must resolve after bootstrap");
         assert!(!p.id.is_empty(), "profile id must be set");
     }
 
@@ -1777,7 +1332,7 @@ mod tests {
             );
         }
         assert_eq!(
-            entry_point(&argv(&["orca", "mesh", "list"])),
+            entry_point(&argv(&["orca", "systems", "list"])),
             EntryPoint::Cli
         );
         assert_eq!(entry_point(&argv(&["orca"])), EntryPoint::Cli);

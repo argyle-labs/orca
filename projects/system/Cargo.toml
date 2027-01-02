@@ -13,6 +13,7 @@ path = "src/lib.rs"
 test-util = ["utils/test-scope"]
 
 [dependencies]
+settings = { workspace = true }
 clap = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 dispatch = { workspace = true, default-features = true, features = ["core"] }
@@ -35,7 +36,6 @@ db = { workspace = true, default-features = true }
 hosts = { workspace = true }
 identities = { workspace = true }
 secrets = { workspace = true }
-rusqlite = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time", "process"] }
@@ -48,7 +48,7 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 nix = { workspace = true, features = ["user"] }
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 
 
 [dev-dependencies]

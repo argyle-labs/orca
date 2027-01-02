@@ -236,6 +236,12 @@ impl McpClient {
     }
 
     async fn connect_stdio(cfg: &McpServerConfig, launch: &Launch) -> Result<Self> {
+        let mut client = Self::spawn_stdio(cfg, launch)?;
+        client.handshake().await?;
+        Ok(client)
+    }
+
+    fn spawn_stdio(cfg: &McpServerConfig, launch: &Launch) -> Result<Self> {
         let resolved = resolve_command(&cfg.command, launch);
         let mut cmd = tokio::process::Command::from(utils::command::new(&resolved));
         cmd.args(&cfg.args)
@@ -265,7 +271,7 @@ impl McpClient {
                 .context("MCP child process missing stdout pipe")?,
         );
 
-        let mut client = Self {
+        Ok(Self {
             transport: Transport::Stdio {
                 stdin: Mutex::new(stdin),
                 stdout: Mutex::new(stdout),
@@ -274,10 +280,7 @@ impl McpClient {
             request_lock: Mutex::new(()),
             next_id: Mutex::new(0),
             tools: vec![],
-        };
-
-        client.handshake().await?;
-        Ok(client)
+        })
     }
 
     async fn connect_sse(cfg: &McpServerConfig) -> Result<Self> {
@@ -623,9 +626,7 @@ struct DbRegistry {
 #[cfg(feature = "db")]
 impl McpRegistry for DbRegistry {
     fn servers(&self) -> Vec<(String, McpServerConfig)> {
-        db::open(&self.db_path)
-            .ok()
-            .and_then(|conn| crate::servers::list(&conn).ok())
+        db::with_thread_db_path(&self.db_path, crate::servers::enabled)
             .unwrap_or_default()
             .into_iter()
             .map(|row| {
@@ -633,8 +634,8 @@ impl McpRegistry for DbRegistry {
                     row.name,
                     McpServerConfig {
                         command: row.command,
-                        args: row.args,
-                        env: row.env,
+                        args: row.args.0,
+                        env: row.env.0,
                         token: None,
                         fallback_urls: vec![],
                     },
@@ -644,38 +645,37 @@ impl McpRegistry for DbRegistry {
     }
 
     fn enabled_plugins(&self) -> Vec<PluginMcp> {
-        let Ok(conn) = db::open(&self.db_path) else {
-            return vec![];
-        };
-        db::plugins::list(&conn)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|p| p.enabled)
-            .map(|p| {
-                let server = db::plugin_manifest::parse_path(&p.manifest_path)
-                    .ok()
-                    .and_then(|(manifest, _)| manifest.plugin.mcp)
-                    .and_then(|mcp| {
-                        let manifest = PluginMcpManifest {
-                            urls: mcp.urls(),
-                            command: mcp.command_nonempty().map(str::to_owned),
-                            args: mcp.args,
-                            env: mcp.env,
-                            token_env: mcp.token_env,
-                        };
-                        let creds = utils::reactor::off_async_worker(|| {
-                            utils::reactor::block_on(contract::secret_resolver::scoped(&p.id))
-                        })
-                        .unwrap_or_default();
-                        McpServerConfig::from_plugin_manifest(manifest, creds)
-                    });
-                PluginMcp {
-                    id: p.id,
-                    command_map: p.command_map,
-                    server,
-                }
-            })
-            .collect()
+        db::with_thread_db_path(&self.db_path, || {
+            db::pool::Db::process().read(db::plugins::list)
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.enabled)
+        .map(|p| {
+            let server = db::plugin_manifest::parse_path(&p.manifest_path)
+                .ok()
+                .and_then(|(manifest, _)| manifest.plugin.mcp)
+                .and_then(|mcp| {
+                    let manifest = PluginMcpManifest {
+                        urls: mcp.urls(),
+                        command: mcp.command_nonempty().map(str::to_owned),
+                        args: mcp.args,
+                        env: mcp.env,
+                        token_env: mcp.token_env,
+                    };
+                    let creds = utils::reactor::off_async_worker(|| {
+                        utils::reactor::block_on(contract::secret_resolver::scoped(&p.id))
+                    })
+                    .unwrap_or_default();
+                    McpServerConfig::from_plugin_manifest(manifest, creds)
+                });
+            PluginMcp {
+                id: p.id,
+                command_map: p.command_map,
+                server,
+            }
+        })
+        .collect()
     }
 }
 
@@ -1307,25 +1307,9 @@ def handshake(msg, mid, method):
     #[cfg(unix)]
     #[tokio::test]
     async fn stdio_request_times_out_when_server_silent() {
-        let body = HANDSHAKE_PREAMBLE.to_owned()
-            + r#"
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    msg = json.loads(line)
-    mid = msg.get("id")
-    method = msg.get("method")
-    if mid is None:
-        continue
-    if handshake(msg, mid, method):
-        continue
-    # Any other request: read but never respond.
-"#;
-        let script = write_script(&body);
-        let client = McpClient::connect(&cfg_for(&script), &Launch::default())
-            .await
-            .expect("connect");
+        let script =
+            write_script(&(HANDSHAKE_PREAMBLE.to_owned() + "\nfor line in sys.stdin:\n    pass\n"));
+        let client = McpClient::spawn_stdio(&cfg_for(&script), &Launch::default()).expect("spawn");
         let err = client
             .request_timeout("tools/call", json!({ "name": "x", "arguments": {} }), 1)
             .await
@@ -1588,31 +1572,12 @@ for line in sys.stdin:
 
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
-        {
-            let conn = db::open(&db_path).expect("open db file");
-            crate::servers::upsert(
-                &conn,
-                &crate::servers::ServerRow {
-                    name: "shared".into(),
-                    command: "db-cmd".into(),
-                    args: vec!["srv.js".into()],
-                    env: std::iter::once(("K".to_owned(), "V".to_owned())).collect(),
-                    enabled: true,
-                },
-            )
-            .unwrap();
-            crate::servers::upsert(
-                &conn,
-                &crate::servers::ServerRow {
-                    name: "dbonly".into(),
-                    command: "db-only".into(),
-                    args: vec![],
-                    env: HashMap::new(),
-                    enabled: true,
-                },
-            )
-            .unwrap();
-        }
+        db::with_thread_db_path(&db_path, || {
+            let mut shared = crate::servers::row("shared", "db-cmd", vec!["srv.js".into()]);
+            shared.env.0.insert("K".to_owned(), "V".to_owned());
+            crate::servers::upsert(&shared).unwrap();
+            crate::servers::upsert(&crate::servers::row("dbonly", "db-only", vec![])).unwrap();
+        });
         let configs = McpPool::new_with_db(db_path, &contract::config::OrcaEnv::default())
             .with_home(&home)
             .read_configs();
@@ -1667,18 +1632,14 @@ for line in sys.stdin:
 
     #[cfg(unix)]
     fn register_fake_server(db_path: &std::path::Path, name: &str, script: &std::path::Path) {
-        let conn = db::open(db_path).expect("open db file");
-        crate::servers::upsert(
-            &conn,
-            &crate::servers::ServerRow {
-                name: name.into(),
-                command: "python3".into(),
-                args: vec![script.to_string_lossy().into_owned()],
-                env: HashMap::new(),
-                enabled: true,
-            },
-        )
-        .unwrap();
+        db::with_thread_db_path(db_path, || {
+            crate::servers::upsert(&crate::servers::row(
+                name,
+                "python3",
+                vec![script.to_string_lossy().into_owned()],
+            ))
+            .unwrap();
+        });
     }
 
     #[cfg(unix)]
@@ -1730,36 +1691,30 @@ for line in sys.stdin:
         let home = unique_tmpdir();
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
-        {
-            let conn = db::open(&db_path).expect("open db file");
-            crate::servers::upsert(
-                &conn,
-                &crate::servers::ServerRow {
-                    name: "fedp".into(),
-                    command: "python3".into(),
-                    args: vec![script.to_string_lossy().into_owned()],
-                    env: HashMap::new(),
-                    enabled: true,
-                },
-            )
-            .unwrap();
-            db::plugins::upsert(
-                &conn,
-                &db::plugins::PluginRow {
-                    id: "fedp".into(),
-                    manifest_path: "/nonexistent/no-manifest.toml".into(),
-                    tier: "official".into(),
-                    context_injection: "never".into(),
-                    enabled: true,
-                    command_map: std::iter::once(("aliased_echo".to_owned(), "echo".to_owned()))
+        register_fake_server(&db_path, "fedp", &script);
+        db::with_thread_db_path(&db_path, || {
+            db::pool::Db::process().write(|conn| {
+                db::plugins::upsert(
+                    conn,
+                    &db::plugins::PluginRow {
+                        id: "fedp".into(),
+                        manifest_path: "/nonexistent/no-manifest.toml".into(),
+                        tier: "official".into(),
+                        context_injection: "never".into(),
+                        enabled: true,
+                        command_map: std::iter::once((
+                            "aliased_echo".to_owned(),
+                            "echo".to_owned(),
+                        ))
                         .collect(),
-                    nav_links: vec![],
-                    search_tools: vec![],
-                    specs_dir: None,
-                },
-            )
-            .unwrap();
-        }
+                        nav_links: vec![],
+                        search_tools: vec![],
+                        specs_dir: None,
+                    },
+                )
+            })
+        })
+        .unwrap();
         let pool = McpPool::new_with_db(db_path.clone(), &contract::config::OrcaEnv::default())
             .with_home(&home)
             .with_fed_timeout(std::time::Duration::from_secs(30));

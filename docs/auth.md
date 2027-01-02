@@ -81,9 +81,18 @@ cookie. It needs the bootstrap token, from loopback too.
 
 While no user exists, each daemon start issues a new one-time bootstrap token,
 prints it once on stderr (the service journal), and stores only its hash.
-Checking the token, spending it and creating the user happen in one
-transaction, so exactly one caller becomes the first user. A used token is
-refused. Restart the daemon to replace a lost token.
+Checking the token and spending it happen in one local transaction, so exactly
+one caller goes on to create the first user through the
+[consistent store](raft-store.md). If that write fails, the token is given
+back. A used token is refused. Restart the daemon to replace a lost token.
+
+On a system in no mesh, a valid token first founds a one-system mesh and starts
+the consistent store in the running daemon; nothing has to be restarted. A wrong
+or used token founds nothing. A system already in a mesh founds nothing. The
+daemon has to be running: it is what runs the store.
+
+A new user whose session cannot be started is still signed up: the reply has no
+session cookie and they sign in next.
 
 `GET /v1/signup` reports `bootstrap` while no user exists.
 
@@ -134,7 +143,7 @@ is `none` or `packed` self-attestation; `x5c` is refused.
 | Call | Body |
 | --- | --- |
 | `GET /v1/users/{id}/passkeys` | the caller's own passkeys |
-| `POST /v1/users/{id}/passkeys` | `action: register`, `phase: begin` (`name?`, at most 64) then `phase: finish`, `ceremony`, `credential`; or `action: delete` / `confirm`, `passkeyId` |
+| `POST /v1/users/{id}/passkeys` | `action: register`, `phase: begin` (`name?`, at most 64) then `phase: finish`, `ceremony`, `credential`; or `action: delete`, `passkeyId` |
 | `POST /v1/sessions` | `kind: passkey`: a passwordless sign-in |
 | `POST /v1/sessions/current/second_factor` | `method: passkey`, `phase: begin` / `finish` |
 
@@ -144,8 +153,11 @@ is `none` or `packed` self-attestation; `x5c` is refused.
 * Ceremonies are replicated rows (`webauthn_ceremonies`), so any member can
   finish one. Each lives 5 minutes, is taken once, is bound to the user who
   began it, and at most 1024 are open.
-* Passkeys are replicated rows in `user_passkeys`, keyed by credential id,
-  unique across users. The user handle is the user id.
+* Passkeys live on the consistent tier in `user_passkeys`, keyed by credential
+  id, unique across users. The user handle is the user id. Sessions live on
+  the same tier in `sessions`, so a revocation reaches every system in one
+  commit. Without a quorum, sign-in and revocation fail closed; existing
+  sessions and passkey sign-in still verify from the local copy.
 * `users/{id}/passkeys` is only for its own user, after a step-up. A passkey
   second factor also counts as a step-up.
 * The relying party is `settings.webauthnRpId` and `settings.webauthnOrigin`
@@ -160,8 +172,8 @@ is `none` or `packed` self-attestation; `x5c` is refused.
   per client (and per user for a second factor), and the throttle is checked
   before verifying.
 * A signature counter that does not grow marks the passkey `suspect` and is
-  audited; it is refused until its owner sends `action: confirm`,
-  `passkeyId` after a step-up.
+  audited; it stays refused, and its owner deletes it and registers a new one.
+  A suspect passkey never becomes trusted again.
 * Step-up and second-factor freshness is held in memory on the member that
   verified it (at most 4096 sessions, least recently marked evicted), so a
   request on another member needs a fresh proof.

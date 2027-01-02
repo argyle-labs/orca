@@ -1,0 +1,12 @@
+{
+  "MeshDiscoveryRowDto.addr": "0.2.28",
+  "MeshDiscoveryRowDto.can_invite": "0.2.28",
+  "MeshDiscoveryRowDto.candidate_id": "0.2.28",
+  "MeshDiscoveryRowDto.discovery_state": "0.2.28",
+  "MeshDiscoveryRowDto.first_seen_at": "0.2.28",
+  "MeshDiscoveryRowDto.hostname": "0.2.28",
+  "MeshDiscoveryRowDto.id": "0.2.28",
+  "MeshDiscoveryRowDto.last_seen_at": "0.2.28",
+  "MeshDiscoveryRowDto.port": "0.2.28",
+  "MeshDiscoveryRowDto.pubkey_fp": "0.2.28"
+}

@@ -12,7 +12,7 @@ use crate::machine::{AuditAction, RingOutcome, settle};
 use crate::plan::{PlanState, PlanTarget, RollTargetStatus, RolloutPlan};
 use crate::policy::UpdateMode;
 use crate::release::Artifact;
-use crate::store::{self, PlanPage, StoredPlan};
+use crate::store::{self, StoredPlan};
 use crate::watch::{controller, current_authority, notify};
 
 const ROLL_INTERVAL: Duration = Duration::from_mins(1);
@@ -90,15 +90,15 @@ pub struct DbBook;
 
 impl PlanBook for DbBook {
     fn load(&self, id: &str) -> Result<Option<StoredPlan>> {
-        db::pool::Db::process().read(|conn| store::get_plan(conn, id))
+        store::read(|tx| store::get_plan(tx, id))
     }
 
     fn save(&self, stored: &StoredPlan) -> Result<bool> {
-        db::pool::Db::process().write(|conn| store::save_plan(conn, stored))
+        store::write(|tx| store::save_plan(tx, stored))
     }
 
     fn audit(&self, entry: &AuditEntry) -> Result<()> {
-        db::pool::Db::process().write(|conn| store::record_audit(conn, entry))
+        store::write(|tx| store::record_audit(tx, entry))
     }
 }
 
@@ -535,15 +535,15 @@ impl RollGuard for LiveGuard {
 }
 
 fn active_plans() -> Result<Vec<StoredPlan>> {
-    db::pool::Db::process().read(|conn| {
-        store::list_plans(
-            conn,
-            PlanPage::every(&[
+    store::read(|tx| {
+        store::plans_in(
+            tx,
+            &[
                 PlanState::Rolling,
                 PlanState::Scheduled,
                 PlanState::Paused,
                 PlanState::Halted,
-            ]),
+            ],
         )
     })
 }
@@ -625,15 +625,19 @@ mod tests {
     use system_lifecycle::target_roll::TargetOps;
 
     struct MemBook {
-        conn: Mutex<rusqlite::Connection>,
+        held: Mutex<(StoredPlan, Vec<AuditEntry>)>,
     }
 
     impl MemBook {
         fn with(plan: &RolloutPlan) -> Self {
-            let conn = store::test_conn();
-            store::insert_plan(&conn, plan).unwrap();
             Self {
-                conn: Mutex::new(conn),
+                held: Mutex::new((
+                    StoredPlan {
+                        plan: plan.clone(),
+                        seq: 0,
+                    },
+                    Vec::new(),
+                )),
             }
         }
 
@@ -646,9 +650,12 @@ mod tests {
         }
 
         fn actions(&self, id: &str) -> Vec<(AuditAction, AuditOutcome)> {
-            store::list_audit(&self.conn.lock().unwrap(), id)
+            self.held
+                .lock()
                 .unwrap()
-                .into_iter()
+                .1
+                .iter()
+                .filter(|e| e.plan_id == id)
                 .map(|e| (e.action, e.outcome))
                 .collect()
         }
@@ -656,15 +663,26 @@ mod tests {
 
     impl PlanBook for MemBook {
         fn load(&self, id: &str) -> Result<Option<StoredPlan>> {
-            store::get_plan(&self.conn.lock().unwrap(), id)
+            let held = self.held.lock().unwrap();
+            Ok((held.0.plan.id.as_str() == id).then(|| held.0.clone()))
         }
 
         fn save(&self, stored: &StoredPlan) -> Result<bool> {
-            store::save_plan(&self.conn.lock().unwrap(), stored)
+            let mut held = self.held.lock().unwrap();
+            if held.0.plan.id != stored.plan.id || held.0.seq != stored.seq {
+                return Ok(false);
+            }
+            held.0 = StoredPlan {
+                plan: stored.plan.clone(),
+                seq: stored.seq + 1,
+            };
+            drop(held);
+            Ok(true)
         }
 
         fn audit(&self, entry: &AuditEntry) -> Result<()> {
-            store::record_audit(&self.conn.lock().unwrap(), entry)
+            self.held.lock().unwrap().1.push(entry.clone());
+            Ok(())
         }
     }
 

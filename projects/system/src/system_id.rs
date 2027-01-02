@@ -80,20 +80,16 @@ struct KnownSystem {
 }
 
 fn known_systems() -> Vec<KnownSystem> {
-    if db::pool::Db::is_process_initialized()
-        && let Ok(known) = db::pool::Db::process().read(|c| Ok(known_systems_in(Some(c))))
-    {
-        return known;
-    }
-    known_systems_in(None)
+    known_systems_in(db::pool::Db::is_process_initialized())
 }
 
-fn known_systems_in(conn: Option<&rusqlite::Connection>) -> Vec<KnownSystem> {
+fn known_systems_in(with_db: bool) -> Vec<KnownSystem> {
     let mut known = Vec::new();
     if let Some(id) = crate::host_identity::try_machine_id() {
         let mut labels = vec![(HOSTNAME, crate::host_identity::hostname().to_owned())];
-        if let Some(c) = conn
-            && let Ok(rows) = db::host_addressing::list_host_addressing(c)
+        if with_db
+            && let Ok(rows) =
+                db::pool::Db::process().read(db::host_addressing::list_host_addressing)
         {
             labels.extend(
                 rows.into_iter()
@@ -107,24 +103,26 @@ fn known_systems_in(conn: Option<&rusqlite::Connection>) -> Vec<KnownSystem> {
             last_seen_at: None,
         });
     }
-    let peers = conn.map(|c| -> anyhow::Result<Vec<KnownSystem>> {
-        let mut out = Vec::new();
-        for p in db::mesh::list_peers(c)? {
-            if p.departed_at.is_some() {
-                continue;
+    let peers = with_db.then(|| -> anyhow::Result<Vec<KnownSystem>> {
+        db::pool::Db::process().read(|c| {
+            let mut out = Vec::new();
+            for p in db::mesh::list_peers(c)? {
+                if p.departed_at.is_some() {
+                    continue;
+                }
+                let mut labels = vec![(HOSTNAME, p.peer_hostname)];
+                for addr in db::host_addressing::list_peer_addresses(c, &p.peer_id)? {
+                    labels.push((ADDRESS, addr.value));
+                }
+                labels.push((ADDRESS, p.peer_addr));
+                out.push(KnownSystem {
+                    id: p.peer_id,
+                    labels,
+                    last_seen_at: Some(p.last_seen_at),
+                });
             }
-            let mut labels = vec![(HOSTNAME, p.peer_hostname)];
-            for addr in db::host_addressing::list_peer_addresses(c, &p.peer_id)? {
-                labels.push((ADDRESS, addr.value));
-            }
-            labels.push((ADDRESS, p.peer_addr));
-            out.push(KnownSystem {
-                id: p.peer_id,
-                labels,
-                last_seen_at: Some(p.last_seen_at),
-            });
-        }
-        Ok(out)
+            Ok(out)
+        })
     });
     if let Some(Ok(peers)) = peers {
         known.extend(peers);
@@ -133,16 +131,18 @@ fn known_systems_in(conn: Option<&rusqlite::Connection>) -> Vec<KnownSystem> {
     known
 }
 
-pub fn resolve(conn: &rusqlite::Connection, name: &str) -> Option<SystemId> {
-    KnownSystems::load(conn).resolve(name)
+#[must_use]
+pub fn resolve(name: &str) -> Option<SystemId> {
+    KnownSystems::load().resolve(name)
 }
 
 #[derive(Debug)]
 pub struct KnownSystems(Vec<KnownSystem>);
 
 impl KnownSystems {
-    pub fn load(conn: &rusqlite::Connection) -> Self {
-        Self(known_systems_in(Some(conn)))
+    #[must_use]
+    pub fn load() -> Self {
+        Self(known_systems_in(true))
     }
 
     #[must_use]

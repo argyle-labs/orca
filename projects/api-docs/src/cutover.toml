@@ -1,0 +1,490 @@
+[[target]]
+endpoint = "POST /v1/activities"
+absorbs = ["backup.run", "backup.check", "backup.restore", "backup.sync", "backup.verify", "db.update", "reclaim.plan", "reclaim.apply"]
+
+[[target]]
+endpoint = "GET /v1/activities?watch=true"
+absorbs = ["config.source.event.list"]
+
+[[target]]
+endpoint = "GET /v1/alerts?watch=true"
+absorbs = ["disk.guard.config.upsert", "security.scan", "system.refusal_detail"]
+
+[[target]]
+endpoint = "POST /v1/automations/{id}/run"
+absorbs = ["schedule.create"]
+
+[[target]]
+endpoint = "GET /v1/routes?watch=true"
+
+[[target]]
+endpoint = "POST /v1/shares/{id}/lock"
+absorbs = ["storage.lock"]
+
+[[target]]
+endpoint = "POST /v1/shares/{id}/unlock"
+absorbs = ["storage.unlock", "storage.lock.reset"]
+
+[[target]]
+endpoint = "POST /v1/shares/{id}/enforce"
+absorbs = ["storage.quota.enforce"]
+
+[[target]]
+endpoint = "GET /v1/shares/{id}/files"
+absorbs = ["files.list", "files.tree", "files.read", "files.stat", "files.search"]
+
+[[target]]
+endpoint = "POST /v1/titles/{id}/scan"
+absorbs = ["media.library.scan"]
+
+[[target]]
+endpoint = "POST /v1/titles/{id}/dedupe"
+absorbs = ["media.library.dedupe"]
+
+[[target]]
+endpoint = "POST /v1/titles/{id}/renumber"
+absorbs = ["media.series.renumber"]
+
+[[target]]
+endpoint = "GET /v1/users/{id}/credentials"
+absorbs = ["account.credential.overview"]
+
+[[target]]
+endpoint = "POST /v1/users/{id}/credentials/{credential}/reveal"
+absorbs = ["account.credential.reveal"]
+
+[[target]]
+endpoint = "POST /v1/users/{id}/credentials/{credential}/rotate"
+absorbs = ["account.credential.rotate"]
+
+[[target]]
+endpoint = "GET /v1/workloads?watch=true"
+
+[[target]]
+endpoint = "POST /v1/workloads"
+absorbs = ["service.create"]
+
+[[target]]
+endpoint = "PATCH /v1/workloads/{id}"
+absorbs = ["service.update", "system.update.pin.set", "system.update.pin.clear", "system.power.forget_asleep", "lxc.dev_passthrough"]
+
+[[target]]
+endpoint = "DELETE /v1/workloads/{id}"
+absorbs = ["service.instance.delete", "system.mesh.delete"]
+
+[[target]]
+endpoint = "POST /v1/workloads/{id}/wake"
+absorbs = ["system.power.wake"]
+
+[[target]]
+endpoint = "POST /v1/workloads/{id}/sleep"
+absorbs = ["system.power.sleep"]
+
+[[target]]
+endpoint = "POST /v1/workloads/{id}/arm-wol"
+absorbs = ["system.power.arm"]
+
+[[target]]
+endpoint = "POST /v1/workloads/{id}/repair-privilege"
+absorbs = ["identity.privilege.repair"]
+
+[[target]]
+endpoint = "POST /v1/workloads/{id}/update"
+absorbs = ["quick.update.apply", "quick.update.skip"]
+
+[[target]]
+endpoint = "POST /v1/workloads/{id}/reconcile"
+absorbs = ["container.update"]
+
+[[target]]
+endpoint = "POST /v1/workloads/{id}/exec"
+absorbs = ["guest.exec", "container.create"]
+
+[[target]]
+endpoint = "POST /v1/workloads/{id}/files"
+absorbs = ["guest.write_file"]
+
+[[target]]
+endpoint = "GET /v1/workloads/{id}/logs"
+absorbs = ["container.detail"]
+
+[[target]]
+endpoint = "GET /v1/workloads/{id}/cron"
+absorbs = ["system.cron.list"]
+
+[[target]]
+endpoint = "PATCH /v1/workloads/{id}/cron"
+absorbs = ["system.cron.update", "system.cron.diff"]
+
+[[target]]
+endpoint = "POST /v1/workloads/{id}/units/{unit}/restart"
+absorbs = ["system.service.restart"]
+
+[[target]]
+endpoint = "POST /v1/systems/{id}/repair"
+absorbs = ["disk.cleanup (kind `disk_cleanup`)", "disk.logs.repair (kind `log_repair`)"]
+
+[[target]]
+endpoint = "PATCH /v1/sessions"
+absorbs = ["namespace.use"]
+
+[[target]]
+endpoint = "POST /v1/settings/config-repo/apply"
+absorbs = ["config.source.apply"]
+
+[[target]]
+endpoint = "POST /v1/settings/config-repo/diff"
+absorbs = ["config.source.diff"]
+
+[[target]]
+endpoint = "POST /v1/settings/config-repo/propose"
+absorbs = ["config.source.propose"]
+
+[[target]]
+endpoint = "POST /v1/settings/config-repo/pull"
+absorbs = ["config.source.pull"]
+
+[[target]]
+endpoint = "POST /v1/settings/config-repo/sync"
+absorbs = ["config.source.sync"]
+
+[[target]]
+endpoint = "POST /v1/settings/validate"
+absorbs = ["config.lint"]
+
+[[target]]
+endpoint = "GET /v1/settings/config-objects"
+absorbs = ["config.source.object.list"]
+
+[[target]]
+endpoint = "GET /v1/settings/rollout-policies/{id}"
+absorbs = ["rollout.policy.detail"]
+
+[[target]]
+endpoint = "PATCH /v1/settings/rollout-policies/{id}"
+absorbs = ["rollout.policy.apply"]
+
+[[target]]
+endpoint = "DELETE /v1/settings/rollout-policies/{id}"
+absorbs = ["rollout.policy.retire"]
+
+[[target]]
+endpoint = "GET /v1/settings/signers"
+absorbs = ["config.source.signer.list"]
+
+[[target]]
+endpoint = "PATCH /v1/settings/signers/{id}"
+absorbs = ["config.source.signer.upsert"]
+
+[[target]]
+endpoint = "DELETE /v1/settings/signers/{id}"
+absorbs = ["config.source.signer.delete"]
+
+[[target]]
+endpoint = "GET /v1/accounts"
+absorbs = ["account.list"]
+
+[[target]]
+endpoint = "GET /v1/accounts/{id}"
+absorbs = ["account.detail"]
+
+[[target]]
+endpoint = "POST /v1/accounts"
+absorbs = ["account.create"]
+
+[[target]]
+endpoint = "PATCH /v1/accounts/{id}"
+absorbs = ["account.update"]
+
+[[target]]
+endpoint = "DELETE /v1/accounts/{id}"
+absorbs = ["account.delete"]
+
+[[target]]
+endpoint = "POST /v1/accounts/{id}/recover"
+absorbs = ["account.recover"]
+
+[[target]]
+endpoint = "POST /v1/accounts/{id}/rotate"
+absorbs = ["account.rotate"]
+
+[[target]]
+endpoint = "POST /v1/accounts/{id}/verify"
+absorbs = ["account.verify"]
+
+[[target]]
+endpoint = "GET /v1/accounts/{id}/holders"
+absorbs = ["account.holder.list"]
+
+[[target]]
+endpoint = "POST /v1/accounts/{id}/holders"
+absorbs = ["account.holder.create"]
+
+[[target]]
+endpoint = "DELETE /v1/accounts/{id}/holders/{holder}"
+absorbs = ["account.holder.delete"]
+
+[[target]]
+endpoint = "GET /v1/accounts/{id}/rotations"
+absorbs = ["account.rotation.list"]
+
+[[target]]
+endpoint = "GET /v1/profiles"
+absorbs = ["namespace.list"]
+
+[[target]]
+endpoint = "GET /v1/profiles/{id}"
+absorbs = ["namespace.detail"]
+
+[[target]]
+endpoint = "POST /v1/profiles"
+absorbs = ["namespace.create"]
+
+[[target]]
+endpoint = "DELETE /v1/profiles/{id}"
+absorbs = ["namespace.delete"]
+
+[[target]]
+endpoint = "GET /v1/plugins"
+absorbs = ["plugin.list", "plugin.update.pin.list"]
+
+[[target]]
+endpoint = "GET /v1/plugins/{id}"
+absorbs = ["plugin.detail"]
+
+[[target]]
+endpoint = "POST /v1/plugins"
+absorbs = ["plugin.create"]
+
+[[target]]
+endpoint = "PATCH /v1/plugins/{id}"
+absorbs = ["plugin.update", "plugin.update.pin.set", "plugin.update.pin.clear"]
+
+[[target]]
+endpoint = "DELETE /v1/plugins/{id}"
+absorbs = ["plugin.delete"]
+
+[[target]]
+endpoint = "GET /v1/plugins/{id}/data"
+absorbs = ["plugin.data.list", "plugin.data.detail"]
+
+[[target]]
+endpoint = "POST /v1/plugins/{id}/data"
+absorbs = ["plugin.data.create"]
+
+[[target]]
+endpoint = "PATCH /v1/plugins/{id}/data/{key}"
+absorbs = ["plugin.data.update"]
+
+[[target]]
+endpoint = "DELETE /v1/plugins/{id}/data/{key}"
+absorbs = ["plugin.data.delete"]
+
+[[target]]
+endpoint = "GET /v1/plugins/{id}/files"
+absorbs = ["plugin.file_fetch", "plugin.serve_asset"]
+
+[[target]]
+endpoint = "GET /v1/workloads/{id}/rollouts"
+section = "rollouts"
+absorbs = ["rollout.list", "rollout.detail"]
+
+[[target]]
+endpoint = "PATCH /v1/workloads/{id}/rollouts/{rollout}"
+section = "rollouts"
+absorbs = ["rollout.control"]
+
+[[target]]
+endpoint = "GET /v1/rollouts?watch=true"
+absorbs = ["/api/subscribe/fleet-update"]
+
+[[target]]
+endpoint = "GET /v1/specs"
+absorbs = ["spec.list"]
+
+[[target]]
+endpoint = "POST /v1/specs"
+absorbs = ["spec.create"]
+
+[[target]]
+endpoint = "PATCH /v1/specs/{id}"
+absorbs = ["spec.update"]
+
+[[target]]
+endpoint = "DELETE /v1/specs/{id}"
+absorbs = ["spec.delete"]
+
+[[target]]
+endpoint = "GET /v1/specs/{id}/graphql"
+absorbs = ["spec.detail"]
+
+[[target]]
+endpoint = "GET /v1/schemas"
+absorbs = ["schema.list"]
+
+[[target]]
+endpoint = "GET /v1/schemas/{id}"
+absorbs = ["schema.detail"]
+
+[[target]]
+endpoint = "POST /v1/schemas"
+absorbs = ["schema.create"]
+
+[[target]]
+endpoint = "DELETE /v1/schemas/{id}"
+absorbs = ["schema.delete"]
+
+[[target]]
+endpoint = "GET /v1/agents"
+absorbs = ["agent.list"]
+
+[[target]]
+endpoint = "GET /v1/agents/{id}"
+absorbs = ["agent.detail"]
+
+[[target]]
+endpoint = "GET /v1/agents/{id}/hooks"
+absorbs = ["agent_hook.list"]
+
+[[target]]
+endpoint = "PATCH /v1/agents/{id}/hooks/{hook}"
+absorbs = ["agent_hook.approve"]
+
+[[target]]
+endpoint = "GET /v1/ups"
+absorbs = ["ups.state", "ups.config"]
+
+[[target]]
+endpoint = "PATCH /v1/ups"
+absorbs = ["ups.configure"]
+
+[[target]]
+endpoint = "GET /v1/tunnels"
+absorbs = ["tunnel.list"]
+
+[[target]]
+endpoint = "PATCH /v1/tunnels/{id}"
+absorbs = ["tunnel.apply"]
+
+[[target]]
+endpoint = "PATCH /v1/routes/{id}/port-aliases"
+section = "tunnels"
+absorbs = ["tunnel.port_alias_set"]
+
+[[target]]
+endpoint = "POST /v1/vpn-sessions"
+absorbs = ["vpn.session"]
+
+[[target]]
+endpoint = "POST /v1/vpn-sessions/{id}/port-forward"
+absorbs = ["vpn.port_forward"]
+
+[[target]]
+endpoint = "GET /v1/workloads/{id}/certs"
+section = "certs"
+absorbs = ["system.certs.list", "pki.list"]
+
+[[target]]
+endpoint = "POST /v1/workloads/{id}/certs"
+section = "certs"
+absorbs = ["pki.create"]
+
+[[blocker]]
+tool = "/api/v1/{name}"
+breaks = "CLI transport to the daemon"
+replacement = "CLI generated over `/v1`"
+
+[[blocker]]
+tool = "system.install"
+breaks = "package postinst"
+replacement = "`workloads/{id}` install action"
+
+[[blocker]]
+tool = "system.uninstall"
+breaks = "binary swap during self-update"
+replacement = "`workloads/{id}` uninstall action"
+
+[[blocker]]
+tool = "system.join"
+breaks = "mesh join"
+replacement = "`workloads` create (join)"
+
+[[blocker]]
+tool = "system.list"
+breaks = "roster sync over mesh exec"
+replacement = "`workloads.list`"
+
+[[blocker]]
+tool = "system.update"
+breaks = "self-update; peer probe"
+replacement = "`workloads/{id}/update`"
+
+[[blocker]]
+tool = "system.serve_release"
+breaks = "release relay for peers without a GitHub token"
+replacement = "`plugins/{id}/files`"
+
+[[blocker]]
+tool = "system.mesh.update"
+breaks = "promotion handshake"
+replacement = "`workloads.patch` (mesh trust)"
+
+[[blocker]]
+tool = "system.mesh.tier.update"
+breaks = "secure-tier promotion/demotion"
+replacement = "`workloads.patch` (tier)"
+
+[[blocker]]
+tool = "plugin.list"
+breaks = "self-update per member"
+replacement = "`plugins.list`"
+
+[[blocker]]
+tool = "plugin.update"
+breaks = "self-update per member"
+replacement = "`plugins.patch` (`version`)"
+
+[[blocker]]
+tool = "GET /v1/meshes"
+breaks = "built"
+replacement = ""
+
+[[blocker]]
+tool = "POST /v1/meshes"
+breaks = "built"
+replacement = ""
+
+[[blocker]]
+tool = "PATCH /v1/meshes"
+breaks = "built"
+replacement = ""
+
+[[blocker]]
+tool = "GET /v1/meshes/{id}"
+breaks = "built"
+replacement = ""
+
+[[blocker]]
+tool = "PATCH /v1/meshes/{id}"
+breaks = "built"
+replacement = ""
+
+[[blocker]]
+tool = "DELETE /v1/meshes/{id}"
+breaks = "built"
+replacement = ""
+
+[[blocker]]
+tool = "GET /v1/meshes/{id}/grants"
+breaks = "built"
+replacement = ""
+
+[[blocker]]
+tool = "POST /v1/meshes/{id}/invite"
+breaks = "built"
+replacement = ""
+
+[[blocker]]
+tool = "GET /v1/signup"
+breaks = "built"
+replacement = ""

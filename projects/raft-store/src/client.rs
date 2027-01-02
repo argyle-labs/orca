@@ -1,9 +1,10 @@
 use crate::handler::{Caller, RaftHandler};
 use crate::protocol::{
-    LeaderOp, NodeStatus, RaftRequest, RaftResponse, done, status, value, written,
+    LeaderOp, NodeStatus, RaftRequest, RaftResponse, done, index, rows, status, value, written,
 };
 use crate::transport::{Conn, RaftTransport};
-use crate::types::{Applied, MeshNode, NodeId, RequestId, StoreCommand, StoreOp, Written};
+use crate::types::{Applied, MeshNode, NodeId, RequestId, StoreCommand, Written};
+use db::consistent::{Cell, RowKey, TableOp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -29,14 +30,16 @@ impl WriteSession {
         }
     }
 
-    fn next(&mut self, op: StoreOp) -> StoreCommand {
+    fn next(&mut self, ops: Vec<TableOp>) -> StoreCommand {
         self.serial += 1;
         let command = StoreCommand {
             request: RequestId {
+                via: 0,
+                owner: 0,
                 client: self.id,
                 serial: self.serial,
             },
-            op,
+            ops,
         };
         self.unresolved = Some(command.clone());
         command
@@ -46,12 +49,12 @@ impl WriteSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvicted {
     OutcomeUnknown {
-        op: StoreOp,
+        ops: Vec<TableOp>,
         session: u64,
     },
     EarlierWriteLost {
-        lost: StoreOp,
-        unsent: StoreOp,
+        lost: Vec<TableOp>,
+        unsent: Vec<TableOp>,
         session: u64,
     },
 }
@@ -76,6 +79,7 @@ impl std::error::Error for SessionEvicted {}
 enum ClientTarget {
     Local(Arc<RaftHandler>),
     Remote(Mutex<Conn>),
+    Operator(std::path::PathBuf),
 }
 
 impl fmt::Debug for RaftClient {
@@ -94,6 +98,11 @@ impl RaftClient {
         Self::new(ClientTarget::Remote(Mutex::new(transport.connect(addr))))
     }
 
+    #[must_use]
+    pub fn operator(socket: impl Into<std::path::PathBuf>) -> Self {
+        Self::new(ClientTarget::Operator(socket.into()))
+    }
+
     fn new(target: ClientTarget) -> Self {
         Self {
             target,
@@ -103,36 +112,50 @@ impl RaftClient {
 
     async fn call(&self, request: RaftRequest) -> anyhow::Result<RaftResponse> {
         match &self.target {
-            ClientTarget::Local(handler) => Ok(handler.handle(&Caller::Operator, request).await),
+            ClientTarget::Local(handler) => Ok(handler.handle(&Caller::Node, request).await),
             ClientTarget::Remote(conn) => conn.lock().await.call(request).await,
+            ClientTarget::Operator(socket) => crate::operator_socket::call(socket, request).await,
         }
     }
 
-    pub async fn write(&self, op: StoreOp) -> anyhow::Result<Written> {
+    pub async fn write(&self, op: TableOp) -> anyhow::Result<Written> {
+        self.transact(vec![op]).await
+    }
+
+    pub async fn transact(&self, ops: Vec<TableOp>) -> anyhow::Result<Written> {
         let mut session = self.session.lock().await;
         if let Some(unresolved) = session.unresolved.clone() {
             let resolved = self.submit(unresolved.clone()).await?;
             session.unresolved = None;
-            if resolved == Applied::UnknownSession {
-                return Err(
-                    Self::evict(session, |session| SessionEvicted::EarlierWriteLost {
-                        lost: unresolved.op,
-                        unsent: op,
-                        session,
-                    })
-                    .into(),
-                );
+            match resolved {
+                Applied::UnknownSession => {
+                    return Err(
+                        Self::evict(session, |session| SessionEvicted::EarlierWriteLost {
+                            lost: unresolved.ops,
+                            unsent: ops,
+                            session,
+                        })
+                        .into(),
+                    );
+                }
+                Applied::Rejected => *session = WriteSession::fresh(),
+                Applied::Written(_) => {}
             }
         }
-        let command = session.next(op);
+        let command = session.next(ops);
         let applied = self.submit(command.clone()).await?;
         session.unresolved = None;
         match applied {
             Applied::Written(written) => Ok(written),
+            Applied::Rejected => {
+                *session = WriteSession::fresh();
+                drop(session);
+                anyhow::bail!("the store rejected the write {command}")
+            }
             Applied::UnknownSession => {
                 Err(
                     Self::evict(session, |session| SessionEvicted::OutcomeUnknown {
-                        op: command.op,
+                        ops: command.ops,
                         session,
                     })
                     .into(),
@@ -156,16 +179,35 @@ impl RaftClient {
             .expect(written)
     }
 
-    pub async fn read(&self, key: &str) -> anyhow::Result<Option<String>> {
-        self.call(RaftRequest::Read(key.to_owned()))
+    pub async fn read(&self, key: &RowKey) -> anyhow::Result<Option<Vec<Cell>>> {
+        self.call(RaftRequest::Read(key.clone()))
             .await?
             .expect(value)
     }
 
-    pub async fn read_linearizable(&self, key: &str) -> anyhow::Result<Option<String>> {
-        self.call(RaftRequest::Lead(LeaderOp::Read(key.to_owned())))
+    pub async fn read_linearizable(&self, key: &RowKey) -> anyhow::Result<Option<Vec<Cell>>> {
+        self.call(RaftRequest::ReadLinearizable(key.clone()))
             .await?
             .expect(value)
+    }
+
+    pub async fn rows(
+        &self,
+        table: &str,
+        matching: Vec<(String, Cell)>,
+    ) -> anyhow::Result<Vec<Vec<Cell>>> {
+        self.call(RaftRequest::Rows {
+            table: table.to_owned(),
+            matching,
+        })
+        .await?
+        .expect(rows)
+    }
+
+    pub async fn barrier(&self) -> anyhow::Result<u64> {
+        self.call(RaftRequest::Lead(LeaderOp::Barrier))
+            .await?
+            .expect(index)
     }
 
     pub async fn initialize(&self, members: BTreeMap<NodeId, MeshNode>) -> anyhow::Result<()> {

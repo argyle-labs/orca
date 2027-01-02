@@ -9,7 +9,7 @@ use contract::device::{DEVICES, DeviceClass, DeviceReport};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
 use contract::{OrcaError, ToolCtx};
-use rusqlite::params;
+use db::table::{Tx, in_transaction_async};
 use utils::BoxFuture;
 use utils::id::Id;
 
@@ -18,22 +18,20 @@ use crate::workload::{PassthroughKind, Workload};
 const REFRESH_EVERY: Duration = Duration::from_mins(1);
 const WORKLOADS: &str = "workloads";
 
-const IDS_SQL: &str = "CREATE TABLE IF NOT EXISTS device_ids (
-    identity TEXT PRIMARY KEY,
-    id TEXT NOT NULL
-)";
-
-const CLAIMS_SQL: &str = "CREATE TABLE IF NOT EXISTS device_claims (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL
-)";
-
-inventory::submit! {
-    orca::SchemaFragment { name: "device_ids", sql: IDS_SQL }
+#[orca::object(table = "device_ids")]
+#[derive(Debug, Clone)]
+struct DeviceIdRow {
+    #[orca(key)]
+    identity: String,
+    id: String,
 }
 
-inventory::submit! {
-    orca::SchemaFragment { name: "device_claims", sql: CLAIMS_SQL }
+#[orca::object(table = "device_claims")]
+#[derive(Debug, Clone)]
+struct DeviceClaimRow {
+    #[orca(key)]
+    id: String,
+    user_id: String,
 }
 
 static OBSERVED: RwLock<Vec<(String, DeviceReport)>> = RwLock::new(Vec::new());
@@ -287,16 +285,12 @@ fn device(id: Id, merged: Merged, claimed_by: Option<String>) -> OrcaDevice {
     }
 }
 
-fn identified(conn: &rusqlite::Connection, groups: &[Merged]) -> Result<Vec<Id>> {
-    let mut known: HashMap<String, String> = HashMap::new();
-    {
-        let mut stmt = conn.prepare("SELECT identity, id FROM device_ids")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        for row in rows {
-            let (identity, id) = row?;
-            known.insert(identity, id);
-        }
-    }
+fn identified(tx: Tx<'_>, groups: &[Merged]) -> Result<Vec<Id>> {
+    let known: HashMap<String, String> = tx
+        .all::<DeviceIdRow>()?
+        .into_iter()
+        .map(|row| (row.identity, row.id))
+        .collect();
     groups
         .iter()
         .map(|group| {
@@ -306,21 +300,22 @@ fn identified(conn: &rusqlite::Connection, groups: &[Merged]) -> Result<Vec<Id>>
                 .find_map(|identity| known.get(identity).cloned())
                 .unwrap_or_else(utils::id::new);
             for identity in &group.identities {
-                conn.execute(
-                    "INSERT INTO device_ids (identity, id) VALUES (?1, ?2)
-                     ON CONFLICT(identity) DO NOTHING",
-                    params![identity, id],
-                )?;
+                tx.insert_new(&DeviceIdRow {
+                    identity: identity.clone(),
+                    id: id.clone(),
+                })?;
             }
             Ok(id.parse()?)
         })
         .collect()
 }
 
-fn claims(conn: &rusqlite::Connection) -> Result<HashMap<String, String>> {
-    let mut stmt = conn.prepare("SELECT id, user_id FROM device_claims")?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(rows.collect::<rusqlite::Result<HashMap<_, _>>>()?)
+fn claims(tx: Tx<'_>) -> Result<HashMap<String, String>> {
+    Ok(tx
+        .all::<DeviceClaimRow>()?
+        .into_iter()
+        .map(|row| (row.id, row.user_id))
+        .collect())
 }
 
 async fn load(ctx: &ToolCtx) -> Result<Vec<OrcaDevice>> {
@@ -328,20 +323,19 @@ async fn load(ctx: &ToolCtx) -> Result<Vec<OrcaDevice>> {
     let mut reports = OBSERVED.read_now().clone();
     reports.extend(detected(&crate::workload::load(ctx).await?));
     let groups = grouped(reports);
-    db::pool::Db::process()
-        .write_async(move |conn| {
-            let ids = identified(conn, &groups)?;
-            let mut claimed = claims(conn)?;
-            Ok(ids
-                .into_iter()
-                .zip(groups)
-                .map(|(id, group)| {
-                    let claim = claimed.remove(id.as_str());
-                    device(id, group, claim)
-                })
-                .collect())
-        })
-        .await
+    in_transaction_async(move |tx| {
+        let ids = identified(tx, &groups)?;
+        let mut claimed = claims(tx)?;
+        Ok(ids
+            .into_iter()
+            .zip(groups)
+            .map(|(id, group)| {
+                let claim = claimed.remove(id.as_str());
+                device(id, group, claim)
+            })
+            .collect())
+    })
+    .await
 }
 
 fn found(devices: Vec<OrcaDevice>, id: &Id) -> Result<OrcaDevice> {
@@ -413,19 +407,11 @@ impl Resource for OrcaDevice {
             }
             let id = key.id.as_str().to_owned();
             let user_id = user.as_ref().map(|u| u.as_str().to_owned());
-            db::pool::Db::process()
-                .write_async(move |conn| {
-                    match &user_id {
-                        Some(user) => conn.execute(
-                            "INSERT INTO device_claims (id, user_id) VALUES (?1, ?2)
-                             ON CONFLICT(id) DO UPDATE SET user_id = excluded.user_id",
-                            params![id, user],
-                        )?,
-                        None => conn.execute("DELETE FROM device_claims WHERE id = ?1", [&id])?,
-                    };
-                    Ok(())
-                })
-                .await?;
+            in_transaction_async(move |tx| match user_id {
+                Some(user_id) => tx.upsert(&DeviceClaimRow { id, user_id }),
+                None => tx.delete::<DeviceClaimRow, _>(id.as_str()).map(drop),
+            })
+            .await?;
             Ok(Mutation::Applied {
                 value: Self {
                     claimed_by: user.map(Id::into_string),

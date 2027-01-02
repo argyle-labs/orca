@@ -179,7 +179,6 @@ declare! {
     pbs_fingerprint: Text = "PBS_FINGERPRINT";
     cargo: Path = "CARGO";
     cargo_home: Path = "CARGO_HOME";
-    cargo_build_target: Text = "CARGO_BUILD_TARGET";
     cargo_manifest_dir: Path = "CARGO_MANIFEST_DIR";
     cargo_target_tmpdir: Path = "CARGO_TARGET_TMPDIR";
     cargo_encoded_rustflags: Text = "CARGO_ENCODED_RUSTFLAGS";
@@ -197,9 +196,9 @@ declare! {
     specs_dir: Path = "ORCA_SPECS_DIR";
     code_root: Path = "ORCA_CODE_ROOT";
     agents_dir: Path = "ORCA_AGENTS_DIR";
-    http_port: Port = "ORCA_HTTP_PORT";
-    https_port: Port = "ORCA_HTTPS_PORT";
-    mesh_port: Port = "ORCA_MESH_PORT";
+    http_port: PortValue = "ORCA_HTTP_PORT";
+    https_port: PortValue = "ORCA_HTTPS_PORT";
+    mesh_port: PortValue = "ORCA_MESH_PORT";
     daemon_url: Url = "ORCA_DAEMON_URL";
     token: Token = "ORCA_TOKEN";
     mcp_token: Token = "ORCA_MCP_TOKEN";

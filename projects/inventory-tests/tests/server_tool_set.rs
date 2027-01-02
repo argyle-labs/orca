@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use orca_server as _;
+use tool_registry::resource::{RestRoute, rest_routes};
 
 const EXPECTED_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -31,4 +32,23 @@ fn the_server_links_every_tool_hosting_crate() -> std::io::Result<()> {
         "tool set drifted from fixtures/server_tool_names/<domain>.txt\nmissing: {missing:?}\nunexpected: {unexpected:?}"
     );
     Ok(())
+}
+
+#[test]
+fn every_resource_has_at_most_one_own_route_per_method() {
+    let own: Vec<&RestRoute> = rest_routes().filter(|route| route.is_own()).collect();
+    let repeated: Vec<(&str, &str)> = own
+        .iter()
+        .enumerate()
+        .filter(|(index, route)| {
+            own.iter()
+                .take(*index)
+                .any(|other| other.resource == route.resource && other.method == route.method)
+        })
+        .map(|(_, route)| (route.tool, route.path))
+        .collect();
+    assert!(
+        repeated.is_empty(),
+        "own routes repeating a resource's method: {repeated:?}"
+    );
 }

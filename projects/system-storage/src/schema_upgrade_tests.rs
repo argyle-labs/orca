@@ -79,14 +79,8 @@ fn legacy_mounts_and_shares_gain_declared_columns_with_defaults() {
 
     let mounts = columns(&conn, "mounts");
     assert!(!mounts.contains(&"routes".to_owned()));
-    let (health, multi_mounted): (String, i64) = conn
-        .query_row(
-            "SELECT health, multi_mounted FROM mounts WHERE id = 'm-1'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .expect("mount row");
-    assert_eq!((health.as_str(), multi_mounted), ("missing", 0));
+    assert!(mounts.contains(&"guest".to_owned()));
+    assert!(mounts.contains(&"remount_policy".to_owned()));
     let (fstype, options, sync_targets): (String, String, String) = conn
         .query_row(
             "SELECT fstype, options, sync_targets FROM shares WHERE name = 'data'",

@@ -7,7 +7,6 @@ use anyhow::{Context, Result, bail};
 
 pub const RENAMED_ARGS: &[(&str, &[&str])] = &[
     ("certs.create", &["pluginId"]),
-    ("plugins.data.list", &["dataKey"]),
     (
         "system.build",
         &[
@@ -173,7 +172,7 @@ mod tests {
 
     #[test]
     fn the_snake_wire_tools_carry_no_renamed_keys() {
-        for tool in ["systems.update.create", "plugin.serve_asset"] {
+        for tool in ["systems.update.create", "plugins.files.get"] {
             assert!(
                 !RENAMED_ARGS.iter().any(|(t, _)| *t == tool),
                 "{tool} stays snake_case on the wire and must never be gated"

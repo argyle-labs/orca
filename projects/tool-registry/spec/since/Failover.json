@@ -1,0 +1,6 @@
+{
+  "Failover.confirm_ticks": "0.2.28",
+  "Failover.enabled": "0.2.28",
+  "Failover.probe": "0.2.28",
+  "Failover.return_to_primary": "0.2.28"
+}

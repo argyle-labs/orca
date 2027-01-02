@@ -83,10 +83,9 @@ pub(crate) struct EndpointResource {
     pub(crate) table: String,
     pub(crate) fields: Vec<EndpointField>,
     pub(crate) crate_path: syn::Path,
-    pub(crate) lww: Option<String>,
+    pub(crate) consistent: Option<crate::replicated::ConsistentAttr>,
     pub(crate) shared: bool,
     pub(crate) skip: std::collections::HashSet<String>,
-    pub(crate) peer_writable: Vec<String>,
     pub(crate) base: String,
 }
 
@@ -103,7 +102,6 @@ impl Parse for EndpointResource {
         let mut plugin: Option<LitStr> = None;
         let mut table: Option<String> = None;
         let mut fields: Option<Vec<EndpointField>> = None;
-        let mut lww: Option<String> = None;
         let mut skip: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         while !input.is_empty() {
@@ -114,10 +112,6 @@ impl Parse for EndpointResource {
                 "table" => {
                     let s: LitStr = input.parse()?;
                     table = Some(s.value());
-                }
-                "lww" => {
-                    let s: LitStr = input.parse()?;
-                    lww = Some(s.value());
                 }
                 "skip" => {
                     let s: LitStr = input.parse()?;
@@ -134,7 +128,7 @@ impl Parse for EndpointResource {
                     return Err(syn::Error::new(
                         key.span(),
                         format!(
-                            "unknown key `{other}`; expected one of: plugin, table, lww, skip, fields"
+                            "unknown key `{other}`; expected one of: plugin, table, skip, fields"
                         ),
                     ));
                 }
@@ -157,9 +151,8 @@ impl Parse for EndpointResource {
             fields,
             shared,
             crate_path: syn::parse_quote!(::plugin_toolkit),
-            lww,
+            consistent: None,
             skip,
-            peer_writable: Vec::new(),
             base: "Endpoint".to_owned(),
         })
     }
@@ -454,99 +447,35 @@ impl<'a> Generator<'a> {
         }
         create_columns.push_str("    routes TEXT NOT NULL DEFAULT '[]',\n");
         create_columns.push_str("    enabled INTEGER NOT NULL DEFAULT 1,\n");
-        let created_at_tail = if input.lww.is_some() { ",\n" } else { "\n" };
-        _ = write!(
-            create_columns,
-            "    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')){created_at_tail}"
+        create_columns.push_str(
+            "    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))\n",
         );
-        if let Some(lww) = &input.lww {
-            _ = writeln!(create_columns, "    {lww} INTEGER NOT NULL DEFAULT 0");
-        }
         Ok(format!(
             "CREATE TABLE IF NOT EXISTS {} (\n    {create_columns});",
             input.table
         ))
     }
 
-    fn lww_stamp(&self) -> TokenStream2 {
-        let crate_path = self.crate_path;
-        self.input.lww.as_ref().map_or_else(
-            || quote! {},
-            |lww| {
-                let lww_lit = LitStr::new(lww, Span::call_site());
-                quote! {
-                    m.insert(
-                        ::std::string::String::from(#lww_lit),
-                        #crate_path::abi::DbValue::Int(#crate_path::now_millis_since_epoch()),
-                    );
-                }
-            },
-        )
+    fn consistent_replication(
+        &self,
+        cfg: &crate::replicated::ConsistentAttr,
+    ) -> syn::Result<TokenStream2> {
+        let columns: Vec<String> = std::iter::once("name".to_owned())
+            .chain(self.input.fields.iter().map(|f| f.name.to_string()))
+            .chain(["routes", "enabled", "created_at"].map(str::to_owned))
+            .collect();
+        let hooks = crate::replicated::Hooks {
+            verify: crate::replicated::optional(cfg.verify.as_ref()),
+            admit: crate::replicated::optional(cfg.admit.as_ref()),
+        };
+        crate::replicated::consistent_registration(cfg, &columns, &hooks)
     }
 
-    fn replication(&self) -> TokenStream2 {
-        let input = self.input;
-        let (false, Some(lww)) = (input.shared, &input.lww) else {
-            return quote! {};
-        };
-        let crate_path = self.crate_path;
-        let table = &input.table;
-        let mut cols: Vec<String> = vec!["name".to_owned()];
-        cols.extend(input.fields.iter().map(|f| f.name.to_string()));
-        cols.push("routes".to_owned());
-        cols.push("enabled".to_owned());
-        cols.push("created_at".to_owned());
-        cols.push(lww.clone());
-        let col_literals: Vec<LitStr> = cols
-            .iter()
-            .map(|c| LitStr::new(c, Span::call_site()))
-            .collect();
-        let lww_lit = LitStr::new(lww, Span::call_site());
-        let writable_literals: Vec<LitStr> = input
-            .peer_writable
-            .iter()
-            .map(|c| LitStr::new(c, Span::call_site()))
-            .collect();
-        let mut keys = vec![LitStr::new("name", Span::call_site())];
-        if input.fields.iter().any(|f| f.name == "id") {
-            keys.push(LitStr::new("id", Span::call_site()));
-        }
-        let table_slug = table.replace('-', "_");
-        let export_fn = format_ident!("__replicate_export_{}", table_slug);
-        let merge_fn = format_ident!("__replicate_merge_{}", table_slug);
-        quote! {
-            fn #export_fn(
-                conn: &#crate_path::rusqlite::Connection,
-            ) -> #crate_path::anyhow::Result<#crate_path::json::ReplicaJson> {
-                #crate_path::replicate_table::export_table(conn, #table, &[#(#col_literals),*], "name")
-            }
-            fn #merge_fn(
-                conn: &#crate_path::rusqlite::Connection,
-                rows: #crate_path::json::ReplicaJson,
-            ) -> #crate_path::anyhow::Result<usize> {
-                #crate_path::replicate_table::merge_table(
-                    conn,
-                    #crate_path::replicate_table::TableShape {
-                        table: #table,
-                        columns: &[#(#col_literals),*],
-                        pk: "name",
-                        lww: #lww_lit,
-                        peer_writable: &[#(#writable_literals),*],
-                    },
-                    rows,
-                )
-            }
-            #crate_path::inventory::submit! {
-                #crate_path::ReplicatedRegistration {
-                    name: #table,
-                    export: #export_fn,
-                    merge: #merge_fn,
-                    keys: &[#(#keys),*],
-                    peer_delete: ::std::option::Option::None,
-                    unhashed: &[],
-                }
-            }
-        }
+    fn replication(&self) -> syn::Result<TokenStream2> {
+        self.input
+            .consistent
+            .as_ref()
+            .map_or_else(|| Ok(quote! {}), |cfg| self.consistent_replication(cfg))
     }
 
     fn schema_fragment(&self) -> syn::Result<TokenStream2> {
@@ -964,7 +893,6 @@ impl<'a> Generator<'a> {
             .iter()
             .map(|f| f.name.to_string())
             .collect();
-        let lww_stamp = self.lww_stamp();
         quote! {
             fn to_dbrow(ep: &#row_ident) -> DbRow {
                 let mut m = DbRow::new();
@@ -981,7 +909,6 @@ impl<'a> Generator<'a> {
                     ),
                 );
                 m.insert(::std::string::String::from("enabled"), DbValue::Bool(ep.enabled));
-                #lww_stamp
                 m
             }
 
@@ -1513,7 +1440,7 @@ pub(crate) fn expand(input: &EndpointResource) -> syn::Result<TokenStream2> {
     let row_field_decls = generator.row_field_decls();
     let entry_field_decls = generator.entry_field_decls();
     let schema_fragment = generator.schema_fragment()?;
-    let replication = generator.replication();
+    let replication = generator.replication()?;
     let endpoint_db_mod = generator.endpoint_db_mod();
     let hooks = generator.secret_hooks();
     let list_tool = generator.list_tool();

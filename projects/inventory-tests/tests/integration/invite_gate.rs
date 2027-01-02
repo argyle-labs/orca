@@ -12,6 +12,7 @@ fn ctx(user_id: &str, role: &str) -> contract::ToolCtx {
         username: user_id.into(),
         role: role.into(),
         can_mutate: false,
+        tool_domain: None,
     }));
     ctx
 }
@@ -98,9 +99,11 @@ async fn an_invited_user_holds_exactly_the_invite_grant() {
     assert_eq!(invited["role"], "read-only");
     assert_eq!(invited["invite"]["note"], "for jo");
 
-    let conn = db::open_unencrypted(&path).unwrap();
-    let redeemed =
-        auth::invites::redeem(&conn, &token, "jo", utils::time::now_millis_since_epoch()).unwrap();
+    db::open_unencrypted(&path).unwrap();
+    let redeemed = db::with_thread_db_path(&path, || {
+        auth::invites::redeem(&token, "jo", utils::time::now_millis_since_epoch())
+    })
+    .unwrap();
     assert_eq!(redeemed.user.role, "read-only");
 
     let err = db::with_db_path(path, async {

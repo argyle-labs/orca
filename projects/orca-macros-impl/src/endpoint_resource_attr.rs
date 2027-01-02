@@ -9,14 +9,57 @@ use syn::{
 use crate::endpoint_resource::{
     EndpointField, EndpointResource, parse_column_default, unwrap_option,
 };
+use crate::replicated::{ConsistentAttr, DeleteAttr};
 
 pub(crate) struct EndpointResourceAttr {
     pub(crate) plugin: LitStr,
     pub(crate) table: Option<String>,
     pub(crate) crate_path: syn::Path,
-    pub(crate) lww: Option<String>,
+    pub(crate) consistent: ConsistentOptions,
     pub(crate) skip: std::collections::HashSet<String>,
-    pub(crate) peer_writable: Vec<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct ConsistentOptions {
+    delete: Option<DeleteAttr>,
+    on_apply: Option<syn::Path>,
+    verify: Option<syn::Path>,
+    admit: Option<syn::Path>,
+}
+
+impl ConsistentOptions {
+    fn set(&mut self, key: &str, value: &Expr) -> syn::Result<bool> {
+        match key {
+            "consistent" => self.delete = Some(DeleteAttr::parse(value)?),
+            "on_apply" => self.on_apply = Some(crate::parse_path(value)?),
+            "verify" => self.verify = Some(crate::parse_path(value)?),
+            "admit" => self.admit = Some(crate::parse_path(value)?),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn into_attr(self, table: &str, fields: &[EndpointField]) -> Option<ConsistentAttr> {
+        let delete = self.delete?;
+        Some(ConsistentAttr {
+            table: table.to_owned(),
+            key: vec!["name".to_owned()],
+            mutable: fields
+                .iter()
+                .map(|f| f.name.to_string())
+                .chain(["routes".to_owned(), "enabled".to_owned()])
+                .collect(),
+            unique: Vec::new(),
+            local_table: None,
+            local: Vec::new(),
+            on_apply: self.on_apply,
+            verify: self.verify,
+            admit: self.admit,
+            delete,
+            expires: None,
+            node_only_read: false,
+        })
+    }
 }
 
 impl Parse for EndpointResourceAttr {
@@ -25,9 +68,8 @@ impl Parse for EndpointResourceAttr {
         let mut plugin = None;
         let mut table = None;
         let mut crate_path: Option<syn::Path> = None;
-        let mut lww = None;
+        let mut consistent = ConsistentOptions::default();
         let mut skip: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut peer_writable = Vec::new();
         for nv in items {
             let key = nv
                 .path
@@ -44,6 +86,9 @@ impl Parse for EndpointResourceAttr {
                 crate_path = Some(p.path.clone());
                 continue;
             }
+            if consistent.set(&key, &nv.value)? {
+                continue;
+            }
             let Expr::Lit(ExprLit {
                 lit: Lit::Str(val), ..
             }) = &nv.value
@@ -57,32 +102,30 @@ impl Parse for EndpointResourceAttr {
             match key.as_str() {
                 "plugin" => plugin = Some(val),
                 "table" => table = Some(val.value()),
-                "lww" => lww = Some(val.value()),
                 "skip" => skip = crate::endpoint_resource::parse_skip(&val.value()),
-                "peer_writable" => {
-                    peer_writable = crate::endpoint_resource::parse_skip(&val.value())
-                        .into_iter()
-                        .collect();
-                    peer_writable.sort();
-                }
                 other => {
                     return Err(syn::Error::new_spanned(
                         &nv.path,
                         format!(
-                            "unknown key `{other}`; expected: plugin, table, lww, skip, peer_writable, crate"
+                            "unknown key `{other}`; expected: plugin, table, consistent, on_apply, verify, admit, skip, crate"
                         ),
                     ));
                 }
             }
+        }
+        if consistent.delete.is_some() && table.is_none() {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "`consistent` needs its own `table`",
+            ));
         }
         Ok(Self {
             plugin: plugin
                 .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `plugin = \"...\"`"))?,
             table,
             crate_path: crate_path.unwrap_or_else(crate::default_crate_path),
-            lww,
+            consistent,
             skip,
-            peer_writable,
         })
     }
 }
@@ -140,15 +183,15 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: &ItemStruct) -> syn::Resu
     let shared = attr.table.is_none();
     let table = attr.table.unwrap_or_else(|| "endpoints".to_owned());
 
+    let consistent = attr.consistent.into_attr(&table, &endpoint_fields);
     let resource = EndpointResource {
         plugin: attr.plugin,
         table,
         fields: endpoint_fields,
         crate_path: attr.crate_path,
-        lww: attr.lww,
+        consistent,
         shared,
         skip: attr.skip,
-        peer_writable: attr.peer_writable,
         base: crate::base_name(&item.ident.to_string()).to_owned(),
     };
 
@@ -162,4 +205,45 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: &ItemStruct) -> syn::Resu
 
     let expanded = crate::endpoint_resource::expand(&resource)?;
     Ok(quote! { #expanded #alias })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn expanded(attr: TokenStream2) -> syn::Result<String> {
+        let attr: EndpointResourceAttr = syn::parse2(attr)?;
+        let item: ItemStruct = syn::parse2(quote! {
+            pub struct PiholeRow { pub name: String, pub url: String, pub routes: Routes, pub enabled: bool }
+        })?;
+        expand(attr, &item).map(|out| out.to_string())
+    }
+
+    #[test]
+    fn consistent_registers_a_raft_table() -> syn::Result<()> {
+        let out = expanded(quote! {
+            plugin = "pihole", table = "pihole_endpoints", crate = ::orca, consistent = "verified", on_apply = applied
+        })?;
+        for want in [
+            "ConsistentTable",
+            "key : & [\"name\"]",
+            "columns : & [\"name\" , \"url\" , \"routes\" , \"enabled\" , \"created_at\"]",
+            "mutable : & [\"url\" , \"routes\" , \"enabled\"]",
+            "on_apply : :: std :: option :: Option :: Some (applied)",
+            "DeletePolicy :: Verified",
+        ] {
+            assert!(out.contains(want), "{want}: {out}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn consistent_needs_its_own_table() {
+        for attr in [
+            quote! { plugin = "pihole", consistent = "verified" },
+            quote! { plugin = "pihole", table = "t", lww = "updated_at", consistent = "verified" },
+        ] {
+            assert!(syn::parse2::<EndpointResourceAttr>(attr).is_err());
+        }
+    }
 }

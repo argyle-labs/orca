@@ -46,8 +46,7 @@ pub enum SignaturePolicy {
 impl SignaturePolicy {
     #[must_use]
     pub fn current() -> Self {
-        db::pool::Db::process()
-            .read(|conn| db::settings::get(conn, SIGNATURE_POLICY_KEY))
+        settings::get(SIGNATURE_POLICY_KEY)
             .ok()
             .flatten()
             .and_then(|v| Self::parse(v.trim()).ok())
@@ -1234,17 +1233,18 @@ mod tests {
             let dbp = tmp.path().join("orca.db");
             let got =
                 db::with_thread_db_path(&dbp, || {
-                    let conn = db::open_default().expect("open temp canonical db");
-                    secrets::upsert(
-                        &conn,
-                        "orca.github_token",
-                        "inline",
-                        "orca.github_token",
-                        None,
-                    )
-                    .expect("upsert secret metadata");
-                    secrets::write_inline_value(&conn, "orca.github_token", "reused-tok")
-                        .expect("write inline value");
+                    db::pool::Db::process()
+                        .write(|conn| {
+                            secrets::upsert(
+                                conn,
+                                "orca.github_token",
+                                "inline",
+                                "orca.github_token",
+                                None,
+                            )?;
+                            secrets::write_inline_value(conn, "orca.github_token", "reused-tok")
+                        })
+                        .expect("seed inline github token");
                     let token = update::resolve_github_token(&contract::config::OrcaEnv::default());
                     assert_eq!(token, "reused-tok");
                     rt().block_on(async {

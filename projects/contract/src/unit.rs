@@ -179,7 +179,7 @@ pub struct UpdateArgs {
 }
 
 #[orca_macros::object(verbatim, description = "Args for [`Verb::Delete`].")]
-pub struct DeleteArgs {
+pub struct UnitDeleteArgs {
     pub id: UnitId,
     #[orca(
         optional,
@@ -223,7 +223,7 @@ pub enum VerbArgs {
     Detail(DetailArgs),
     Create(CreateArgs),
     Update(UpdateArgs),
-    Delete(DeleteArgs),
+    Delete(UnitDeleteArgs),
     Upsert(UpsertArgs),
 }
 
@@ -967,7 +967,7 @@ mod tests {
         };
         LISTING.refresh("unit-delete", || async { Ok(1) }).await;
         provider
-            .invoke(VerbArgs::Delete(DeleteArgs {
+            .invoke(VerbArgs::Delete(UnitDeleteArgs {
                 id: unit_id(),
                 caller: None,
             }))
@@ -983,7 +983,7 @@ mod tests {
             id: unit_id(),
             query: QueryArgs::default(),
         });
-        let delete = VerbArgs::Delete(DeleteArgs {
+        let delete = VerbArgs::Delete(UnitDeleteArgs {
             id: unit_id(),
             caller: None,
         });
@@ -1687,7 +1687,7 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn dispatch_targeted_unknown_owner_errors() {
-        let err = dispatch(VerbArgs::Delete(DeleteArgs {
+        let err = dispatch(VerbArgs::Delete(UnitDeleteArgs {
             caller: None,
             id: uid("ghost@x", "vm", "999"),
         }))
@@ -1752,7 +1752,7 @@ mod tests {
             action: "configure".into(),
             payload: None,
         })));
-        assert!(action_is_guarded(&VerbArgs::Delete(DeleteArgs {
+        assert!(action_is_guarded(&VerbArgs::Delete(UnitDeleteArgs {
             caller: None,
             id: id.clone()
         })));
@@ -1954,7 +1954,7 @@ mod tests {
             Verb::Detail
         );
         assert_eq!(
-            Verb::of(&VerbArgs::Delete(DeleteArgs {
+            Verb::of(&VerbArgs::Delete(UnitDeleteArgs {
                 caller: None,
                 id: uid("m", "vm", "1"),
             })),
@@ -1990,7 +1990,7 @@ mod tests {
                 action: "start".into(),
                 payload: None,
             }),
-            VerbArgs::Delete(DeleteArgs {
+            VerbArgs::Delete(UnitDeleteArgs {
                 caller: None,
                 id: uid("m", "vm", "1"),
             }),
@@ -2006,7 +2006,7 @@ mod tests {
             let round: VerbArgs = serde_json::from_str(&json).unwrap();
             assert_eq!(Verb::of(&round), Verb::of(a));
         }
-        let json = serde_json::to_string(&VerbArgs::Delete(DeleteArgs {
+        let json = serde_json::to_string(&VerbArgs::Delete(UnitDeleteArgs {
             caller: None,
             id: uid("m", "vm", "1"),
         }))
@@ -2420,7 +2420,7 @@ mod tests {
             "got: {err}"
         );
 
-        let err = dispatch(VerbArgs::Delete(DeleteArgs {
+        let err = dispatch(VerbArgs::Delete(UnitDeleteArgs {
             caller: None,
             id: uid("ghost@x", "vm", "9"),
         }))
@@ -2507,7 +2507,7 @@ mod tests {
         }));
 
         dispatch_guarded(
-            VerbArgs::Delete(DeleteArgs {
+            VerbArgs::Delete(UnitDeleteArgs {
                 caller: None,
                 id: uid("gtd", "lxc", "1"),
             }),

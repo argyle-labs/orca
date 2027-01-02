@@ -1,4 +1,6 @@
 pub mod auth_routes;
+mod consistent;
+pub use consistent::install_daemon_client;
 pub mod discovery_routes;
 pub mod middleware;
 pub mod openapi;
@@ -98,11 +100,10 @@ fn publish_http_port_under(home: &std::path::Path, port: u16) {
     }
 }
 
-fn guard_dev_single_user(db_path: &std::path::Path) -> Result<()> {
-    let conn =
-        db::open(db_path).with_context(|| format!("open {} for --dev guard", db_path.display()))?;
-    let users = identities::users::count(&conn).context("count users for --dev guard")?;
-    drop(conn);
+fn guard_dev_single_user() -> Result<()> {
+    let users = db::pool::Db::process()
+        .read(identities::users::count)
+        .context("count users for --dev guard")?;
     dev_multi_user_guard(users)
 }
 
@@ -166,7 +167,7 @@ pub async fn run(dev: bool, port: u16, config: Arc<contract::config::Config>) ->
     dispatch::init()?;
     system::init()?;
     if dev {
-        guard_dev_single_user(&db_path)?;
+        guard_dev_single_user()?;
     }
     let pki_dir = db_path
         .parent()
@@ -425,6 +426,9 @@ async fn serve_until_parked(
         "[orca] daemon listening on http://localhost:{} + https://localhost:{}",
         listen.port, listen.https_port
     );
+    contract::release_host::set_approval_flow(contract::release_host::ApprovalFlow(Arc::new(
+        system_plugins::releases::DbApprovalStore,
+    )));
     if let Err(e) = utils::state::set_mode(DaemonMode::Daemon) {
         tracing::warn!("failed to set daemon mode: {e}");
     }
@@ -1039,8 +1043,8 @@ async fn config_source_webhook_handler(
         .filter_map(|v| v.to_str().ok().map(str::to_owned))
         .collect();
     let verdict = tokio::task::spawn_blocking(move || {
-        let trusted = db::pool::Db::process()
-            .read(|conn| Ok(auth::client_addr::TrustedProxies::load(conn)))?;
+        let trusted =
+            db::pool::Db::process().read(|_| Ok(auth::client_addr::TrustedProxies::load()))?;
         let client = auth::client_addr::client_key(
             peer.ip(),
             forwarded_for.iter().map(String::as_str),
@@ -1102,7 +1106,7 @@ inventory::submit! {
 
 fn applied_fleet_document(env: &contract::config::OrcaEnv) -> Option<String> {
     let db = db::pool::Db::process();
-    let repo = db.read(config_source::sync::configured).ok()?;
+    let repo = config_source::sync::configured().ok()?;
     let git = config_source::sync::open_git(&repo, env).ok()?;
     db.read(|conn| {
         config_source::fleet_docs::applied_document(
@@ -1137,32 +1141,36 @@ fn spawn_discovery_refresher(
     endpoints
 }
 
+fn register_first_user_store(pki_dir: &std::path::Path, env: &contract::config::OrcaEnv) {
+    let runtime = tokio::runtime::Handle::current();
+    let (pki_dir, env) = (pki_dir.to_path_buf(), env.clone());
+    auth::bootstrap::make_store_ready_with(move || {
+        runtime.block_on(consistent::start_for_first_user(&pki_dir, &env))
+    });
+}
+
 async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::OrcaEnv) {
     if let Err(e) = mesh::reset_if_stale_mesh_identity(pki_dir) {
         tracing::warn!("[mesh] mesh leaf reconcile failed: {e:#}");
     }
 
     let endpoints = spawn_discovery_refresher(pki_dir, env);
+    register_first_user_store(pki_dir, env);
+    if let Err(e) = consistent::start(pki_dir, env).await {
+        tracing::warn!("[raft] consistent store not started: {e:#}");
+    }
     match mesh::mdns::build_advertisement(pki_dir, db::ports::mesh_port(), endpoints) {
         Ok(ad) => {
-            match db::open_default() {
-                Ok(conn) => {
-                    if let Err(e) =
-                        db::mesh::evict_stale_self(&conn, &ad.facts.hostname, &ad.facts.pubkey_fp)
-                    {
-                        tracing::warn!("[mesh] stale-self eviction failed: {e:#}");
-                    }
-                    match db::mesh::dedup_same_identity_rows(&conn) {
-                        Ok(n) if n > 0 => {
-                            info!("[mesh] boot reconcile retired {n} duplicate peer row(s)");
-                        }
-                        Ok(_) => {}
-                        Err(e) => tracing::warn!("[mesh] boot peer dedup failed: {e:#}"),
-                    }
-                }
-                Err(e) => tracing::warn!("[mesh] stale-self eviction: db open failed: {e:#}"),
+            let reconciled = db::pool::Db::process().write(|conn| {
+                db::mesh::evict_stale_self(conn, &ad.facts.hostname, &ad.facts.pubkey_fp)?;
+                db::mesh::dedup_same_identity_rows(conn)
+            });
+            match reconciled {
+                Ok(n) if n > 0 => info!("[mesh] boot reconcile retired {n} duplicate peer row(s)"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("[mesh] boot peer reconcile failed: {e:#}"),
             }
-            let mdns_on = db::pool::with_read_pooled_or_open(mesh::mdns::enabled)
+            let mdns_on = mesh::mdns::enabled()
                 .inspect_err(|e| tracing::warn!("[mesh] mDNS setting unreadable: {e:#}"))
                 .unwrap_or_default();
             if dev::mode::is_dev_overlay_instance(env) {
@@ -1212,43 +1220,15 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     tokio::spawn(mesh::exec::retire_superseded_identities());
     tokio::spawn(mesh::exec::purge_insecure_ca_keys());
 
-    if let Err(e) = db::replicate_engine::register(mesh::transport::MeshTransport::new()) {
-        tracing::warn!("[replicate] transport register failed: {e:#}");
-    }
-    drop(db::replicate_engine::spawn());
-
-    arm_peer_catch_up();
+    arm_peer_reachable();
 
     drop(system::host_identity::spawn_refresh_task());
     info!("[host-addressing] refresh task armed (5m)");
 }
 
-fn arm_peer_catch_up() {
+fn arm_peer_reachable() {
     db::reachability::set_on_peer_reachable(|peer_id| {
-        let peer = peer_id.to_owned();
-        db::sync_guard::succeeded(db::sync_guard::Stream::Roster, &peer);
-        if !db::sync_guard::admit_catch_up(&peer) {
-            tracing::debug!(
-                "[reachability] {peer} back — catch-up already ran this window or is backing off"
-            );
-            return;
-        }
-        tokio::spawn(async move {
-            info!("[reachability] {peer} back — catch-up sync");
-            let failure = match db::replicate_engine::sync_now(Some(&peer)).await {
-                Ok(reports) => {
-                    let errors: Vec<String> = reports.into_iter().filter_map(|r| r.error).collect();
-                    (!errors.is_empty()).then(|| errors.join("; "))
-                }
-                Err(e) => Some(format!("{e:#}")),
-            };
-            match failure {
-                Some(error) => {
-                    db::sync_guard::failed(db::sync_guard::Stream::CatchUp, &peer, &error);
-                }
-                None => db::sync_guard::succeeded(db::sync_guard::Stream::CatchUp, &peer),
-            }
-        });
+        db::sync_guard::succeeded(db::sync_guard::Stream::Roster, peer_id);
     });
 }
 
@@ -1356,9 +1336,10 @@ static UI_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 fn ui_enabled() -> bool {
     *UI_ENABLED.get_or_init(|| {
-        let enabled = db::open_default()
+        let enabled = db::pool::Db::process()
+            .read(|c| db::feature_flags::get(c, "ui.enabled"))
             .ok()
-            .and_then(|c| db::feature_flags::get(&c, "ui.enabled").ok().flatten())
+            .flatten()
             .unwrap_or(true);
         tracing::info!("ui.enabled = {enabled}");
         enabled
@@ -1366,10 +1347,7 @@ fn ui_enabled() -> bool {
 }
 
 fn apply_persisted_web_owners() {
-    let Ok(conn) = db::open_default() else {
-        return;
-    };
-    let Ok(rows) = db::settings::list_prefix(&conn, contract::web::WEB_OWNER_SETTING_PREFIX) else {
+    let Ok(rows) = settings::list_prefix(contract::web::WEB_OWNER_SETTING_PREFIX) else {
         return;
     };
     for (key, provider) in rows {
@@ -1402,6 +1380,13 @@ where
     F: FnOnce(axum::extract::Request) -> Fut,
     Fut: Future<Output = axum::response::Response>,
 {
+    if req.uri().path() == auth::login_approval::APPROVE_PATH {
+        return match *req.method() {
+            Method::GET => auth_routes::login_approval_page(&req),
+            Method::POST => auth_routes::login_approval_decide(req).await,
+            _ => next(req).await,
+        };
+    }
     if req.uri().path() != mesh::discovery::SIGNIN_PATH {
         return next(req).await;
     }
@@ -1850,6 +1835,7 @@ const EXPECTED_ROUTES: &[(&str, HttpMethod)] = &[
     ("/storybook", HttpMethod::Any),
     ("/storybook/{*path}", HttpMethod::Any),
     ("/v1/openapi.json", HttpMethod::Get),
+    ("/v1/views", HttpMethod::Get),
     ("/version.json", HttpMethod::Get),
     ("/binary", HttpMethod::Get),
 ];
@@ -1920,7 +1906,6 @@ fn assemble_router(
         .merge(dispatch::routes::router(RouteMount::Api, &states)?);
 
     let shared = config.as_ref().ok().cloned();
-    let env_db_path = shared.as_ref().and_then(|c| c.env.db_path.clone());
     let api = match config {
         Ok(cfg) => {
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
@@ -1944,16 +1929,17 @@ fn assemble_router(
         api.fallback(|req| api_not_found_or(req, |req| native_signin_or(req, static_handler)))
     };
 
-    let relax = match open_router_db(db_path, env_db_path.as_deref()) {
-        Ok(c) => system_lifecycle::csp::Relaxations::load(&c),
-        Err(e) => {
-            tracing::warn!(
-                "csp: cannot open {}: {e:#}; using strict policy",
-                db_path.display()
-            );
-            system_lifecycle::csp::Relaxations::default()
-        }
-    };
+    let relax =
+        match db::pool::Db::process().read(|c| Ok(system_lifecycle::csp::Relaxations::load(c))) {
+            Ok(relax) => relax,
+            Err(e) => {
+                tracing::warn!(
+                    "csp: cannot open {}: {e:#}; using strict policy",
+                    db_path.display()
+                );
+                system_lifecycle::csp::Relaxations::default()
+            }
+        };
     let csp = middleware::CspPolicies {
         default: Arc::from(system_lifecycle::csp::compose(&[], &relax)),
         docs: Arc::from(system_lifecycle::csp::compose(DOCS_CSP_EXTRA, &relax)),
@@ -1976,19 +1962,6 @@ fn assemble_router(
             csp,
             middleware::security_headers,
         )))
-}
-
-fn open_router_db(
-    path: &std::path::Path,
-    env_db_path: Option<&std::path::Path>,
-) -> Result<db::Conn> {
-    let unencrypted =
-        db::db_path_override_snapshot().or_else(|| env_db_path.map(std::path::Path::to_path_buf));
-    if unencrypted.is_some_and(|p| p == path) {
-        return db::open_unencrypted(path);
-    }
-    anyhow::ensure!(path.exists(), "no database at {}", path.display());
-    db::open(path)
 }
 
 fn write_orca_spec_to_disk(dir: &std::path::Path) {
@@ -2477,6 +2450,7 @@ mod tests {
                 let method = match entry.method {
                     HttpMethod::Post => "POST",
                     HttpMethod::Patch => "PATCH",
+                    HttpMethod::Put => "PUT",
                     HttpMethod::Delete => "DELETE",
                     HttpMethod::Get | HttpMethod::Any => "GET",
                 };
@@ -2998,23 +2972,21 @@ mod tests {
         let db_path = scratch_db_path("web-owners");
         let cleanup = db_path.clone();
         db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            db::settings::set(
-                &conn,
-                &format!("{}{path}", contract::web::WEB_OWNER_SETTING_PREFIX),
-                "shrew-con",
-            )
-            .unwrap();
-            db::settings::set(
-                &conn,
-                &format!(
-                    "{}/__shrew_owner_absent__",
-                    contract::web::WEB_OWNER_SETTING_PREFIX
-                ),
-                "ghost",
-            )
-            .unwrap();
-            drop(conn);
+            db::pool::Db::process()
+                .write(|_| {
+                    settings::set(
+                        &format!("{}{path}", contract::web::WEB_OWNER_SETTING_PREFIX),
+                        "shrew-con",
+                    )?;
+                    settings::set(
+                        &format!(
+                            "{}/__shrew_owner_absent__",
+                            contract::web::WEB_OWNER_SETTING_PREFIX
+                        ),
+                        "ghost",
+                    )
+                })
+                .unwrap();
             apply_persisted_web_owners();
         })
         .await;

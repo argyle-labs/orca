@@ -85,7 +85,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         if column == key.value() {
             key_field = Some(ident.clone());
         }
-        reads.push(quote! { #ident: row.get(#column)? });
+        reads.push((ident.clone(), Some(column.clone())));
         if !read_only(field)? {
             written.push(ident.clone());
         }
@@ -118,9 +118,10 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     });
     let row = TableRowParts {
+        vis: input.vis.clone(),
         table: name.value(),
-        key: key.value(),
-        key_field,
+        conflict: Vec::new(),
+        keys: vec![key_field],
         columns,
         reads,
         written,
@@ -133,12 +134,24 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 }
 
 pub(crate) struct TableRowParts {
+    pub vis: syn::Visibility,
     pub table: String,
-    pub key: String,
-    pub key_field: syn::Ident,
+    pub conflict: Vec<String>,
+    pub keys: Vec<syn::Ident>,
     pub columns: Vec<String>,
-    pub reads: Vec<TokenStream2>,
+    pub reads: Vec<(syn::Ident, Option<String>)>,
     pub written: Vec<syn::Ident>,
+}
+
+fn variant(column: &str) -> syn::Ident {
+    let mut out = String::with_capacity(column.len());
+    for part in column.split('_') {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase().chain(chars));
+        }
+    }
+    quote::format_ident!("{out}")
 }
 
 pub(crate) fn table_row(
@@ -147,23 +160,63 @@ pub(crate) fn table_row(
     row: &TableRowParts,
 ) -> TokenStream2 {
     let TableRowParts {
+        vis,
         table,
-        key,
-        key_field,
+        conflict,
+        keys,
         columns,
         reads,
         written,
     } = row;
     let written_names: Vec<String> = written.iter().map(ToString::to_string).collect();
+    let key_names: Vec<String> = keys.iter().map(ToString::to_string).collect();
+    let by_name = reads.iter().map(|(field, column)| {
+        column.as_ref().map_or_else(
+            || quote!(#field: ::core::default::Default::default()),
+            |column| quote!(#field: row.get(#column)?),
+        )
+    });
+    let mut position = 0_usize;
+    let mut by_position = Vec::with_capacity(reads.len());
+    for (field, column) in reads {
+        by_position.push(column.as_ref().map_or_else(
+            || quote!(#field: ::core::default::Default::default()),
+            |_| {
+                let at = position;
+                position += 1;
+                quote!(#field: row.get(offset + #at)?)
+            },
+        ));
+    }
+    let column_ident = quote::format_ident!("{ident}Column");
+    let variants: Vec<syn::Ident> = columns.iter().map(|c| variant(c)).collect();
     quote! {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #vis enum #column_ident {
+            #(#variants),*
+        }
+
+        impl #db::table::ColumnName for #column_ident {
+            fn name(self) -> &'static str {
+                match self {
+                    #(Self::#variants => #columns),*
+                }
+            }
+        }
+
+        impl #db::table::Columns for #ident {
+            type Column = #column_ident;
+        }
+
         impl #db::table::TableRow for #ident {
             const TABLE: &'static str = #table;
-            const KEY: &'static str = #key;
+            const KEY: &'static [&'static str] = &[#(#key_names),*];
             const COLUMNS: &'static [&'static str] = &[#(#columns),*];
             const WRITTEN: &'static [&'static str] = &[#(#written_names),*];
+            const CONFLICT: &'static [&'static str] = &[#(#conflict),*];
 
-            fn key(&self) -> #db::table::sqlite::Result<#db::table::SqlValue> {
-                #db::table::value(&self.#key_field)
+            fn key(&self) -> #db::table::sqlite::Result<::std::vec::Vec<#db::table::SqlValue>> {
+                ::std::result::Result::Ok(::std::vec![#(#db::table::value(&self.#keys)?),*])
             }
 
             fn written(&self) -> #db::table::sqlite::Result<::std::vec::Vec<#db::table::SqlValue>> {
@@ -171,7 +224,11 @@ pub(crate) fn table_row(
             }
 
             fn read(row: &#db::table::SqlRow<'_>) -> #db::table::sqlite::Result<Self> {
-                ::std::result::Result::Ok(Self { #(#reads),* })
+                ::std::result::Result::Ok(Self { #(#by_name),* })
+            }
+
+            fn read_at(row: &#db::table::SqlRow<'_>, offset: usize) -> #db::table::sqlite::Result<Self> {
+                ::std::result::Result::Ok(Self { #(#by_position),* })
             }
         }
     }

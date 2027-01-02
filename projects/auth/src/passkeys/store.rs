@@ -1,21 +1,19 @@
 use anyhow::Result;
 use contract::OrcaError;
+use db::consistent::{Cell, Consistent, DeleteSeal, WriteOutcome};
 use db::table::Table;
-use rusqlite::{Connection, OptionalExtension, params};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
 const PASSKEYS: &str = "user_passkeys";
 const CEREMONY_TTL_MS: i64 = 5 * 60 * 1000;
 const MAX_OPEN_CEREMONIES: usize = 1024;
-const MAX_FIRST_SEEN_SIGN_COUNT: i64 = 1_000_000;
-const MAX_PEER_SIGN_COUNT_STEP: i64 = 1_000;
 
 #[orca::object(
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", signed = "true", immutable_fields = "user_id,user_handle,rp_id,public_key,aaguid,created_at", sealed_fields = "suspect", max = "sign_count", peer_writable = "name,sign_count,backup,last_used_at", verify = is_admissible_from_peer)
+    replicate(crate = ::orca, tier = "consistent", table = "user_passkeys", mutable = "name,sign_count,backup,suspect,version,last_used_at,updated_at,sealed_by,sealed_at,seal", verify = seal_holds, delete = "sealed_tombstone", node_only_read = true)
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "user_passkeys", key = "id")]
@@ -29,6 +27,7 @@ pub struct StoredPasskey {
     pub sign_count: i64,
     pub backup: super::verify::PasskeyBackup,
     pub suspect: bool,
+    pub version: i64,
     pub aaguid: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
@@ -38,83 +37,24 @@ pub struct StoredPasskey {
     pub seal: String,
 }
 
-type Passkeys = Table<StoredPasskey>;
+type Passkeys = Consistent<StoredPasskey>;
 
-const PASSKEYS_SINCE: &str = "0.2.28";
-
-inventory::submit! {
-    db::replicate::PeerVersionGate {
-        table: PASSKEYS,
-        since: PASSKEYS_SINCE,
-    }
-}
-
-fn is_admissible_from_peer(conn: &Connection, row: &StoredPasskey) -> bool {
-    owner_is_a_local_user(conn, row) && sign_count_is_plausible(conn, row)
-}
-
-fn owner_is_a_local_user(conn: &Connection, row: &StoredPasskey) -> bool {
-    conn.query_row(
-        "SELECT 1 FROM users WHERE id = ?1",
-        params![row.user_id],
-        |_| Ok(()),
-    )
-    .optional()
-    .is_ok_and(|found| found.is_some())
-}
-
-fn sign_count_is_plausible(conn: &Connection, row: &StoredPasskey) -> bool {
-    if u32::try_from(row.sign_count).is_err() {
-        return false;
-    }
-    conn.query_row(
-        "SELECT sign_count, last_used_at FROM user_passkeys WHERE id = ?1",
-        params![row.id],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
-    )
-    .optional()
-    .is_ok_and(|local| match local {
-        None => row.sign_count <= MAX_FIRST_SEEN_SIGN_COUNT,
-        Some((count, _)) if row.sign_count <= count => true,
-        Some((count, last_used_at)) => {
-            used_later(row.last_used_at.as_deref(), last_used_at.as_deref())
-                && row.sign_count - count <= MAX_PEER_SIGN_COUNT_STEP
-        }
-    })
-}
-
-fn used_later(peer: Option<&str>, local: Option<&str>) -> bool {
-    let at = |stamp: Option<&str>| stamp.and_then(|s| utils::time::Timestamp::parse_stored(s).ok());
-    match (at(peer), at(local)) {
-        (Some(peer), Some(local)) => peer > local,
-        (Some(_), None) => true,
-        (None, _) => false,
-    }
+#[orca::object(table = "passkey_verified_counts")]
+#[derive(Debug, Clone)]
+pub struct VerifiedCount {
+    #[orca(key)]
+    pub passkey_id: String,
+    pub sign_count: u32,
 }
 
 pub fn verified_here(id: &str) -> Result<Option<u32>> {
-    let id = id.to_owned();
-    db::pool::Db::process().read(move |conn| {
-        let count = conn
-            .query_row(
-                "SELECT sign_count FROM passkey_verified_counts WHERE passkey_id = ?1",
-                params![id],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?;
-        Ok(count.map(u32::try_from).transpose()?)
-    })
+    Ok(Table::<VerifiedCount>::get(id)?.map(|row| row.sign_count))
 }
 
 pub fn note_verified(id: &str, sign_count: u32) -> Result<()> {
-    let id = id.to_owned();
-    db::pool::Db::process().write(move |conn| {
-        conn.execute(
-            "INSERT INTO passkey_verified_counts (passkey_id, sign_count) VALUES (?1, ?2)
-             ON CONFLICT(passkey_id) DO UPDATE SET sign_count = excluded.sign_count",
-            params![id, sign_count],
-        )?;
-        Ok(())
+    Table::<VerifiedCount>::upsert(&VerifiedCount {
+        passkey_id: id.to_owned(),
+        sign_count,
     })
 }
 
@@ -183,7 +123,7 @@ pub fn install_sealer(sealer: Box<dyn RowSealer>) {
     SEALER.set(sealer).ok();
 }
 
-fn sealer() -> &'static dyn RowSealer {
+pub(crate) fn sealer() -> &'static dyn RowSealer {
     SEALER.get_or_init(|| Box::new(PkiSealer(None))).as_ref()
 }
 
@@ -194,8 +134,70 @@ pub fn sealed_by(
 ) -> Result<StoredPasskey> {
     row.sealed_by = sealer.member()?;
     row.sealed_at = at;
-    row.seal = sealer.seal(&row.replicate_seal_message()?)?;
+    row.version += 1;
+    row.seal = sealer.seal(&row.seal_message()?)?;
     Ok(row)
+}
+
+impl StoredPasskey {
+    fn seal_message(&self) -> Result<Vec<u8>> {
+        db::seal::seal_message(
+            PASSKEYS,
+            &[
+                ("id", serde_json::to_value(&self.id)?),
+                ("user_id", serde_json::to_value(&self.user_id)?),
+                ("user_handle", serde_json::to_value(&self.user_handle)?),
+                ("rp_id", serde_json::to_value(&self.rp_id)?),
+                ("public_key", serde_json::to_value(&self.public_key)?),
+                ("aaguid", serde_json::to_value(&self.aaguid)?),
+                ("created_at", serde_json::to_value(&self.created_at)?),
+                ("name", serde_json::to_value(&self.name)?),
+                ("backup", serde_json::to_value(self.backup)?),
+                ("last_used_at", serde_json::to_value(&self.last_used_at)?),
+                ("suspect", serde_json::to_value(self.suspect)?),
+                ("sign_count", serde_json::to_value(self.sign_count)?),
+                ("version", serde_json::to_value(self.version)?),
+            ],
+            &self.sealed_by,
+            &self.sealed_at,
+        )
+    }
+}
+
+const MAX_FIRST_SEEN_SIGN_COUNT: i64 = 1_000_000;
+const MAX_SIGN_COUNT_STEP: i64 = 1_000;
+
+fn seal_holds(conn: &db::Conn, before: Option<&StoredPasskey>, row: &StoredPasskey) -> bool {
+    (0..=i64::from(u32::MAX)).contains(&row.sign_count)
+        && owner_is_a_user(conn, &row.user_id)
+        && before.map_or(row.sign_count <= MAX_FIRST_SEEN_SIGN_COUNT, |before| {
+            row.version > before.version
+                && sign_count_advances(before, row)
+                && (!before.suspect || row.suspect)
+        })
+        && row
+            .seal_message()
+            .is_ok_and(|message| db::seal::seal_holds(conn, &row.sealed_by, &message, &row.seal))
+}
+
+fn owner_is_a_user(conn: &db::Conn, user_id: &str) -> bool {
+    identities::users::find_by_id(conn, user_id).is_ok_and(|found| found.is_some())
+}
+
+fn sign_count_advances(before: &StoredPasskey, row: &StoredPasskey) -> bool {
+    row.sign_count == before.sign_count
+        || (row.sign_count > before.sign_count
+            && row.sign_count - before.sign_count <= MAX_SIGN_COUNT_STEP
+            && used_later(row.last_used_at.as_deref(), before.last_used_at.as_deref()))
+}
+
+fn used_later(row: Option<&str>, before: Option<&str>) -> bool {
+    let at = |stamp: Option<&str>| stamp.and_then(|s| utils::time::Timestamp::parse_stored(s).ok());
+    match (at(row), at(before)) {
+        (Some(row), Some(before)) => row > before,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
 }
 
 pub fn insert(row: StoredPasskey) -> Result<StoredPasskey> {
@@ -203,70 +205,53 @@ pub fn insert(row: StoredPasskey) -> Result<StoredPasskey> {
         return Err(OrcaError::conflict("this passkey is already registered").into());
     }
     let row = sealed_by(sealer(), row, utils::time::now_rfc3339())?;
-    Passkeys::insert(&row)?;
-    note_verified(&row.id, u32::try_from(row.sign_count)?)?;
-    db::replicate::notify_write(PASSKEYS);
-    Ok(row)
+    if Passkeys::insert(&row)? == WriteOutcome::Applied {
+        note_verified(&row.id, u32::try_from(row.sign_count)?)?;
+        Ok(row)
+    } else {
+        Err(OrcaError::conflict("this passkey is already registered").into())
+    }
 }
 
 pub fn update(row: &StoredPasskey) -> Result<()> {
-    Passkeys::overwrite(row)?;
-    db::replicate::notify_write(PASSKEYS);
-    Ok(())
+    let row = sealed_by(sealer(), row.clone(), utils::time::now_rfc3339())?;
+    Passkeys::update(&row)?.require(format_args!("passkey {}", row.id))
 }
 
 pub fn mark_suspect(id: &str) -> Result<StoredPasskey> {
     let mut row = Passkeys::get(&id)?.ok_or_else(|| OrcaError::not_found("no such passkey"))?;
-    if row.sealed_by != sealer().member()? {
-        return Err(OrcaError::conflict(format!(
-            "only system {}, which registered this passkey, may flag it",
-            row.sealed_by
-        ))
-        .into());
-    }
     let now = utils::time::now_rfc3339();
     row.suspect = true;
     row.updated_at.clone_from(&now);
     let row = sealed_by(sealer(), row, now)?;
-    update(&row)?;
+    Passkeys::update(&row)?.require(format_args!("passkey {}", row.id))?;
     Ok(row)
 }
 
 pub fn delete(id: &str) -> Result<bool> {
-    let deleted = Passkeys::delete(&id)?;
+    let sealed_by = sealer().member()?;
+    let sealed_at = utils::time::now_rfc3339();
+    let message = db::consistent::delete_seal_message(
+        PASSKEYS,
+        &Cell::Text(id.to_owned()),
+        &sealed_by,
+        &sealed_at,
+    )?;
+    let seal = DeleteSeal {
+        seal: sealer().seal(&message)?,
+        sealed_by,
+        sealed_at,
+    };
+    let deleted = Passkeys::sealed_delete(&id, seal)? == WriteOutcome::Applied;
     if deleted {
-        let id = id.to_owned();
-        db::pool::Db::process().write(move |conn| {
-            conn.execute(
-                "DELETE FROM passkey_verified_counts WHERE passkey_id = ?1",
-                params![id],
-            )?;
-            db::replication_ops::note_delete(
-                conn,
-                PASSKEYS,
-                "id",
-                &id,
-                utils::time::now_millis_since_epoch(),
-            )
-        })?;
-        db::replicate::notify_write(PASSKEYS);
+        Table::<VerifiedCount>::delete(id)?;
     }
     Ok(deleted)
 }
 
 pub fn user_handle(user_id: &str) -> Result<Vec<u8>> {
-    let user_id = user_id.to_owned();
-    db::pool::Db::process()
-        .read(move |conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT user_handle FROM users WHERE id = ?1",
-                    params![user_id],
-                    |r| r.get::<_, Option<Vec<u8>>>(0),
-                )
-                .optional()?
-                .flatten())
-        })?
+    Table::<identities::users::ReplicaUser>::get(user_id)?
+        .and_then(|user| user.user_handle)
         .ok_or_else(|| OrcaError::not_found("no such user").into())
 }
 

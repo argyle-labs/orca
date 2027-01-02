@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 use contract::account::{AccountKind, AccountRef, NonEmpty};
-use rusqlite::{Connection, OptionalExtension, params};
+use db::table::{Json, Table, Where};
 use serde::Serialize;
 use utils::id::Id;
 use utils::time::Timestamp;
@@ -77,200 +77,206 @@ pub struct AccountFilter<'a> {
     pub tag: Option<&'a str>,
 }
 
-const COLUMNS: &str = "id, unit_id, name, kind, provider, roles, secret_ref, managed, enabled, state, tags, created_at, updated_at, owner_user_id";
-
-fn conversion(i: usize, e: impl std::error::Error + Send + Sync + 'static) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
+#[orca::object(
+    table = "accounts",
+    index(name = "idx_accounts_unit", columns = ["unit_id"])
+)]
+#[derive(Debug, Clone)]
+pub struct AccountRow {
+    #[orca(key)]
+    pub id: Id,
+    pub unit_id: Id,
+    pub name: String,
+    pub kind: String,
+    pub provider: String,
+    #[orca(default = "[]")]
+    pub roles: Json<Vec<String>>,
+    #[orca(unique)]
+    pub secret_ref: String,
+    #[orca(default = false)]
+    pub managed: bool,
+    #[orca(default = true)]
+    pub enabled: bool,
+    pub state: String,
+    #[orca(default = "[]")]
+    pub tags: Json<Vec<String>>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[orca(clear)]
+    pub owner_user_id: Option<Id>,
 }
 
-fn json_col<T: serde::de::DeserializeOwned>(i: usize, s: &str) -> rusqlite::Result<T> {
-    serde_json::from_str(s).map_err(|e| conversion(i, e))
+#[orca::object(
+    table = "account_holders",
+    key = ["account_id", "consumer_unit_id", "setting"]
+)]
+#[derive(Debug, Clone)]
+pub struct AccountHolderRow {
+    #[orca(references = AccountRow)]
+    pub account_id: Id,
+    pub consumer_unit_id: Id,
+    pub provider: String,
+    pub setting: String,
+    pub created_at: i64,
 }
 
-fn text_col<T: serde::de::DeserializeOwned>(i: usize, s: String) -> rusqlite::Result<T> {
-    serde_json::from_value(serde_json::Value::String(s)).map_err(|e| conversion(i, e))
-}
-
-fn id_col(i: usize, s: &str) -> rusqlite::Result<Id> {
-    s.parse()
-        .map_err(|e: utils::id::InvalidId| conversion(i, e))
-}
-
-fn kind_text(kind: AccountKind) -> Result<String> {
-    match serde_json::to_value(kind)? {
+fn text<T: Serialize>(v: T) -> Result<String> {
+    match serde_json::to_value(v)? {
         serde_json::Value::String(s) => Ok(s),
         other @ (serde_json::Value::Null
         | serde_json::Value::Bool(_)
         | serde_json::Value::Number(_)
         | serde_json::Value::Array(_)
-        | serde_json::Value::Object(_)) => bail!("account kind encodes as {other}"),
+        | serde_json::Value::Object(_)) => bail!("value encodes as {other}"),
     }
 }
 
-fn row_to_account(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
-    let id: String = r.get(0)?;
-    let unit_id: String = r.get(1)?;
-    let roles: String = r.get(5)?;
-    let tags: String = r.get(10)?;
-    Ok(Account {
-        id: id_col(0, &id)?,
-        unit_id: id_col(1, &unit_id)?,
-        name: r.get(2)?,
-        kind: text_col(3, r.get(3)?)?,
-        provider: r.get(4)?,
-        roles: json_col(5, &roles)?,
-        secret_ref: r.get(6)?,
-        managed: r.get(7)?,
-        enabled: r.get(8)?,
-        state: text_col(9, r.get(9)?)?,
-        tags: json_col(10, &tags)?,
-        created_at: Timestamp::at_unix_millis(r.get(11)?),
-        updated_at: Timestamp::at_unix_millis(r.get(12)?),
-        owner_user_id: r
-            .get::<_, Option<String>>(13)?
-            .map(|o| id_col(13, &o))
-            .transpose()?,
-    })
+fn parsed<T: serde::de::DeserializeOwned>(s: String) -> Result<T> {
+    Ok(serde_json::from_value(serde_json::Value::String(s))?)
 }
 
-pub fn insert(conn: &Connection, a: &Account) -> Result<()> {
-    conn.execute(
-        &format!(
-            "INSERT INTO accounts ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
-        ),
-        params![
-            a.id.as_str(),
-            a.unit_id.as_str(),
-            a.name,
-            kind_text(a.kind)?,
-            a.provider,
-            serde_json::to_string(&a.roles)?,
-            a.secret_ref,
-            a.managed,
-            a.enabled,
-            a.state.as_str(),
-            serde_json::to_string(&a.tags)?,
-            a.created_at.unix_millis(),
-            a.updated_at.unix_millis(),
-            a.owner_user_id.as_ref().map(Id::as_str),
-        ],
-    )?;
-    Ok(())
+impl AccountRow {
+    fn of(a: &Account) -> Result<Self> {
+        Ok(Self {
+            id: a.id.clone(),
+            unit_id: a.unit_id.clone(),
+            name: a.name.clone(),
+            kind: text(a.kind)?,
+            provider: a.provider.clone(),
+            roles: Json(a.roles.clone()),
+            secret_ref: a.secret_ref.clone(),
+            managed: a.managed,
+            enabled: a.enabled,
+            state: a.state.as_str().to_owned(),
+            tags: Json(a.tags.clone()),
+            created_at: a.created_at.unix_millis(),
+            updated_at: a.updated_at.unix_millis(),
+            owner_user_id: a.owner_user_id.clone(),
+        })
+    }
+
+    fn account(self) -> Result<Account> {
+        Ok(Account {
+            id: self.id,
+            unit_id: self.unit_id,
+            name: self.name,
+            kind: parsed(self.kind)?,
+            provider: self.provider,
+            roles: self.roles.0,
+            secret_ref: self.secret_ref,
+            managed: self.managed,
+            enabled: self.enabled,
+            state: parsed(self.state)?,
+            tags: self.tags.0,
+            created_at: Timestamp::at_unix_millis(self.created_at),
+            updated_at: Timestamp::at_unix_millis(self.updated_at),
+            owner_user_id: self.owner_user_id,
+        })
+    }
 }
 
-pub fn get(conn: &Connection, id: &Id) -> Result<Option<Account>> {
-    Ok(conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM accounts WHERE id = ?1"),
-            params![id.as_str()],
-            row_to_account,
+pub fn insert(a: &Account) -> Result<()> {
+    Table::<AccountRow>::insert(&AccountRow::of(a)?)
+}
+
+pub fn get(id: &Id) -> Result<Option<Account>> {
+    Table::<AccountRow>::get(id)?
+        .map(AccountRow::account)
+        .transpose()
+}
+
+pub fn require(id: &Id) -> Result<Account> {
+    get(id)?.ok_or_else(|| anyhow::anyhow!("no account with id {id}"))
+}
+
+pub fn conflict(unit_id: &Id, name: &str, secret_ref: &str) -> Result<Option<String>> {
+    let named = Where::<AccountRow>::new()
+        .is(AccountRowColumn::UnitId, unit_id)?
+        .is(AccountRowColumn::Name, name)?;
+    if !Table::<AccountRow>::matching(&named)?.is_empty() {
+        return Ok(Some(format!(
+            "unit {unit_id} already has an account named '{name}'"
+        )));
+    }
+    let backing = Where::<AccountRow>::new().is(AccountRowColumn::SecretRef, secret_ref)?;
+    Ok(Table::<AccountRow>::matching(&backing)?.pop().map(|row| {
+        format!(
+            "secret '{secret_ref}' already backs account '{}' on unit {}",
+            row.name, row.unit_id
         )
-        .optional()?)
-}
-
-pub fn require(conn: &Connection, id: &Id) -> Result<Account> {
-    get(conn, id)?.ok_or_else(|| anyhow::anyhow!("no account with id {id}"))
-}
-
-pub fn conflict(
-    conn: &Connection,
-    unit_id: &Id,
-    name: &str,
-    secret_ref: &str,
-) -> Result<Option<String>> {
-    let clash: Option<(String, String)> = conn
-        .query_row(
-            "SELECT unit_id, name FROM accounts WHERE (unit_id = ?1 AND name = ?2) OR secret_ref = ?3",
-            params![unit_id.as_str(), name, secret_ref],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    Ok(clash.map(|(unit, existing)| {
-        if unit == unit_id.as_str() && existing == name {
-            format!("unit {unit_id} already has an account named '{name}'")
-        } else {
-            format!("secret '{secret_ref}' already backs account '{existing}' on unit {unit}")
-        }
     }))
 }
 
-pub fn list(conn: &Connection, filter: &AccountFilter<'_>) -> Result<Vec<Account>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {COLUMNS} FROM accounts ORDER BY unit_id, name"
-    ))?;
-    let all = stmt
-        .query_map([], row_to_account)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(all
+pub fn list(filter: &AccountFilter<'_>) -> Result<Vec<Account>> {
+    let mut rows = match filter.unit_id {
+        Some(unit) => Table::<AccountRow>::matching(
+            &Where::<AccountRow>::new().is(AccountRowColumn::UnitId, unit)?,
+        )?,
+        None => Table::<AccountRow>::all()?,
+    };
+    rows.sort_by(|a, b| (a.unit_id.as_str(), &a.name).cmp(&(b.unit_id.as_str(), &b.name)));
+    let accounts = rows
         .into_iter()
-        .filter(|a| filter.unit_id.is_none_or(|u| &a.unit_id == u))
+        .map(AccountRow::account)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(accounts
+        .into_iter()
         .filter(|a| filter.kind.is_none_or(|k| a.kind == k))
         .filter(|a| filter.tag.is_none_or(|t| a.tags.iter().any(|x| x == t)))
         .collect())
 }
 
-pub fn update(conn: &Connection, a: &Account) -> Result<()> {
-    conn.execute(
-        "UPDATE accounts SET roles = ?2, enabled = ?3, tags = ?4, state = ?5, updated_at = ?6, owner_user_id = ?7 WHERE id = ?1",
-        params![
-            a.id.as_str(),
-            serde_json::to_string(&a.roles)?,
-            a.enabled,
-            serde_json::to_string(&a.tags)?,
-            a.state.as_str(),
-            a.updated_at.unix_millis(),
-            a.owner_user_id.as_ref().map(Id::as_str),
-        ],
+pub fn update(a: &Account) -> Result<()> {
+    Table::<AccountRow>::update(
+        &a.id,
+        &AccountRowChanges {
+            roles: Some(Json(a.roles.clone())),
+            enabled: Some(a.enabled),
+            tags: Some(Json(a.tags.clone())),
+            state: Some(a.state.as_str().to_owned()),
+            updated_at: Some(a.updated_at.unix_millis()),
+            owner_user_id: Some(a.owner_user_id.clone()),
+            ..AccountRowChanges::default()
+        },
+    )
+    .map(drop)
+}
+
+pub fn delete(id: &Id) -> Result<bool> {
+    Table::<AccountRow>::delete(id)
+}
+
+pub fn holders_of(account_id: &Id) -> Result<Vec<AccountHolder>> {
+    let mut rows = Table::<AccountHolderRow>::matching(
+        &Where::<AccountHolderRow>::new().is(AccountHolderRowColumn::AccountId, account_id)?,
     )?;
-    Ok(())
+    rows.sort_by(|a, b| {
+        (a.consumer_unit_id.as_str(), &a.setting).cmp(&(b.consumer_unit_id.as_str(), &b.setting))
+    });
+    Ok(rows
+        .into_iter()
+        .map(|r| AccountHolder {
+            account_id: r.account_id,
+            consumer_unit_id: r.consumer_unit_id,
+            provider: r.provider,
+            setting: r.setting,
+            created_at: Timestamp::at_unix_millis(r.created_at),
+        })
+        .collect())
 }
 
-pub fn delete(conn: &Connection, id: &Id) -> Result<bool> {
-    Ok(conn.execute("DELETE FROM accounts WHERE id = ?1", params![id.as_str()])? > 0)
-}
-
-fn row_to_holder(r: &rusqlite::Row<'_>) -> rusqlite::Result<AccountHolder> {
-    let account: String = r.get(0)?;
-    let unit: String = r.get(1)?;
-    Ok(AccountHolder {
-        account_id: id_col(0, &account)?,
-        consumer_unit_id: id_col(1, &unit)?,
-        provider: r.get(2)?,
-        setting: r.get(3)?,
-        created_at: Timestamp::at_unix_millis(r.get(4)?),
+pub fn insert_holder(h: &AccountHolder) -> Result<()> {
+    Table::<AccountHolderRow>::insert(&AccountHolderRow {
+        account_id: h.account_id.clone(),
+        consumer_unit_id: h.consumer_unit_id.clone(),
+        provider: h.provider.clone(),
+        setting: h.setting.clone(),
+        created_at: h.created_at.unix_millis(),
     })
 }
 
-pub fn holders_of(conn: &Connection, account_id: &Id) -> Result<Vec<AccountHolder>> {
-    let mut stmt = conn.prepare(
-        "SELECT account_id, consumer_unit_id, provider, setting, created_at FROM account_holders
-         WHERE account_id = ?1 ORDER BY consumer_unit_id, setting",
-    )?;
-    Ok(stmt
-        .query_map(params![account_id.as_str()], row_to_holder)?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
-}
-
-pub fn insert_holder(conn: &Connection, h: &AccountHolder) -> Result<()> {
-    conn.execute(
-        "INSERT INTO account_holders (account_id, consumer_unit_id, provider, setting, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![
-            h.account_id.as_str(),
-            h.consumer_unit_id.as_str(),
-            h.provider,
-            h.setting,
-            h.created_at.unix_millis(),
-        ],
-    )?;
-    Ok(())
-}
-
-pub fn delete_holder(conn: &Connection, account_id: &Id, unit: &Id, setting: &str) -> Result<bool> {
-    Ok(conn.execute(
-        "DELETE FROM account_holders WHERE account_id = ?1 AND consumer_unit_id = ?2 AND setting = ?3",
-        params![account_id.as_str(), unit.as_str(), setting],
-    )? > 0)
+pub fn delete_holder(account_id: &Id, unit: &Id, setting: &str) -> Result<bool> {
+    Table::<AccountHolderRow>::delete(&(account_id, unit, setting))
 }
 
 #[orca::object(copy, eq, rename_all = "snake_case")]
@@ -306,34 +312,41 @@ pub struct Rotation {
     pub updated_at: Timestamp,
 }
 
-fn enum_text<T: Serialize>(v: T) -> Result<String> {
-    match serde_json::to_value(v)? {
-        serde_json::Value::String(s) => Ok(s),
-        other @ (serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::Array(_)
-        | serde_json::Value::Object(_)) => bail!("journal value encodes as {other}"),
+#[orca::object(
+    table = "account_rotations",
+    index(name = "idx_account_rotations_running_account", columns = ["account_id"], unique, filter = "status = 'running'"),
+    index(name = "idx_account_rotations_running_secret", columns = ["secret_ref"], unique, filter = "status = 'running'")
+)]
+#[derive(Debug, Clone)]
+pub struct RotationRow {
+    #[orca(key)]
+    pub id: Id,
+    pub account_id: Id,
+    pub secret_ref: String,
+    pub step: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub started_at: i64,
+    pub updated_at: i64,
+}
+
+impl RotationRow {
+    fn rotation(self) -> Result<Rotation> {
+        Ok(Rotation {
+            id: self.id,
+            account_id: self.account_id,
+            secret_ref: self.secret_ref,
+            step: parsed(self.step)?,
+            status: parsed(self.status)?,
+            error: self.error,
+            started_at: Timestamp::at_unix_millis(self.started_at),
+            updated_at: Timestamp::at_unix_millis(self.updated_at),
+        })
     }
 }
 
-fn row_to_rotation(r: &rusqlite::Row<'_>) -> rusqlite::Result<Rotation> {
-    let id: String = r.get(0)?;
-    let account: String = r.get(1)?;
-    Ok(Rotation {
-        id: id_col(0, &id)?,
-        account_id: id_col(1, &account)?,
-        secret_ref: r.get(2)?,
-        step: text_col(3, r.get(3)?)?,
-        status: text_col(4, r.get(4)?)?,
-        error: r.get(5)?,
-        started_at: Timestamp::at_unix_millis(r.get(6)?),
-        updated_at: Timestamp::at_unix_millis(r.get(7)?),
-    })
-}
-
-pub fn begin_rotation(conn: &Connection, account: &Account, now: i64) -> Result<Rotation> {
-    if let Some(open) = running_rotation(conn, &account.id)? {
+pub fn begin_rotation(account: &Account, now: i64) -> Result<Rotation> {
+    if let Some(open) = running_rotation(&account.id)? {
         bail!(
             "account {} has an unfinished rotation {} (step {:?}); run `account recover` once no rotation is in progress",
             account.id,
@@ -341,29 +354,18 @@ pub fn begin_rotation(conn: &Connection, account: &Account, now: i64) -> Result<
             open.step
         );
     }
-    let rotation = Rotation {
+    let row = RotationRow {
         id: Id::mint(),
         account_id: account.id.clone(),
         secret_ref: account.secret_ref.clone(),
-        step: JournalStep::Started,
-        status: JournalStatus::Running,
+        step: text(JournalStep::Started)?,
+        status: text(JournalStatus::Running)?,
         error: None,
-        started_at: Timestamp::at_unix_millis(now),
-        updated_at: Timestamp::at_unix_millis(now),
+        started_at: now,
+        updated_at: now,
     };
-    conn.execute(
-        "INSERT INTO account_rotations (id, account_id, secret_ref, step, status, started_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-        params![
-            rotation.id.as_str(),
-            rotation.account_id.as_str(),
-            rotation.secret_ref,
-            enum_text(rotation.step)?,
-            enum_text(rotation.status)?,
-            now,
-        ],
-    )?;
-    Ok(rotation)
+    Table::<RotationRow>::insert(&row)?;
+    row.rotation()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -373,42 +375,36 @@ pub struct RotationJournalEntry<'a> {
     pub error: Option<&'a str>,
 }
 
-pub fn record_rotation(
-    conn: &Connection,
-    id: &Id,
-    entry: RotationJournalEntry<'_>,
-    now: i64,
-) -> Result<()> {
-    let RotationJournalEntry {
-        step,
-        status,
-        error,
-    } = entry;
-    conn.execute(
-        "UPDATE account_rotations SET step = ?2, status = ?3, error = COALESCE(?4, error), updated_at = ?5 WHERE id = ?1",
-        params![id.as_str(), enum_text(step)?, enum_text(status)?, error, now],
-    )?;
-    Ok(())
+pub fn record_rotation(id: &Id, entry: RotationJournalEntry<'_>, now: i64) -> Result<()> {
+    Table::<RotationRow>::update(
+        id,
+        &RotationRowChanges {
+            step: Some(text(entry.step)?),
+            status: Some(text(entry.status)?),
+            error: entry.error.map(ToOwned::to_owned),
+            updated_at: Some(now),
+            ..RotationRowChanges::default()
+        },
+    )
+    .map(drop)
 }
 
-pub fn running_rotation(conn: &Connection, account_id: &Id) -> Result<Option<Rotation>> {
-    Ok(conn
-        .query_row(
-            "SELECT id, account_id, secret_ref, step, status, error, started_at, updated_at
-             FROM account_rotations WHERE status = 'running' AND (account_id = ?1
-               OR secret_ref = (SELECT secret_ref FROM accounts WHERE id = ?1))",
-            params![account_id.as_str()],
-            row_to_rotation,
-        )
-        .optional()?)
+pub fn running_rotation(account_id: &Id) -> Result<Option<Rotation>> {
+    let secret_ref = Table::<AccountRow>::get(account_id)?.map(|a| a.secret_ref);
+    Table::<RotationRow>::matching(
+        &Where::<RotationRow>::new()
+            .is(RotationRowColumn::Status, &text(JournalStatus::Running)?)?,
+    )?
+    .into_iter()
+    .find(|r| &r.account_id == account_id || secret_ref.as_ref() == Some(&r.secret_ref))
+    .map(RotationRow::rotation)
+    .transpose()
 }
 
-pub fn rotations_of(conn: &Connection, account_id: &Id) -> Result<Vec<Rotation>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, account_id, secret_ref, step, status, error, started_at, updated_at
-         FROM account_rotations WHERE account_id = ?1 ORDER BY started_at DESC, id DESC",
+pub fn rotations_of(account_id: &Id) -> Result<Vec<Rotation>> {
+    let mut rows = Table::<RotationRow>::matching(
+        &Where::<RotationRow>::new().is(RotationRowColumn::AccountId, account_id)?,
     )?;
-    Ok(stmt
-        .query_map(params![account_id.as_str()], row_to_rotation)?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
+    rows.sort_by(|a, b| (b.started_at, b.id.as_str()).cmp(&(a.started_at, a.id.as_str())));
+    rows.into_iter().map(RotationRow::rotation).collect()
 }

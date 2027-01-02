@@ -26,6 +26,13 @@ impl IsolatedEnv {
         self.scoped_router(true)
     }
 
+    pub(crate) fn write<R>(
+        &self,
+        f: impl FnOnce(&db::Conn) -> anyhow::Result<R>,
+    ) -> anyhow::Result<R> {
+        db::with_thread_db_path(&self.db_path, || db::pool::Db::process().write(f))
+    }
+
     pub(crate) fn config(&self) -> std::sync::Arc<contract::config::Config> {
         std::sync::Arc::new(
             contract::config::Config::under(&self.home).with_db_path(self.db_path.clone()),
@@ -37,6 +44,7 @@ impl IsolatedEnv {
     }
 
     pub(crate) fn scoped_router(&self, dev: bool) -> anyhow::Result<Router> {
+        db::consistent::testing::solo();
         let db_path = self.db_path.clone();
         let router = db::with_thread_db_path(&self.db_path, || {
             orca_server::serve::build_router_with(
@@ -56,6 +64,7 @@ impl IsolatedEnv {
 
 pub(crate) fn with_isolated_env() -> anyhow::Result<IsolatedEnv> {
     let guard = env_lock();
+    auth::testing::member_pki()?;
     let dir = tempfile::tempdir()?;
     let home = dir.path().to_path_buf();
     let db_path = home.join("orca.db");
@@ -93,31 +102,26 @@ fn mint_token_for(
         env.db_path.parent().is_some_and(std::path::Path::exists),
         "isolated env tempdir must exist before minting a token"
     );
-    let conn = db::with_thread_db_path(&env.db_path, db::open_default)?;
-    let mut raw = [0u8; 16];
-    let unique = utils::id::new();
-    let seed = unique.as_bytes();
-    for (i, b) in raw.iter_mut().enumerate() {
-        *b = seed.get(i).copied().unwrap_or(0);
-    }
-    let plaintext = format!("orca_{}", hex_lower(&raw));
+    let plaintext = format!(
+        "orca_{}",
+        utils::hash::sha256_hex(utils::id::new().as_bytes())
+    );
     let hash = utils::hash::sha256_hex(plaintext.as_bytes());
     let id = utils::id::new();
     let now = utils::time::now_rfc3339();
     let user_id = utils::id::new();
-    identities::users::insert(
-        &conn,
-        &identities::users::NewUser {
-            id: &user_id,
-            username: &format!("tok-{user_id}"),
-            password_hash: "x-hash",
-            role: user_role,
-            now: &now,
-        },
-    )?;
-    auth::api_tokens::insert(
-        &conn,
-        &auth::api_tokens::NewApiToken {
+    env.write(|conn| {
+        identities::users::insert(
+            conn,
+            &identities::users::NewUser {
+                id: &user_id,
+                username: &format!("tok-{user_id}"),
+                password_hash: "x-hash",
+                role: user_role,
+                now: &now,
+            },
+        )?;
+        auth::api_tokens::insert(&auth::api_tokens::NewApiToken {
             id: &id,
             name: &format!("integration-{id}"),
             token_hash: &hash,
@@ -126,21 +130,13 @@ fn mint_token_for(
             expires_at: None,
             user_id: Some(&user_id),
             can_mutate,
-        },
-    )?;
+        })
+    })?;
     Ok(plaintext)
 }
 
 pub(crate) fn mint_admin_token(env: &IsolatedEnv) -> anyhow::Result<String> {
     mint_token(env, "admin")
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .concat()
 }
 
 pub(crate) struct RawRequest<'a> {

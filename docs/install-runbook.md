@@ -72,7 +72,9 @@ boot.
 
 On first boot with no user, the daemon prints a one-time bootstrap token on
 stderr (the service journal). Sign up the first user with it through
-`users.bootstrap`; see [auth.md](auth.md#first-user).
+`POST /v1/users/{id}/bootstrap`. That also founds this host's mesh and starts its
+store, with no restart; see [auth.md](auth.md#first-user). To join an existing
+mesh instead, see [mesh.md](mesh.md).
 
 ### Push mode (hosts without GitHub reach)
 
@@ -242,7 +244,8 @@ curl -sS "http://$HOST:12000/api/health"             # {"ok":true}
 orca systems list                                        # the new host appears, healthy
 ```
 
-The daemon listens on HTTP `:12000`, HTTPS `:12443`, and mesh mTLS `:12002`
+The daemon listens on HTTP `:12000`, HTTPS `:12443`, mesh mTLS `:12002`, the
+join listener `:12003` and raft mTLS `:12005`
 (`projects/system-lifecycle/src/daemon.rs`).
 
 ---

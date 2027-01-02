@@ -18,67 +18,44 @@ struct ScheduleRow {
     args: Option<JsonAny>,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct SavedSchedule<'a> {
-    pub host_owner: &'a str,
-    pub name: &'a str,
-    pub json: &'a str,
-}
-
-pub fn record_owner(
-    conn: &rusqlite::Connection,
-    saved: SavedSchedule<'_>,
-    caller: &contract::CallerIdentity,
-    custody_cleared: bool,
-) -> Result<()> {
-    db::schedule_owners::set(
-        conn,
-        &db::schedule_owners::ScheduleOwner {
-            name: saved.name.to_owned(),
-            user_id: caller.user_id.clone(),
-            role: caller.role.clone(),
-            row_sha256: db::schedule_owners::digest(saved.host_owner, saved.name, saved.json),
-            custody_cleared,
-        },
-    )
-}
-
 fn job_caller(row: &db::config_store::ConfigRow) -> Result<contract::CallerIdentity> {
-    let conn = db::open_default()?;
-    let owner = db::schedule_owners::get(&conn, &row.name)?
-        .context("schedule has no local owner; re-save it to run as yourself")?;
-    anyhow::ensure!(
-        !row.is_replica
-            && owner.row_sha256
-                == db::schedule_owners::digest(&row.host_owner, &row.name, &row.json),
-        "schedule was changed outside a local save; re-save it to run as yourself"
-    );
-    let job = serde_json::from_str::<ScheduleRow>(&row.json)
-        .map(|r| r.job)
-        .unwrap_or_default();
-    anyhow::ensure!(
-        owner.custody_cleared || !dispatch::tool_roles::is_custody(&job),
-        "schedule job '{job}' is a custody tool saved over the mesh without a CA proof; re-save \
-         it locally"
-    );
-    let user = identities::users::find_by_id(&conn, &owner.user_id)?
-        .with_context(|| format!("schedule owner '{}' no longer exists", owner.user_id))?;
-    let rank = dispatch::tool_roles::role_rank;
-    let role = if rank(&user.role) < rank(&owner.role) {
-        user.role
-    } else {
-        owner.role
-    };
-    anyhow::ensure!(
-        rank(&role) > 0,
-        "schedule owner '{}' holds no role",
-        user.username
-    );
-    Ok(contract::CallerIdentity {
-        user_id: user.id,
-        username: user.username,
-        role,
-        can_mutate: false,
+    db::pool::Db::process().read(|conn| {
+        let owner = db::schedule_owners::get(conn, &row.name)?
+            .context("schedule has no local owner; re-save it to run as yourself")?;
+        anyhow::ensure!(
+            !row.is_replica
+                && owner.row_sha256
+                    == db::schedule_owners::digest(&row.host_owner, &row.name, &row.json),
+            "schedule was changed outside a local save; re-save it to run as yourself"
+        );
+        let job = serde_json::from_str::<ScheduleRow>(&row.json)
+            .map(|r| r.job)
+            .unwrap_or_default();
+        anyhow::ensure!(
+            owner.custody_cleared || !dispatch::tool_roles::is_custody(&job),
+            "schedule job '{job}' is a custody tool saved over the mesh without a CA proof; re-save \
+             it locally"
+        );
+        let user = identities::users::find_by_id(conn, &owner.user_id)?
+            .with_context(|| format!("schedule owner '{}' no longer exists", owner.user_id))?;
+        let rank = dispatch::tool_roles::role_rank;
+        let role = if rank(&user.role) < rank(&owner.role) {
+            user.role
+        } else {
+            owner.role
+        };
+        anyhow::ensure!(
+            rank(&role) > 0,
+            "schedule owner '{}' holds no role",
+            user.username
+        );
+        Ok(contract::CallerIdentity {
+            user_id: user.id,
+            username: user.username,
+            role,
+            can_mutate: false,
+            tool_domain: None,
+    })
     })
 }
 
@@ -119,9 +96,8 @@ pub fn spawn(ctx: Arc<ToolCtx>) -> tokio::task::JoinHandle<()> {
 }
 
 async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
-    let conn = db::open_default().context("open db for scheduler tick")?;
-    let rows = db::config_store::list(&conn, Some("schedule"), None)?;
-    drop(conn);
+    let rows = db::pool::Db::process()
+        .read(|conn| db::config_store::list(conn, Some("schedule"), None))?;
 
     let now = time::now();
 
@@ -169,9 +145,9 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
             info!("[scheduler] {job_name}: ok");
         }
 
-        if let Ok(conn) = db::open_default() {
-            drop(db::scheduler_runs::record(
-                &conn,
+        drop(db::pool::Db::process().write(|conn| {
+            db::scheduler_runs::record(
+                conn,
                 db::scheduler_runs::RunRecord {
                     job_name: &job_name,
                     started_at: &started_at.to_rfc3339(),
@@ -180,8 +156,8 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
                     error: error.as_deref(),
                     duration_ms: i64::try_from(t0.elapsed().as_millis()).unwrap_or(i64::MAX),
                 },
-            ));
-        }
+            )
+        }));
     }
     Ok(())
 }
@@ -192,9 +168,7 @@ fn is_due(
     daemon_start: Timestamp,
     now: Timestamp,
 ) -> Result<bool> {
-    let conn = db::open_default()?;
-    let last = db::scheduler_runs::last(&conn, job_name)?;
-    drop(conn);
+    let last = db::pool::Db::process().read(|conn| db::scheduler_runs::last(conn, job_name))?;
 
     let baseline = match last {
         Some(r) => Timestamp::parse_rfc3339(&r.finished_at)
@@ -223,37 +197,38 @@ mod tests {
         assert!(!schedule.is_due(now, now));
     }
 
-    fn saved(conn: &rusqlite::Connection, json: &str, role: &str) -> db::config_store::ConfigRow {
-        db::config_store::set(
-            conn,
-            "h",
-            db::config_store::RowKey {
-                host_owner: "h",
-                noun: "schedule",
-                name: "nightly",
-            },
-            json,
-            "u-ann",
-        )
-        .unwrap();
-        let caller = contract::CallerIdentity {
-            user_id: "u-ann".into(),
-            username: "ann".into(),
-            role: role.into(),
-            can_mutate: true,
-        };
-        record_owner(
-            conn,
-            SavedSchedule {
-                host_owner: "h",
-                name: "nightly",
-                json,
-            },
-            &caller,
-            true,
-        )
-        .unwrap();
-        db::config_store::get(conn, "schedule", "nightly")
+    fn saved(json: &str, role: &str) -> db::config_store::ConfigRow {
+        db::pool::Db::process()
+            .write(|conn| {
+                db::config_store::set(
+                    conn,
+                    &db::config_store::local_system_id(conn),
+                    db::config_store::RowKey {
+                        host_owner: &db::config_store::local_system_id(conn),
+                        noun: "schedule",
+                        name: "nightly",
+                    },
+                    json,
+                    "u-ann",
+                )
+                .unwrap();
+                db::schedule_owners::set(
+                    conn,
+                    &db::schedule_owners::ScheduleOwner {
+                        name: "nightly".to_owned(),
+                        user_id: "u-ann".into(),
+                        role: role.into(),
+                        row_sha256: db::schedule_owners::digest(
+                            &db::config_store::local_system_id(conn),
+                            "nightly",
+                            json,
+                        ),
+                        custody_cleared: true,
+                    },
+                )
+                .unwrap();
+                db::config_store::get(conn, "schedule", "nightly")
+            })
             .unwrap()
             .unwrap()
     }
@@ -262,60 +237,61 @@ mod tests {
     fn jobs_run_as_their_owner_never_above_the_owners_current_role() {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("sched.db"), || {
-            let conn = db::open_default().unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u-ann",
-                    username: "ann",
-                    password_hash: "x",
-                    role: "member",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
-            .unwrap();
-            let json = r#"{"job":"x.y","cron":"@hourly"}"#;
+            db::pool::Db::process()
+                .write(|conn| {
+                    identities::users::insert(
+                        conn,
+                        &identities::users::NewUser {
+                            id: "u-ann",
+                            username: "ann",
+                            password_hash: "x",
+                            role: "member",
+                            now: "2026-01-01T00:00:00Z",
+                        },
+                    )
+                    .unwrap();
+                    let json = r#"{"job":"x.y","cron":"@hourly"}"#;
 
-            let demoted = job_caller(&saved(&conn, json, "admin")).unwrap();
-            assert_eq!(
-                (
-                    demoted.user_id.as_str(),
-                    demoted.role.as_str(),
-                    demoted.can_mutate
-                ),
-                ("u-ann", "member", false)
-            );
-            assert_eq!(
-                job_caller(&saved(&conn, json, "read")).unwrap().role,
-                "read"
-            );
-            assert!(job_caller(&saved(&conn, json, "bogus")).is_err());
+                    let demoted = job_caller(&saved(json, "admin")).unwrap();
+                    assert_eq!(
+                        (
+                            demoted.user_id.as_str(),
+                            demoted.role.as_str(),
+                            demoted.can_mutate
+                        ),
+                        ("u-ann", "member", false)
+                    );
+                    assert_eq!(job_caller(&saved(json, "read")).unwrap().role, "read");
+                    assert!(job_caller(&saved(json, "bogus")).is_err());
 
-            assert!(ownerless_reason(&saved(&conn, json, "admin")).is_none());
-            db::config_store::set(
-                &conn,
-                "h",
-                db::config_store::RowKey {
-                    host_owner: "h",
-                    noun: "schedule",
-                    name: "legacy",
-                },
-                json,
-                "cli",
-            )
-            .unwrap();
-            let legacy = db::config_store::get(&conn, "schedule", "legacy")
-                .unwrap()
+                    assert!(ownerless_reason(&saved(json, "admin")).is_none());
+                    db::config_store::set(
+                        conn,
+                        &db::config_store::local_system_id(conn),
+                        db::config_store::RowKey {
+                            host_owner: &db::config_store::local_system_id(conn),
+                            noun: "schedule",
+                            name: "legacy",
+                        },
+                        json,
+                        "cli",
+                    )
+                    .unwrap();
+                    let legacy = db::config_store::get(conn, "schedule", "legacy")
+                        .unwrap()
+                        .unwrap();
+                    assert!(
+                        ownerless_reason(&legacy)
+                            .unwrap()
+                            .contains("no local owner")
+                    );
+
+                    conn.execute("DELETE FROM users WHERE id = 'u-ann'", [])
+                        .unwrap();
+                    assert!(job_caller(&saved(json, "admin")).is_err());
+                    Ok(())
+                })
                 .unwrap();
-            assert!(
-                ownerless_reason(&legacy)
-                    .unwrap()
-                    .contains("no local owner")
-            );
-
-            conn.execute("DELETE FROM users WHERE id = 'u-ann'", [])
-                .unwrap();
-            assert!(job_caller(&saved(&conn, json, "admin")).is_err());
         });
     }
 
@@ -323,9 +299,9 @@ mod tests {
     fn a_peer_planted_schedule_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("sched.db"), || {
-            let conn = db::open_default().unwrap();
+            db::pool::Db::process().write(|conn| {
             identities::users::insert(
-                &conn,
+                conn,
                 &identities::users::NewUser {
                     id: "u-ann",
                     username: "ann",
@@ -335,32 +311,33 @@ mod tests {
                 },
             )
             .unwrap();
-            saved(&conn, r#"{"job":"x.y","cron":"@hourly"}"#, "admin");
+            saved(r#"{"job":"x.y","cron":"@hourly"}"#, "admin");
             conn.execute(
-                "UPDATE config_rows SET updated_at = '2000-01-01T00:00:00Z', version = 0",
+                "UPDATE config_rows SET updated_at = '2000-01-01T00:00:00Z'",
                 [],
             )
             .unwrap();
             let forged = r#"{"job":"system.reboot","cron":"@hourly","run_as":{"user_id":"u-ann","role":"admin"}}"#;
             let forged_at = time::now().to_rfc3339();
-            db::config_store::upsert_mesh_row(
-                &conn,
+            db::testing::replicated_config_row(
+                conn,
                 db::config_store::RowKey {
-                    host_owner: "h",
+                    host_owner: &db::config_store::local_system_id(conn),
                     noun: "schedule",
                     name: "nightly",
                 },
-                db::config_store::MeshRowUpdate {
-                    is_replica: false,
-                    ..db::testing::mesh_row_update(forged, &forged_at, "peer", "h")
-                },
+                forged,
+                &forged_at,
             )
             .unwrap();
-            let row = db::config_store::get(&conn, "schedule", "nightly")
+            let row = db::config_store::get(conn, "schedule", "nightly")
                 .unwrap()
                 .unwrap();
             assert_eq!(row.json, forged);
             assert!(job_caller(&row).is_err());
+            Ok(())
+            })
+            .unwrap();
         });
     }
 }

@@ -137,8 +137,8 @@ pub fn bound_addrs() -> Vec<IpAddr> {
         .collect()
 }
 
-pub fn marked_mesh_routes(conn: &rusqlite::Connection) -> Result<Option<Vec<String>>> {
-    db::settings::get(conn, MESH_ROUTES_SETTING)?
+pub fn marked_mesh_routes() -> Result<Option<Vec<String>>> {
+    settings::get(MESH_ROUTES_SETTING)?
         .map(|raw| serde_json::from_str(&raw).context("parse the mesh route ids"))
         .transpose()
 }
@@ -154,7 +154,7 @@ pub fn set_marked_mesh_routes(conn: &rusqlite::Connection, ids: &[String]) -> Re
             format!("`{unknown}` is not a dialable route of this system"),
         ));
     }
-    db::settings::set(conn, MESH_ROUTES_SETTING, &serde_json::to_string(ids)?)
+    settings::set(MESH_ROUTES_SETTING, &serde_json::to_string(ids)?)
 }
 
 #[must_use]
@@ -196,7 +196,7 @@ fn read_local_routes() -> Result<LocalRoutes> {
     db::pool::with_read_pooled_or_open(|conn| {
         Ok(LocalRoutes {
             dialable: dialable_routes(&local_routes(conn)?),
-            marked: marked_mesh_routes(conn)?,
+            marked: marked_mesh_routes()?,
         })
     })
 }
@@ -378,7 +378,7 @@ async fn rebind(pki_dir: &Path, binder: &mut Binder, acceptors: &mut Option<Acce
     }
     system::mesh_status::set_listening(!bound_routes.is_empty());
     let admitted = u32::try_from(admitted_peers().len()).unwrap_or(u32::MAX);
-    let mdns = db::pool::with_read_pooled_or_open(crate::mdns::enabled).unwrap_or_default();
+    let mdns = crate::mdns::enabled().unwrap_or_default();
     update_status(|s| {
         s.listener = state;
         s.bound_routes = bound_routes.into_iter().map(MeshRoute::from).collect();
@@ -419,20 +419,18 @@ fn findings(status: &MeshPortStatus) -> Vec<contract::diagnostics::Finding> {
             return Vec::new();
         }
     };
-    let mut finding = contract::diagnostics::finding(AUDIT, id, severity, title, detail);
-    finding.repair = Some(contract::diagnostics::RepairSpec {
-        id: "mark-mesh-route".to_owned(),
-        description: format!(
-            "Mark the mesh VLAN or tailnet route as mesh-facing with `systems.patch` and \
-             `mesh_routes`, e.g. `[\"{example}\"]`, from this system's routes ({}); the mesh \
-             port rebinds to it at once.",
-            ids.join(", ")
+    vec![
+        contract::diagnostics::finding(AUDIT, id, severity, title, detail).fix(
+            contract::ManualSteps::new("Which route is mesh-facing is the operator's call").step(
+                "Mark the mesh VLAN or tailnet route as mesh-facing",
+                format!(
+                    "Set `mesh_routes` with `systems.patch`, e.g. `[\"{example}\"]`, from this \
+                     system's routes ({}); the mesh port rebinds to it at once.",
+                    ids.join(", ")
+                ),
+            ),
         ),
-        automatic: false,
-        privileged: false,
-        delegate: None,
-    });
-    vec![finding]
+    ]
 }
 
 async fn serve(
@@ -647,13 +645,13 @@ mod tests {
         };
         let found = findings(&status);
         assert_eq!(found.len(), 1);
-        assert!(found[0].repair.is_some());
+        assert!(!found[0].remediation.is_empty());
         assert!(findings(&MeshPortStatus::default()).is_empty());
         let unnarrowed = MeshPortStatus {
             listener: ListenerState::Listening,
             ..MeshPortStatus::default()
         };
-        assert_eq!(findings(&unnarrowed)[0].id, "mesh-routes-unnarrowed");
+        assert_eq!(findings(&unnarrowed)[0].subject, "mesh-routes-unnarrowed");
         let narrowed = MeshPortStatus {
             listener: ListenerState::Listening,
             mesh_routes: Some(vec!["tailscale_v4:100.64.0.9".to_owned()]),

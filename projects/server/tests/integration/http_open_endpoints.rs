@@ -263,26 +263,29 @@ async fn strict_csp_on_api_web_shell_and_docs() {
 
 fn router_with_csp_config(env: &common::IsolatedEnv, json: &str) -> anyhow::Result<axum::Router> {
     let path = env.db_path.with_file_name("csp-router.db");
-    let conn = db::open(&path)?;
-    db::config_store::set(
-        &conn,
-        "h",
-        db::config_store::RowKey {
-            host_owner: "h",
-            noun: "server",
-            name: "csp",
-        },
-        json,
-        "test",
-    )?;
-    drop(conn);
     let config = contract::config::Config::under(&env.home).with_db_path(path.clone());
-    orca_server::serve::build_router_with(
-        false,
-        &path,
-        std::sync::Arc::new(config),
-        &env.specs_dir(),
-    )
+    db::with_thread_db_path(&path, || {
+        db::pool::Db::process().write(|conn| {
+            let here = db::config_store::local_system_id(conn);
+            db::config_store::set(
+                conn,
+                &here,
+                db::config_store::RowKey {
+                    host_owner: &here,
+                    noun: "server",
+                    name: "csp",
+                },
+                json,
+                "test",
+            )
+        })?;
+        orca_server::serve::build_router_with(
+            false,
+            &path,
+            std::sync::Arc::new(config),
+            &env.specs_dir(),
+        )
+    })
 }
 
 #[tokio::test]

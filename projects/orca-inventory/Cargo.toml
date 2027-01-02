@@ -17,6 +17,9 @@ db = { workspace = true, default-features = true }
 notifications = { workspace = true, default-features = true }
 inventory = { workspace = true }
 contract = { workspace = true }
+containers = { workspace = true }
+container-runtime = { workspace = true }
+serde = { workspace = true }
 
 system = { workspace = true }
 utils = { workspace = true }
@@ -24,7 +27,6 @@ scrub = { workspace = true }
 
 
 anyhow = { workspace = true }
-rusqlite = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

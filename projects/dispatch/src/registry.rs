@@ -1701,6 +1701,7 @@ mod tests {
             username: "u".into(),
             role: role.into(),
             can_mutate: false,
+            tool_domain: None,
         };
         let member = make_ctx().with_auth(caller("member"));
         let err = dispatch(name, serde_json::json!({}), &member)
@@ -1862,6 +1863,7 @@ mod tests {
             username: user.to_owned(),
             role: role.to_owned(),
             can_mutate: true,
+            tool_domain: None,
         }));
         ctx
     }
@@ -2053,6 +2055,7 @@ mod tests {
             username: "u".into(),
             role: "admin".into(),
             can_mutate: true,
+            tool_domain: None,
         });
         let err = dispatch("ghost.tool", json!({ "dryRun": "yes" }), &ctx)
             .await
@@ -2072,6 +2075,7 @@ mod tests {
             username: "u".into(),
             role: "member".into(),
             can_mutate: false,
+            tool_domain: None,
         });
         let err = dispatch(AWARE_PLUGIN_TOOL, json!({ "dryRun": true }), &member)
             .await
@@ -2508,6 +2512,7 @@ mod tests {
             username: name.into(),
             role: "admin".into(),
             can_mutate: true,
+            tool_domain: None,
         }
     }
 

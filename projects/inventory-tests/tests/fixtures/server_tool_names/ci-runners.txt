@@ -1,0 +1,5 @@
+ci-runners.delete
+ci-runners.get
+ci-runners.list
+ci-runners.migrate.create
+ci-runners.upsert

@@ -191,8 +191,10 @@ the call fails and is ignored, and there is nothing to clear.
 | 12002 | mTLS | Mesh (peer-to-peer dispatch + replication) |
 | 12003 | TLS | Join listener (mesh port + 1): pairing and re-enrolment |
 | 12004 | TLS | Federation invite listener (mesh port + 2), open only during an invite |
+| 12005 | mTLS | Raft, the consistent store (mesh port + 3) |
 
-All three are per-host configurable. Resolution precedence
+HTTP, HTTPS and the mesh port are per-host configurable; the last three follow
+the mesh port by the offsets in `db::ports::MeshSidePort`. Resolution precedence
 (`projects/db/src/ports.rs`): env (`ORCA_HTTP_PORT` / `ORCA_HTTPS_PORT` /
 `ORCA_MESH_PORT`), then the DB config store (`config_rows[noun="ports",
 name="rest"]`), then the compile-time
@@ -247,7 +249,7 @@ Boundaries:
 - Secrets never sit in the config repo — only handles do. Resolved
   values live in memory on a holder node at projection time and are
   zeroed after the write.
-- Replicated tables ([`replication.md`](replication.md)) are the only state
+- Replicated tables ([`raft-store.md`](raft-store.md)) are the only state
   synced between members; everything else is per-peer-local or backend-owned.
 - Escrow is the **only** state where a key is intentionally split
   across peers without a single owner — k-of-n unlock by design.
@@ -256,7 +258,6 @@ Boundaries:
 
 - [`single-binary.md`](single-binary.md) — why one binary, build sequence
 - [`mesh.md`](mesh.md) — membership, PKI and transport
-- [`replication.md`](replication.md) — how replicated tables merge across the mesh
 - [`raft-store.md`](raft-store.md) — the raft-replicated store
 - [`repo-structure.md`](repo-structure.md) — directory-level map
 - [`planned/`](planned/README.md) "Cross-cutting standing rules" — dev + deploy + hard rules

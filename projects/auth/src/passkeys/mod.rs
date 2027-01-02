@@ -167,13 +167,9 @@ struct PasskeyRequest {
 }
 
 fn request(ctx: &ToolCtx) -> anyhow::Result<PasskeyRequest> {
-    let (rp_id, origins, trusted) = db::pool::Db::process().read(|c| {
-        Ok((
-            db::settings::get(c, RP_ID_SETTING)?,
-            db::settings::get(c, ORIGIN_SETTING)?,
-            crate::client_addr::TrustedProxies::load(c),
-        ))
-    })?;
+    let rp_id = crate::settings::get(RP_ID_SETTING)?;
+    let origins = crate::settings::get(ORIGIN_SETTING)?;
+    let trusted = crate::client_addr::TrustedProxies::load();
     let client = crate::signin::client_ip(ctx, &trusted).ip;
     let transport = ctx.transport();
     let served = transport.as_ref().and_then(|t| {
@@ -215,12 +211,11 @@ pub enum PasskeyPhase {
     copy,
     eq,
     rename_all = "snake_case",
-    description = "`register` adds a passkey in two phases; `delete` removes one; `confirm` clears a `suspect` passkey after a step-up."
+    description = "`register` adds a passkey in two phases; `delete` removes one; a `suspect` passkey is deleted and registered again."
 )]
 pub enum PasskeyAction {
     Register,
     Delete,
-    Confirm,
 }
 
 #[orca::object(
@@ -349,7 +344,7 @@ pub struct UserPasskey {
     #[orca(description = "The authenticator says the passkey is synced.")]
     pub backed_up: bool,
     #[orca(
-        description = "Its signature counter did not grow, so it may be cloned; refused until `confirm`."
+        description = "Its signature counter did not grow, so it may be cloned; delete and register it again."
     )]
     pub suspect: bool,
 }
@@ -394,7 +389,7 @@ pub struct PasskeyBody {
     #[orca(optional, description = "The browser's reply; `finish` only.")]
     pub credential: Option<PasskeyCredential>,
     #[arg(long)]
-    #[orca(optional, description = "The passkey to delete or confirm.")]
+    #[orca(optional, description = "The passkey to delete.")]
     pub passkey_id: Option<String>,
 }
 
@@ -538,7 +533,7 @@ fn credential_of(credential: Option<&PasskeyCredential>) -> anyhow::Result<&Pass
 }
 
 fn second_factor_once_enrolled(user_id: &str, ctx: &ToolCtx) -> anyhow::Result<()> {
-    if !db::pool::Db::process().read(|c| crate::second_factor::enrolled(c, user_id))? {
+    if !crate::second_factor::enrolled(user_id)? {
         return Ok(());
     }
     let needs = tool_registry::Needs {
@@ -558,8 +553,7 @@ fn set_enrolled(user_id: &str) -> anyhow::Result<()> {
     let enrolled = !store::of_user(user_id)?.is_empty();
     let user_id = user_id.to_owned();
     db::pool::Db::process().write(move |c| {
-        let totp =
-            db::settings::secret_get(c, &crate::second_factor::active_key(&user_id))?.is_some();
+        let totp = ::settings::secret::get(&crate::second_factor::active_key(&user_id))?.is_some();
         let mut setting = db::user_two_factor::get(c, &user_id)?;
         setting.enrolled = enrolled || totp;
         db::user_two_factor::put(c, &user_id, &setting)
@@ -609,6 +603,7 @@ fn finish_register(
         sign_count: i64::from(registration.authenticated.sign_count),
         backup: registration.authenticated.backup,
         suspect: false,
+        version: 0,
         aaguid: utils::encoding::base64url_encode(&registration.credential.aaguid),
         created_at: now.clone(),
         last_used_at: None,
@@ -756,15 +751,6 @@ fn own(passkey_id: Option<&str>, user_id: &str) -> anyhow::Result<StoredPasskey>
         .ok_or_else(|| OrcaError::not_found("no passkey of yours has this id").into())
 }
 
-fn reconfirm(passkey_id: Option<&str>, user_id: &str) -> anyhow::Result<UserPasskey> {
-    let mut row = own(passkey_id, user_id)?;
-    row.suspect = false;
-    row.updated_at = utils::time::now_rfc3339();
-    store::update(&row)?;
-    tracing::info!(target: "audit", user_id = %user_id, passkey_id = %row.id, "suspect passkey confirmed");
-    Ok(row.into())
-}
-
 fn act(key: &UserKey, body: &PasskeyBody, ctx: &ToolCtx) -> anyhow::Result<PasskeyChange> {
     let caller = owner(key, ctx)?;
     second_factor_once_enrolled(&caller.user_id, ctx)?;
@@ -794,9 +780,6 @@ fn act(key: &UserKey, body: &PasskeyBody, ctx: &ToolCtx) -> anyhow::Result<Passk
             let row = own(body.passkey_id.as_deref(), &caller.user_id)?;
             change.deleted = store::delete(&row.id)?;
             set_enrolled(&caller.user_id)?;
-        }
-        (PasskeyAction::Confirm, _) => {
-            change.passkey = Some(reconfirm(body.passkey_id.as_deref(), &caller.user_id)?);
         }
     }
     Ok(change)

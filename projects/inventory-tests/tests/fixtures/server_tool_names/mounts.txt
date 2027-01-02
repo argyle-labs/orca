@@ -1,0 +1,7 @@
+mounts.bulk_patch
+mounts.create
+mounts.delete
+mounts.get
+mounts.list
+mounts.patch
+mounts.remount.create

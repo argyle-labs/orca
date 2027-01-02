@@ -1,0 +1,9 @@
+{
+  "DevInstance.checkout": "0.2.28",
+  "DevInstance.devHome": "0.2.28",
+  "DevInstance.dirty": "0.2.28",
+  "DevInstance.gitRev": "0.2.28",
+  "DevInstance.httpPort": "0.2.28",
+  "DevInstance.pid": "0.2.28",
+  "DevInstance.running": "0.2.28"
+}
