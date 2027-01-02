@@ -36,12 +36,23 @@ pub(crate) fn db_op_as(op: &DbOp, principal: &str) -> Result<DbReply> {
 }
 
 pub(crate) fn secret_op(op: &SecretOp) -> Result<SecretReply> {
+    secret_op_as(
+        op,
+        #[cfg(feature = "db-incore")]
+        &secrets::Principal::Core,
+    )
+}
+
+pub(crate) fn secret_op_as(
+    op: &SecretOp,
+    #[cfg(feature = "db-incore")] principal: &secrets::Principal,
+) -> Result<SecretReply> {
     if let Some(reply_json) = cap_route("secret.op", &serde_json::to_string(op)?) {
         return Ok(serde_json::from_str(&reply_json?)?);
     }
     #[cfg(feature = "db-incore")]
     {
-        secrets::exec_secret_op_pooled(&secrets::Principal::Core, op)
+        secrets::exec_secret_op_pooled(principal, op)
     }
     #[cfg(not(feature = "db-incore"))]
     Err(anyhow!(

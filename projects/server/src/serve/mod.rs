@@ -2,6 +2,7 @@ pub mod auth_routes;
 mod consistent;
 pub use consistent::install_daemon_client;
 pub mod discovery_routes;
+mod fleet_file;
 pub mod middleware;
 pub mod openapi;
 #[cfg(feature = "pdf")]
@@ -936,6 +937,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
         tracing::warn!("capability probe pass failed: {e:#}");
     }
     system_lifecycle::guest_exec_provider::register_builtin_providers();
+    fleet_file::declare_secret_sources(&env);
     load_installed_plugins();
     apply_persisted_web_owners();
     if let Err(e) = dispatch::validate_tool_ids() {

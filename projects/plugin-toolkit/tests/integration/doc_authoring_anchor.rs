@@ -1,4 +1,6 @@
+use plugin_toolkit::instances::{InstanceConfig, PluginInstance};
 use plugin_toolkit::prelude::*;
+use plugin_toolkit::secrets::Secret;
 
 #[orca::object(args, copy, verbatim)]
 pub struct ServerInfoArgs {}
@@ -57,6 +59,16 @@ struct DocAnchorEndpoint {
     enabled: bool,
 }
 
+#[orca::object]
+struct DocAnchorConfig {}
+
+impl InstanceConfig for DocAnchorConfig {
+    const PLUGIN: &'static str = "doc_anchor";
+}
+
+type Connection = PluginInstance<DocAnchorConfig>;
+type Password = Secret<String>;
+
 #[test]
 fn documented_symbols_exist() {
     let _: fn(&str, &str) -> plugin_toolkit::abi::BackendDef =
@@ -70,6 +82,9 @@ fn documented_symbols_exist() {
         contract::secrets_backend::SecretsBackendSeam::RESOLVE,
         "resolve"
     );
+
+    let _: fn(&Connection, &str) -> Result<Password> = Connection::secret;
+    let _: fn(&Connection, &str) -> Result<Option<Password>> = Connection::optional_secret;
 
     let _client = plugin_toolkit::client::Client::new();
 }

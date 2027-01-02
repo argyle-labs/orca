@@ -156,6 +156,13 @@ generalized to every heavy capability and carried on the socket.
   1:1 to `rusqlite::types::Value`: `Bool` binds and reads as `INTEGER 0/1`,
   `Blob` JSON-encodes as a byte array. `ColumnDef::sql_type` is a SQLite storage
   class (`TEXT`, `INTEGER`, `REAL`, `BLOB`, `NUMERIC`).
+- `secret.op` addresses a secret by name (`get`, `set`, `exists`, `delete`), or a
+  secret of the plugin's own instance by instance id and key (`instance_get`).
+  `instance_get` replies `found: false` for a key the instance does not have. A
+  refused read fails with the error kind `secret_denied` and an unreadable source
+  with `secret_source_unreadable`. An orca without `instance_get` answers
+  ``bad op payload: unknown variant `instance_get` ``, which the toolkit reports
+  as `OrcaTooOld`.
 - `agents.register` carries each registry vec as a pre-serialized JSON array
   string, so `plugin-abi` does not depend on the `agents` crate. Re-registering
   the same `name` replaces the provider in place.

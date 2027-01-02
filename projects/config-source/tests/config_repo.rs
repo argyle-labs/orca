@@ -1776,6 +1776,23 @@ fn read_policy(h: &Harness) -> anyhow::Result<String> {
 }
 
 #[test]
+fn an_absent_fleet_document_is_none_before_and_after_a_commit_is_applied() {
+    let h = Harness::new().unwrap();
+    let find = || {
+        config_source::fleet_docs::find_applied_document(
+            &h.conn,
+            &h.git(),
+            h.repo.require_signed,
+            "fleet.toml",
+        )
+        .unwrap()
+    };
+    assert_eq!(find(), None);
+    h.bootstrap().unwrap();
+    assert_eq!(find(), None);
+}
+
+#[test]
 fn a_merge_that_restores_an_older_fleet_document_is_held() {
     let h = Harness::new().unwrap();
     h.bootstrap().unwrap();

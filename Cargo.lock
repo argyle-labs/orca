@@ -4412,6 +4412,7 @@ dependencies = [
  "orca",
  "orca-contract",
  "orca-db",
+ "orca-fleet-config",
  "orca-macros",
  "orca-plugin-abi",
  "orca-settings",
@@ -4425,7 +4426,7 @@ dependencies = [
 
 [[package]]
 name = "orca-server"
-version = "0.2.32"
+version = "0.2.33"
 dependencies = [
  "anyhow",
  "axum",
@@ -4940,7 +4941,7 @@ dependencies = [
 
 [[package]]
 name = "orca-wol-helper"
-version = "0.2.32"
+version = "0.2.33"
 dependencies = [
  "orca-wol",
 ]

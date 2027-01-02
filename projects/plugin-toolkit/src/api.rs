@@ -3,7 +3,7 @@ use plugin_proto::{ApiCall, ApiCallPlan};
 use serde::de::DeserializeOwned;
 use utils::json::JsonRpcValue;
 
-use crate::capsink::cap_route;
+use crate::capsink::{CapError, cap_route};
 
 pub(crate) const PLANNED_MARKER: &str = "\u{1e}api_call_planned\u{1e}";
 
@@ -37,7 +37,7 @@ pub fn call<T: DeserializeOwned>(op: &str, endpoint: &str, args: JsonRpcValue) -
     })?;
     match reply {
         Ok(body) => Ok(serde_json::from_str(&body)?),
-        Err(e) => planned(&e.to_string()).map_or_else(
+        Err(e) => planned(&e).map_or_else(
             || Err(e),
             |plan| {
                 Err(Planned {
@@ -50,11 +50,10 @@ pub fn call<T: DeserializeOwned>(op: &str, endpoint: &str, args: JsonRpcValue) -
     }
 }
 
-fn planned(message: &str) -> Option<ApiCallPlan> {
-    let body = message
-        .strip_prefix("capability api.call: ")?
-        .strip_prefix(PLANNED_MARKER)?;
-    serde_json::from_str(body).ok()
+fn planned(error: &anyhow::Error) -> Option<ApiCallPlan> {
+    let CapError { kind, message, .. } = error.downcast_ref()?;
+    (kind.as_deref()? == plugin_proto::API_CALL_PLANNED)
+        .then(|| serde_json::from_str(message).ok())?
 }
 
 #[cfg(test)]
