@@ -22,6 +22,7 @@ static CACHE: ProvidedCache<TrafficRule> = ProvidedCache::empty();
     filter(name = RuleFilter, description = "Which rules a list returns."),
     sort(name = RuleSortKey, description = "What a rule list is ordered by."),
     resource = "rules",
+    view(group = Network, order = 3),
     verbs(list, get, create, patch, delete),
 )]
 pub struct RuleItem {

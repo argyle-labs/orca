@@ -127,7 +127,6 @@ Read areas.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 
 #### Response 200 (`AreaItem`)
 
@@ -198,7 +197,6 @@ Delete areas; `dryRun` returns the plan.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `dryRun` | query | `boolean` | no |  |
 
 #### Response 200 (`Mutation_for_AreaItem`)

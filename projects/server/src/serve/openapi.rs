@@ -153,7 +153,8 @@ mod tests {
         assert_eq!(document.version, contract::view::VIEWS_SCHEMA_VERSION);
         assert!(!document.views.is_empty());
         let nav: usize = document.nav.iter().map(|g| g.resources.len()).sum();
-        assert_eq!(nav, document.views.len());
+        let listed = document.views.values().filter(|view| view.nav).count();
+        assert_eq!(nav, listed);
         let anonymous = document.clone().for_role("");
         let admin = document.for_role("super-admin");
         assert!(anonymous.views.len() <= admin.views.len());

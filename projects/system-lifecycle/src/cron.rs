@@ -706,7 +706,10 @@ pub fn line_diff(before: &str, after: &str) -> Vec<String> {
     out
 }
 
-#[orca::object(args)]
+#[orca::object(
+    args,
+    description = "Read a user's scheduled cron jobs on this system."
+)]
 #[orca(default)]
 pub struct SystemCronListArgs {
     #[arg(long)]
@@ -740,7 +743,10 @@ async fn cron_list(
     })
 }
 
-#[orca::object(args)]
+#[orca::object(
+    args,
+    description = "Add, remove, enable or disable one of a user's cron jobs on this system."
+)]
 #[orca(default)]
 pub struct CronEditArgs {
     #[arg(long)]

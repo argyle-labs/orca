@@ -30,7 +30,6 @@ pub(crate) fn watch_roster_writes(conn: &mut Connection) {
     use std::sync::atomic::{AtomicBool, Ordering};
     let touched = Arc::new(AtomicBool::new(false));
     let on_write = Arc::clone(&touched);
-    let on_commit = Arc::clone(&touched);
     let watched = conn
         .update_hook(Some(move |_, _: &str, table: &str, _| {
             if table == "mesh_peers" {
@@ -39,13 +38,12 @@ pub(crate) fn watch_roster_writes(conn: &mut Connection) {
         }))
         .and_then(|()| {
             conn.commit_hook(Some(move || {
-                if on_commit.swap(false, Ordering::AcqRel) {
+                if touched.swap(false, Ordering::AcqRel) {
                     roster_written();
                 }
                 false
             }))
-        })
-        .and_then(|()| conn.rollback_hook(Some(move || touched.store(false, Ordering::Release))));
+        });
     if let Err(e) = watched {
         tracing::warn!("mesh roster write watch not installed: {e}");
     }

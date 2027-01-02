@@ -43,6 +43,7 @@ impl ModelProvider {
     filter(name = ModelFilter, description = "Which models a list returns."),
     sort(name = ModelSortKey, description = "What a model list is ordered by."),
     resource = "models",
+    view(group = Systems, order = 4),
     verbs(list, get, create, patch, delete),
 )]
 pub struct OrcaModel {
@@ -77,6 +78,7 @@ pub struct OrcaModel {
     )]
     pub api_key_masked: Option<String>,
     #[orca(sort)]
+    #[schemars(with = "utils::time::Timestamp")]
     pub created_at: String,
     #[orca(filter(on = state, name = health, ty = HealthState))]
     pub health: Health,

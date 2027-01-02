@@ -31,6 +31,7 @@ fn is_iana_timezone(name: &str) -> bool {
 #[orca::object(
     description = "The global settings of this mesh, one document. A system or workload can override `timezone` or `channel` on its own record.",
     resource = "settings",
+    view(group = Operations, order = 6, label = "Settings"),
     singleton,
     verbs(get, patch)
 )]

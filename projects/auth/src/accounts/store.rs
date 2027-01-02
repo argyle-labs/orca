@@ -18,6 +18,7 @@ pub enum AccountState {
     filter(name = AccountListFilter, description = "Which accounts a list returns."),
     sort(name = AccountSortKey, description = "What an account list is ordered by."),
     resource = "accounts",
+    view(group = Access, order = 3),
     verbs(list, get, create, patch, delete),
     sub(
         rotate = super::resource::AccountRotate,

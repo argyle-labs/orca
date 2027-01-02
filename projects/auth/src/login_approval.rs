@@ -93,6 +93,7 @@ pub struct LoginApprovalPrompt {
     )]
     pub poll_secret: String,
     pub client: LoginClient,
+    #[schemars(with = "utils::time::Timestamp")]
     pub expires_at: String,
 }
 

@@ -17,6 +17,7 @@ static CACHE: ProvidedCache<Automation> = ProvidedCache::empty();
     filter(name = AutomationFilter, description = "Which automations a list returns."),
     sort(name = AutomationSortKey, description = "What an automation list is ordered by."),
     resource = "automations",
+    view(group = Home, order = 3),
     verbs(list, get, create, patch, delete),
 )]
 pub struct AutomationItem {

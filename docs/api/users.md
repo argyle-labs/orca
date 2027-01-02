@@ -134,13 +134,12 @@ Read users.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 
 #### Response 200 (`OrcaUser`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `createdAt` | `string` | yes |  |
+| `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `email` | `string or null` | no |  |
 | `id` | `string (uuid)` | yes |  |
 | `invite` | `UserInvite or null` | no | Present while `state` is `invited`. |
@@ -211,7 +210,6 @@ Delete users; `dryRun` returns the plan.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `dryRun` | query | `boolean` | no |  |
 
 #### Response 200 (`Mutation_for_OrcaUser`)
@@ -321,7 +319,6 @@ List the passkeys of one of users by `id`, paged.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string (uuid)` | yes |  |
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
@@ -652,7 +649,7 @@ The terms of an invite nobody has accepted yet.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `deviceAccess` | `DeviceAccess or null` | no |  |
-| `expiresAt` | `string` | yes |  |
+| `expiresAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `invitedBy` | `string` | yes |  |
 | `link` | `string or null` | no | `<web.public_url>/signup#invite=<token>`; returned only by the create that makes the invite. |
 | `maxUses` | `integer (uint32)` | yes |  |
@@ -667,9 +664,9 @@ A passkey of the user's.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `backedUp` | `boolean` | yes | The authenticator says the passkey is synced. |
-| `createdAt` | `string` | yes |  |
+| `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `id` | `string` | yes |  |
-| `lastUsedAt` | `string or null` | no |  |
+| `lastUsedAt` | `Timestamp or null` | no |  |
 | `name` | `string` | yes |  |
 | `suspect` | `boolean` | yes | Its signature counter did not grow, so it may be cloned; delete and register it again. |
 
@@ -736,10 +733,10 @@ An API token of the user. Its secret is never listed.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `canMutate` | `boolean` | yes | A `read` token may still run data writes. |
-| `createdAt` | `string` | yes |  |
-| `expiresAt` | `string or null` | no |  |
+| `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
+| `expiresAt` | `Timestamp or null` | no |  |
 | `id` | `string` | yes |  |
-| `lastUsedAt` | `string or null` | no |  |
+| `lastUsedAt` | `Timestamp or null` | no |  |
 | `name` | `string` | yes |  |
 | `role` | `RoleName` | yes | One of: `any`, `read`, `read-only`, `member`, `user`, `admin`, `super-admin`. |
 

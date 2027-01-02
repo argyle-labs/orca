@@ -491,9 +491,7 @@ fn session_store_unreadable(e: &anyhow::Error) -> Response {
     let reference = contract::refusal::internal_error("auth.session", &format!("{e:#}"));
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        format!(
-            "session store unreadable: schema mismatch; upgrade the daemon or run `orca db` repair; {reference}"
-        ),
+        format!("session store unreadable; {reference}"),
     )
         .into_response()
 }
