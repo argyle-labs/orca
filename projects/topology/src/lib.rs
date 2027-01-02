@@ -10,7 +10,7 @@ use contract::resource::{ChangeFeed, Listed, Resource, ResourceStore, Watchable}
 use utils::BoxFuture;
 
 pub use graph::{
-    DeviceFact, EndpointFact, NetworkFact, RouteFact, ShareFact, Sources, WorkloadFact, graph,
+    DeviceFact, EndpointFact, GraphFacts, NetworkFact, RouteFact, ShareFact, WorkloadFact, graph,
 };
 
 #[orca::object(

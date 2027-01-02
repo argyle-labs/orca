@@ -55,12 +55,12 @@ pub struct StorageKey {
 }
 
 #[derive(Clone)]
-struct Observed {
+struct VolumeReading {
     at: Instant,
     volumes: Result<Vec<Usage>, String>,
 }
 
-static OBSERVED: LazyLock<RwLock<HashMap<String, Observed>>> =
+static OBSERVED: LazyLock<RwLock<HashMap<String, VolumeReading>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 static REFRESHING: AtomicBool = AtomicBool::new(false);
 static CHANGES: LazyLock<broadcast::Sender<()>> = LazyLock::new(|| broadcast::channel(16).0);
@@ -82,7 +82,7 @@ pub async fn refresh() {
         let volumes = observe(&b).await;
         OBSERVED.write_now().insert(
             b.name().to_owned(),
-            Observed {
+            VolumeReading {
                 at: Instant::now(),
                 volumes,
             },
@@ -109,7 +109,7 @@ fn refresh_if_stale() {
     }
 }
 
-fn findings(name: &str, observed: Option<&Observed>) -> Vec<contract::api::Finding> {
+fn findings(name: &str, observed: Option<&VolumeReading>) -> Vec<contract::api::Finding> {
     let Some(observed) = observed else {
         return vec![contract::diagnostics::finding(
             "refreshing",

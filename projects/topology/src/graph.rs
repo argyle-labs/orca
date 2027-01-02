@@ -62,7 +62,7 @@ pub struct EndpointFact {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct Sources {
+pub struct GraphFacts {
     pub workloads: Vec<WorkloadFact>,
     pub routes: Vec<RouteFact>,
     pub networks: Vec<NetworkFact>,
@@ -164,7 +164,7 @@ fn system_of(workloads: &HashMap<&str, &WorkloadFact>, id: &str) -> Option<Strin
 }
 
 fn workload_nodes(
-    sources: &Sources,
+    sources: &GraphFacts,
     by_id: &HashMap<&str, &WorkloadFact>,
     lan_of: &HashMap<&str, &str>,
 ) -> Vec<TopologyNode> {
@@ -227,7 +227,7 @@ fn workload_nodes(
         .collect()
 }
 
-fn route_nodes(sources: &Sources, by_id: &HashMap<&str, &WorkloadFact>) -> Vec<TopologyNode> {
+fn route_nodes(sources: &GraphFacts, by_id: &HashMap<&str, &WorkloadFact>) -> Vec<TopologyNode> {
     sources
         .routes
         .iter()
@@ -254,7 +254,7 @@ fn route_nodes(sources: &Sources, by_id: &HashMap<&str, &WorkloadFact>) -> Vec<T
         .collect()
 }
 
-fn network_nodes(sources: &Sources) -> Vec<TopologyNode> {
+fn network_nodes(sources: &GraphFacts) -> Vec<TopologyNode> {
     sources
         .networks
         .iter()
@@ -273,7 +273,7 @@ fn network_nodes(sources: &Sources) -> Vec<TopologyNode> {
         .collect()
 }
 
-fn device_nodes(sources: &Sources) -> Vec<TopologyNode> {
+fn device_nodes(sources: &GraphFacts) -> Vec<TopologyNode> {
     sources
         .devices
         .iter()
@@ -295,7 +295,7 @@ fn device_nodes(sources: &Sources) -> Vec<TopologyNode> {
         .collect()
 }
 
-fn share_nodes(sources: &Sources) -> Vec<TopologyNode> {
+fn share_nodes(sources: &GraphFacts) -> Vec<TopologyNode> {
     sources
         .shares
         .iter()
@@ -321,7 +321,7 @@ fn share_nodes(sources: &Sources) -> Vec<TopologyNode> {
 }
 
 fn endpoint_nodes(
-    sources: &Sources,
+    sources: &GraphFacts,
     by_id: &HashMap<&str, &WorkloadFact>,
     by_name: &HashMap<&str, &WorkloadFact>,
 ) -> Vec<TopologyNode> {
@@ -358,7 +358,7 @@ fn endpoint_nodes(
 }
 
 #[must_use]
-pub fn graph(sources: &Sources) -> Vec<TopologyNode> {
+pub fn graph(sources: &GraphFacts) -> Vec<TopologyNode> {
     let by_id: HashMap<&str, &WorkloadFact> = sources
         .workloads
         .iter()

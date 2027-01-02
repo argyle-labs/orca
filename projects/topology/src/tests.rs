@@ -2,12 +2,12 @@ use contract::api::HealthState;
 
 use crate::graph::contains;
 use crate::{
-    DeviceFact, EndpointFact, NetworkFact, RouteFact, ShareFact, Sources, TopologyEdgeKind,
+    DeviceFact, EndpointFact, GraphFacts, NetworkFact, RouteFact, ShareFact, TopologyEdgeKind,
     TopologyNode, TopologyNodeKind, TopologyResource, WorkloadFact, graph, on_network, on_system,
 };
 
-fn fleet() -> Sources {
-    Sources {
+fn fleet() -> GraphFacts {
+    GraphFacts {
         workloads: vec![
             WorkloadFact {
                 id: "thor".into(),
@@ -176,7 +176,7 @@ fn filters_select_by_system_and_network() {
 
 #[test]
 fn a_parent_cycle_does_not_hang() {
-    let sources = Sources {
+    let sources = GraphFacts {
         workloads: vec![
             WorkloadFact {
                 id: "a".into(),
@@ -189,7 +189,7 @@ fn a_parent_cycle_does_not_hang() {
                 ..WorkloadFact::default()
             },
         ],
-        ..Sources::default()
+        ..GraphFacts::default()
     };
     assert!(graph(&sources).iter().all(|n| n.system.is_none()));
 }

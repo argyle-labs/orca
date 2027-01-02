@@ -12,7 +12,7 @@ use system_services::service_endpoint;
 use system_storage::shares::ShareItem;
 
 use crate::graph::{
-    DeviceFact, EndpointFact, NetworkFact, RouteFact, ShareFact, Sources, WorkloadFact,
+    DeviceFact, EndpointFact, GraphFacts, NetworkFact, RouteFact, ShareFact, WorkloadFact,
 };
 
 pub(crate) const TABLES: &[&str] = &[
@@ -107,8 +107,8 @@ fn endpoints() -> Result<Vec<EndpointFact>> {
         .collect())
 }
 
-pub(crate) async fn load(ctx: &ToolCtx) -> Result<Sources> {
-    Ok(Sources {
+pub(crate) async fn load(ctx: &ToolCtx) -> Result<GraphFacts> {
+    Ok(GraphFacts {
         workloads: items::<Workload>(ctx)
             .await?
             .into_iter()

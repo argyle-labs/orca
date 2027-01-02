@@ -16,9 +16,9 @@ const STATUS_CANDIDATES: [&str; 5] = ["status", "state", "health", "phase", "sev
 const MAX_COLUMNS: usize = 6;
 const DEFAULT_GROUP: &str = "general";
 
-type Schemas = BTreeMap<String, Schema>;
+type ComponentSchemas = BTreeMap<String, Schema>;
 
-fn deref<'s>(schemas: &'s Schemas, value: &'s JsonSchemaDoc) -> &'s JsonSchemaDoc {
+fn deref<'s>(schemas: &'s ComponentSchemas, value: &'s JsonSchemaDoc) -> &'s JsonSchemaDoc {
     value
         .get("$ref")
         .and_then(JsonSchemaDoc::as_str)
@@ -27,7 +27,7 @@ fn deref<'s>(schemas: &'s Schemas, value: &'s JsonSchemaDoc) -> &'s JsonSchemaDo
         .map_or(value, Schema::as_value)
 }
 
-fn non_null<'s>(schemas: &'s Schemas, value: &'s JsonSchemaDoc) -> &'s JsonSchemaDoc {
+fn non_null<'s>(schemas: &'s ComponentSchemas, value: &'s JsonSchemaDoc) -> &'s JsonSchemaDoc {
     let value = deref(schemas, value);
     value
         .get("anyOf")
@@ -119,7 +119,7 @@ fn types(value: &JsonSchemaDoc) -> BTreeSet<&str> {
     }
 }
 
-fn options(schemas: &Schemas, value: &JsonSchemaDoc) -> Vec<String> {
+fn options(schemas: &ComponentSchemas, value: &JsonSchemaDoc) -> Vec<String> {
     let value = non_null(schemas, value);
     if let Some(values) = value.get("enum").and_then(JsonSchemaDoc::as_array) {
         return values
@@ -140,7 +140,7 @@ fn options(schemas: &Schemas, value: &JsonSchemaDoc) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn widget(schemas: &Schemas, value: &JsonSchemaDoc) -> FieldWidget {
+fn widget(schemas: &ComponentSchemas, value: &JsonSchemaDoc) -> FieldWidget {
     if value.get(contract::SECRET_EXTENSION).is_some() {
         return FieldWidget::Secret;
     }
@@ -166,7 +166,7 @@ fn widget(schemas: &Schemas, value: &JsonSchemaDoc) -> FieldWidget {
     }
 }
 
-fn constraints(schemas: &Schemas, value: &JsonSchemaDoc) -> FieldConstraints {
+fn constraints(schemas: &ComponentSchemas, value: &JsonSchemaDoc) -> FieldConstraints {
     let value = non_null(schemas, value);
     let number = |key: &str| value.get(key).and_then(JsonSchemaDoc::as_f64);
     let count = |key: &str| value.get(key).and_then(JsonSchemaDoc::as_u64);
@@ -194,7 +194,7 @@ struct Object<'s> {
     required: BTreeSet<&'s str>,
 }
 
-fn object<'s>(schemas: &'s Schemas, value: &'s JsonSchemaDoc) -> Object<'s> {
+fn object<'s>(schemas: &'s ComponentSchemas, value: &'s JsonSchemaDoc) -> Object<'s> {
     let value = non_null(schemas, value);
     Object {
         properties: value
@@ -214,7 +214,12 @@ fn object<'s>(schemas: &'s Schemas, value: &'s JsonSchemaDoc) -> Object<'s> {
     }
 }
 
-fn field(schemas: &Schemas, key: &str, value: &JsonSchemaDoc, required: bool) -> ViewField {
+fn field(
+    schemas: &ComponentSchemas,
+    key: &str,
+    value: &JsonSchemaDoc,
+    required: bool,
+) -> ViewField {
     ViewField {
         key: key.to_owned(),
         title: title_case(key),
@@ -237,7 +242,7 @@ fn is_timestamp(key: &str) -> bool {
 }
 
 fn columns(
-    schemas: &Schemas,
+    schemas: &ComponentSchemas,
     item: &Object<'_>,
     primary: &str,
     status: Option<&str>,
@@ -278,7 +283,7 @@ fn columns(
     picked
 }
 
-fn sections(schemas: &Schemas, item: &Object<'_>) -> Vec<ViewSection> {
+fn sections(schemas: &ComponentSchemas, item: &Object<'_>) -> Vec<ViewSection> {
     let mut summary = Vec::new();
     let mut nested = Vec::new();
     let mut times = Vec::new();
@@ -323,7 +328,7 @@ fn sections(schemas: &Schemas, item: &Object<'_>) -> Vec<ViewSection> {
     out
 }
 
-fn status(schemas: &Schemas, item: &Object<'_>) -> Option<StatusMapping> {
+fn status(schemas: &ComponentSchemas, item: &Object<'_>) -> Option<StatusMapping> {
     STATUS_CANDIDATES.iter().find_map(|candidate| {
         let (key, value) = item.properties.iter().find(|(k, _)| k == candidate)?;
         let values = options(schemas, value);
@@ -341,7 +346,7 @@ fn status(schemas: &Schemas, item: &Object<'_>) -> Option<StatusMapping> {
 }
 
 fn response_item<'s>(
-    schemas: &'s Schemas,
+    schemas: &'s ComponentSchemas,
     route: &RestRoute,
     doc: &'s crate::resource::OpenApiDocument,
 ) -> Option<&'s JsonSchemaDoc> {
@@ -375,7 +380,7 @@ fn response_item<'s>(
 }
 
 fn request_body<'s>(
-    schemas: &'s Schemas,
+    schemas: &'s ComponentSchemas,
     route: &RestRoute,
     doc: &'s crate::resource::OpenApiDocument,
 ) -> Option<&'s JsonSchemaDoc> {
@@ -409,7 +414,7 @@ fn text(over: &serde_json::Map<String, JsonSchemaDoc>, key: &str) -> Option<Stri
 }
 
 fn forms(
-    schemas: &Schemas,
+    schemas: &ComponentSchemas,
     routes: &[&RestRoute],
     doc: &crate::resource::OpenApiDocument,
 ) -> BTreeMap<ViewVerb, Vec<ViewField>> {
