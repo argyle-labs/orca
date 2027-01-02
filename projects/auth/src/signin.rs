@@ -69,6 +69,7 @@ pub struct OrcaSession {
     pub username: String,
     pub role: RoleName,
     #[orca(optional)]
+    #[schemars(with = "Option<utils::time::Timestamp>")]
     pub expires_at: Option<String>,
     #[orca(
         optional,

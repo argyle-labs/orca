@@ -38,7 +38,7 @@ related data.
 | --- | --- |
 | `path` | the collection path, such as `/v1/mounts` |
 | `label` | singular, title-cased last segment of the resource name |
-| `plural` | `label` pluralized |
+| `plural` | `label` pluralized; a singleton's is its `label` |
 | `description` | the item schema's description |
 | `icon` | last segment of the resource name |
 | `nav` | `true`; a view with `false` is in `views` but not in `nav` |
@@ -99,6 +99,12 @@ path such as `health.state`.
 When an item is an untagged union, its columns come from the fields every
 variant has, or from the first variant's when they share none.
 
+`view(columns = [...])` on the type names the columns and their order
+instead. `sortable` is true when the list's `sort` parameter takes the
+column's key.
+
+A `bytes` widget is an integer whose key ends in `Bytes` or `_bytes`.
+
 ## Nested fields
 
 A form field and a section's detail describe what they hold:
@@ -112,6 +118,9 @@ A form field and a section's detail describe what they hold:
   `x-orca-ref` names, or for `<x>Id` and `<x>_id` the one resource whose
   singular name is `<x>`. It is absent when nothing matches. Columns carry it
   too.
+
+A section for one object lists that object's fields under dotted keys, such
+as `health.state` in the Health section, so its title is not repeated.
 
 An `x-orca-ref` of `""` says the field refers to no resource.
 
@@ -143,9 +152,9 @@ A resource's item type overrides any convention with `view(...)` on its
 ```
 
 The keys are the fields of `contract::view::ViewHints`: `label`, `plural`,
-`description`, `icon`, `group`, `order`, `nav`, `primary`, `status` and `key`.
-`primary` and `status` name a field as the API spells it, and `status` may be a
-dotted path; an unknown field does not compile. `order`
+`description`, `icon`, `group`, `order`, `nav`, `primary`, `status`,
+`columns` and `key`. `primary`, `status` and `columns` name fields as the API
+spells them, and the last two may be dotted paths; an unknown field does not compile. `order`
 needs `group`. The macro writes them to the type's schema as `x-orca-view`,
 which is where the view builder reads them.
 

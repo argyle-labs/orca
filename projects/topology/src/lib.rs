@@ -106,6 +106,7 @@ pub struct TopologyNode {
             description = "Only nodes on this system workload id, and the system itself."
         )
     )]
+    #[schemars(extend("x-orca-ref" = "system"))]
     pub system: Option<String>,
     #[orca(
         default,

@@ -22,6 +22,7 @@ pub struct SecretHolderView {
     pub backend: String,
     #[orca(filter, sort, search)]
     pub system_id: String,
+    #[schemars(with = "utils::time::Timestamp")]
     pub declared_at: String,
     #[orca(
         description = "Whether the system's latest hardening audit still attests it isolated; a holder that is not serves no reads."

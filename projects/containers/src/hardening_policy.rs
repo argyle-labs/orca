@@ -37,6 +37,7 @@ pub struct HardeningPolicyItem {
     pub name: Option<String>,
     pub policy: HardeningPolicy,
     #[orca(sort)]
+    #[schemars(with = "utils::time::Timestamp")]
     pub updated_at: String,
 }
 

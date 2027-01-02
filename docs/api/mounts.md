@@ -131,7 +131,6 @@ Read mounts.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string` | yes |  |
 
 #### Response 200 (`MountItem`)
 
@@ -211,7 +210,6 @@ Delete mounts; `dryRun` returns the plan.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string` | yes |  |
 | `dryRun` | query | `boolean` | no |  |
 
 #### Response 200 (`Mutation_for_MountItem`)

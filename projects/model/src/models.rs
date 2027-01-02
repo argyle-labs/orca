@@ -78,6 +78,7 @@ pub struct OrcaModel {
     )]
     pub api_key_masked: Option<String>,
     #[orca(sort)]
+    #[schemars(with = "utils::time::Timestamp")]
     pub created_at: String,
     #[orca(filter(on = state, name = health, ty = HealthState))]
     pub health: Health,

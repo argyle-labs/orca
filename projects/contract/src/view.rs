@@ -34,6 +34,7 @@ pub struct ViewHints {
     pub nav: Option<bool>,
     pub primary: Option<String>,
     pub status: Option<String>,
+    pub columns: Option<Vec<String>>,
     pub key: Option<String>,
 }
 
@@ -68,6 +69,7 @@ impl ViewVerb {
 pub enum FieldWidget {
     Text,
     Number,
+    Bytes,
     Toggle,
     Select,
     Timestamp,
@@ -151,6 +153,7 @@ pub struct ViewColumn {
     pub title: String,
     pub widget: FieldWidget,
     pub priority: u32,
+    pub sortable: bool,
     #[orca(optional)]
     pub reference: Option<String>,
 }

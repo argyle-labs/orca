@@ -1511,7 +1511,8 @@ fn complete(
     for op in paths.values_mut().flat_map(BTreeMap::values_mut) {
         if let Some(at) = op.parameters.iter().position(|p| p.name == QUERY_ARGS) {
             let args = op.parameters.remove(at);
-            let expanded = query_parameters(schemas, &args.schema);
+            let mut expanded = query_parameters(schemas, &args.schema);
+            expanded.retain(|query| !op.parameters.iter().any(|known| known.name == query.name));
             op.parameters.splice(at..at, expanded);
         }
         if op.operation_id.ends_with("_patch")

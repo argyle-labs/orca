@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use contract::view::{UNORDERED, ViewField, ViewVerb};
+use contract::view::{FieldWidget, UNORDERED, ViewDetail, ViewField, ViewVerb};
 use orca_server as _;
 use tool_registry::resource::{RestRoute, rest_routes};
 
@@ -153,4 +153,66 @@ fn no_description_carries_rustdoc_syntax() {
         marked.is_empty(),
         "rustdoc syntax reaches clients: {marked:?}"
     );
+}
+
+fn text_timestamps(path: &str, fields: &[ViewDetail]) -> Vec<String> {
+    fields
+        .iter()
+        .flat_map(|field| {
+            let path = format!("{path}.{}", field.key);
+            let mut found = text_timestamps(&path, &field.fields);
+            if names_a_time(&field.key) && field.widget == FieldWidget::Text {
+                found.push(path);
+            }
+            found
+        })
+        .collect()
+}
+
+fn names_a_time(key: &str) -> bool {
+    key.ends_with("At") || key.ends_with("_at")
+}
+
+#[test]
+fn no_time_is_shown_as_text() {
+    let document = tool_registry::views::views(&dispatch::v1::document());
+    let mut text = Vec::new();
+    for view in document.views.values() {
+        let related = view.related.iter();
+        let sections = view
+            .sections
+            .iter()
+            .chain(related.clone().flat_map(|r| &r.sections));
+        let columns = view.columns.iter().chain(related.flat_map(|r| &r.columns));
+        text.extend(sections.flat_map(|s| text_timestamps(&view.resource, &s.fields)));
+        text.extend(
+            columns
+                .filter(|c| names_a_time(&c.key) && c.widget == FieldWidget::Text)
+                .map(|c| format!("{}.{}", view.resource, c.key)),
+        );
+    }
+    assert!(text.is_empty(), "give these a timestamp type: {text:?}");
+}
+
+#[test]
+fn no_operation_repeats_a_path_parameter_in_its_query() {
+    let document = dispatch::v1::document();
+    let repeated: Vec<String> = document
+        .paths
+        .iter()
+        .flat_map(|(path, operations)| operations.iter().map(move |(verb, op)| (path, verb, op)))
+        .flat_map(|(path, verb, op)| {
+            let in_path: BTreeSet<&str> = op
+                .parameters
+                .iter()
+                .filter(|p| p.location == "path")
+                .map(|p| p.name.as_str())
+                .collect();
+            op.parameters
+                .iter()
+                .filter(move |p| p.location == "query" && in_path.contains(p.name.as_str()))
+                .map(move |p| format!("{verb} {path} {}", p.name))
+        })
+        .collect();
+    assert!(repeated.is_empty(), "{repeated:?}");
 }

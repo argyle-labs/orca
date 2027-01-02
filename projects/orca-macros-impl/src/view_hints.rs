@@ -45,6 +45,12 @@ pub(crate) fn wire_names(
 }
 
 fn check_field(value: &Expr, wire_names: &[String]) -> syn::Result<()> {
+    if let Expr::Array(fields) = value {
+        return fields
+            .elems
+            .iter()
+            .try_for_each(|field| check_field(field, wire_names));
+    }
     let name = crate::lit_str(value)?.value();
     let field = name.split('.').next().unwrap_or(&name);
     if wire_names.iter().any(|known| known == field) {
@@ -73,7 +79,10 @@ pub(crate) fn extension(
         ));
     }
     for hint in &hints {
-        if hint.path.is_ident("primary") || hint.path.is_ident("status") {
+        if ["primary", "status", "columns"]
+            .iter()
+            .any(|key| hint.path.is_ident(key))
+        {
             check_field(&hint.value, wire_names)?;
         }
     }
@@ -88,6 +97,9 @@ pub(crate) fn extension(
         }) = value
         {
             quote!(#key: Some(#text.to_owned()))
+        } else if let Expr::Array(fields) = value {
+            let fields = fields.elems.iter();
+            quote!(#key: Some(::std::vec![#(#fields.to_owned()),*]))
         } else {
             quote!(#key: Some(#value))
         }
@@ -138,6 +150,14 @@ mod tests {
         };
         let camel = PluginStructAttr::default();
         let verbatim: PluginStructAttr = parse_quote!(verbatim);
+        assert!(accepts(
+            &camel,
+            parse_quote!(view(columns = ["shareName", "health.state"]))
+        ));
+        assert!(!accepts(
+            &camel,
+            parse_quote!(view(columns = ["shareName", "host"]))
+        ));
         assert!(accepts(&camel, parse_quote!(view(primary = "shareName"))));
         assert!(accepts(&camel, parse_quote!(view(status = "level"))));
         assert!(accepts(&camel, parse_quote!(view(status = "health.state"))));

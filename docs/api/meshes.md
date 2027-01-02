@@ -125,7 +125,6 @@ Read meshes.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string` | yes |  |
 
 #### Response 200 (`MeshView`)
 
@@ -197,7 +196,6 @@ Delete meshes; `dryRun` returns the plan.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string` | yes |  |
 | `dryRun` | query | `boolean` | no |  |
 
 #### Response 200 (`Mutation_for_MeshView`)
@@ -228,7 +226,6 @@ List the grants of one of meshes by `id`, paged.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string` | yes |  |
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 

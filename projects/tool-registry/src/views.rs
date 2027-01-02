@@ -43,6 +43,7 @@ const MIN_COLUMNS: usize = 3;
 const MAX_COLUMNS: usize = 6;
 const MAX_DEPTH: usize = 3;
 const V1_PREFIX: &str = "/v1/";
+const SORT_PARAMETER: &str = "sort";
 
 type ComponentSchemas = BTreeMap<String, Schema>;
 
@@ -161,6 +162,19 @@ fn widget(schemas: &ComponentSchemas, value: &JsonSchemaDoc) -> FieldWidget {
         FieldWidget::Object
     } else {
         FieldWidget::Text
+    }
+}
+
+fn field_widget(schemas: &ComponentSchemas, key: &str, value: &JsonSchemaDoc) -> FieldWidget {
+    let widget = widget(schemas, value);
+    let counts_bytes = key.ends_with("Bytes") || key.ends_with("_bytes");
+    if widget == FieldWidget::Number
+        && counts_bytes
+        && types(non_null(schemas, value)).contains("integer")
+    {
+        FieldWidget::Bytes
+    } else {
+        widget
     }
 }
 
@@ -311,7 +325,7 @@ impl<'s> Shapes<'s> {
         ViewField {
             key: key.to_owned(),
             title: title_case(key),
-            widget: widget_of(value),
+            widget: field_widget(self.schemas, key, value),
             required,
             description: description(non_null(self.schemas, value)).or_else(|| description(value)),
             constraints,
@@ -339,7 +353,7 @@ impl<'s> Shapes<'s> {
         ViewDetail {
             key: key.to_owned(),
             title: title_case(key),
-            widget: widget(self.schemas, value),
+            widget: field_widget(self.schemas, key, value),
             reference: self.reference(key, value),
             fields: self
                 .nested(value, trail)
@@ -361,7 +375,7 @@ fn is_timestamp(key: &str) -> bool {
 
 fn is_listable(schemas: &ComponentSchemas, key: &str, value: &JsonSchemaDoc) -> bool {
     match widget(schemas, value) {
-        FieldWidget::Number => !ROW_REVISIONS.contains(&key),
+        FieldWidget::Number | FieldWidget::Bytes => !ROW_REVISIONS.contains(&key),
         FieldWidget::Toggle | FieldWidget::Select | FieldWidget::Timestamp => true,
         FieldWidget::Text => {
             types(non_null(schemas, value)).contains("string") && !FREE_TEXT.contains(&key)
@@ -478,17 +492,40 @@ fn nested_candidates<'s>(
     nested
 }
 
-fn columns(
-    shapes: &Shapes<'_>,
-    value: &JsonSchemaDoc,
+fn candidate_at<'s>(
+    schemas: &'s ComponentSchemas,
+    fields: &[(&'s str, &'s JsonSchemaDoc)],
+    path: &str,
+) -> Option<ColumnCandidate<'s>> {
+    let (holder, rest) = path
+        .split_once('.')
+        .map_or((path, None), |(holder, rest)| (holder, Some(rest)));
+    let (name, value) = *fields.iter().find(|(key, _)| *key == holder)?;
+    let (name, value) = match rest {
+        None => (name, value),
+        Some(rest) => {
+            let inner = object(schemas, value).properties;
+            let found = candidate_at(schemas, &inner, rest)?;
+            (found.name, found.value)
+        }
+    };
+    Some(ColumnCandidate {
+        rank: ColumnRank::Scalar,
+        key: path.to_owned(),
+        name,
+        value,
+    })
+}
+
+fn ranked_columns<'s>(
+    schemas: &'s ComponentSchemas,
+    fields: &[(&'s str, &'s JsonSchemaDoc)],
     primary: &str,
     status: Option<&str>,
-) -> Vec<ViewColumn> {
-    let schemas = shapes.schemas;
-    let fields = listed_fields(schemas, value);
-    let mut picked = candidates(schemas, None, &fields);
+) -> Vec<ColumnCandidate<'s>> {
+    let mut picked = candidates(schemas, None, fields);
     picked.retain(|candidate| candidate.key != ID_FIELD || primary == ID_FIELD);
-    let (mut shown, mut nested): (Vec<_>, Vec<_>) = nested_candidates(schemas, &fields)
+    let (mut shown, mut nested): (Vec<_>, Vec<_>) = nested_candidates(schemas, fields)
         .into_iter()
         .partition(|candidate| Some(candidate.key.as_str()) == status);
     picked.append(&mut shown);
@@ -502,16 +539,89 @@ fn columns(
         }
     }
     picked.sort_by_key(|candidate| candidate.rank);
+    picked.truncate(MAX_COLUMNS);
+    picked
+}
+
+struct ColumnChoice<'c> {
+    primary: &'c str,
+    status: Option<&'c str>,
+    declared: Option<&'c [String]>,
+    sort_keys: &'c [String],
+}
+
+fn columns(
+    shapes: &Shapes<'_>,
+    value: &JsonSchemaDoc,
+    choice: &ColumnChoice<'_>,
+) -> Vec<ViewColumn> {
+    let schemas = shapes.schemas;
+    let fields = listed_fields(schemas, value);
+    let picked = choice.declared.map_or_else(
+        || ranked_columns(schemas, &fields, choice.primary, choice.status),
+        |declared| {
+            declared
+                .iter()
+                .filter_map(|path| candidate_at(schemas, &fields, path))
+                .collect()
+        },
+    );
     (0..)
-        .zip(picked.into_iter().take(MAX_COLUMNS))
+        .zip(picked)
         .map(|(priority, candidate)| ViewColumn {
             title: title_case(&candidate.key),
-            widget: widget(schemas, candidate.value),
+            widget: field_widget(schemas, candidate.name, candidate.value),
             priority,
+            sortable: choice.sort_keys.contains(&candidate.key),
             reference: shapes.reference(candidate.name, candidate.value),
             key: candidate.key,
         })
         .collect()
+}
+
+fn sort_keys(schemas: &ComponentSchemas, route: &RestRoute, doc: &OpenApiDocument) -> Vec<String> {
+    operation(route, doc)
+        .and_then(|op| op.parameters.iter().find(|p| p.name == SORT_PARAMETER))
+        .and_then(|sort| {
+            object(schemas, sort.schema.as_value())
+                .properties
+                .into_iter()
+                .find(|(key, _)| *key == "key")
+        })
+        .map(|(_, key)| options(schemas, key))
+        .unwrap_or_default()
+}
+
+fn object_section(detail: ViewDetail) -> ViewSection {
+    let ViewDetail {
+        key,
+        title,
+        widget,
+        reference,
+        fields,
+    } = detail;
+    let fields = if widget == FieldWidget::Object && !fields.is_empty() {
+        fields
+            .into_iter()
+            .map(|field| ViewDetail {
+                key: format!("{key}.{}", field.key),
+                ..field
+            })
+            .collect()
+    } else {
+        vec![ViewDetail {
+            key: key.clone(),
+            title: title.clone(),
+            widget,
+            reference,
+            fields,
+        }]
+    };
+    ViewSection {
+        name: key,
+        title,
+        fields,
+    }
 }
 
 fn sections<'s>(shapes: &Shapes<'s>, value: &'s JsonSchemaDoc) -> Vec<ViewSection> {
@@ -526,6 +636,7 @@ fn sections<'s>(shapes: &Shapes<'s>, value: &'s JsonSchemaDoc) -> Vec<ViewSectio
             FieldWidget::Timestamp => times.push(detail),
             FieldWidget::Text
             | FieldWidget::Number
+            | FieldWidget::Bytes
             | FieldWidget::Toggle
             | FieldWidget::Select
             | FieldWidget::Secret => {
@@ -542,11 +653,7 @@ fn sections<'s>(shapes: &Shapes<'s>, value: &'s JsonSchemaDoc) -> Vec<ViewSectio
         title: "Summary".to_owned(),
         fields: summary,
     }];
-    out.extend(nested.into_iter().map(|detail| ViewSection {
-        name: detail.key.clone(),
-        title: detail.title.clone(),
-        fields: vec![detail],
-    }));
+    out.extend(nested.into_iter().map(object_section));
     out.push(ViewSection {
         name: "timestamps".to_owned(),
         title: "Timestamps".to_owned(),
@@ -834,7 +941,16 @@ fn related<'s>(
                     let primary = primary(schemas, &item);
                     let status = status(schemas, &item).map(|s| s.field);
                     (
-                        columns(shapes, value, &primary, status.as_deref()),
+                        columns(
+                            shapes,
+                            value,
+                            &ColumnChoice {
+                                primary: &primary,
+                                status: status.as_deref(),
+                                declared: None,
+                                sort_keys: &sort_keys(schemas, r, doc),
+                            },
+                        ),
                         Vec::new(),
                     )
                 }
@@ -904,12 +1020,21 @@ fn resource_view<'s>(
         .status
         .and_then(|field| status_at(schemas, &item, &field))
         .or_else(|| status(schemas, &item));
+    let list = routes.iter().find(|r| r.method == Method::List);
+    let singleton = list.is_none() && routes.iter().all(|r| !r.item);
+    let sort_keys = list.map(|r| sort_keys(schemas, r, doc)).unwrap_or_default();
     ResourceView {
         version: VIEWS_SCHEMA_VERSION,
         key: hints.key,
         resource: resource.to_owned(),
         path: format!("{V1_PREFIX}{resource}"),
-        plural: hints.plural.unwrap_or_else(|| plural_of(&label)),
+        plural: hints.plural.unwrap_or_else(|| {
+            if singleton {
+                label.clone()
+            } else {
+                plural_of(&label)
+            }
+        }),
         description: hints
             .description
             .as_deref()
@@ -919,13 +1044,16 @@ fn resource_view<'s>(
         nav: hints.nav.unwrap_or(true),
         group: hints.group.unwrap_or(NavGroupKey::Operations),
         order: hints.order.unwrap_or(UNORDERED),
-        singleton: routes.iter().all(|r| !r.item)
-            && !routes.iter().any(|r| r.method == Method::List),
+        singleton,
         columns: columns(
             shapes,
             item_value,
-            &primary,
-            status.as_ref().map(|s| s.field.as_str()),
+            &ColumnChoice {
+                primary: &primary,
+                status: status.as_ref().map(|s| s.field.as_str()),
+                declared: hints.columns.as_deref(),
+                sort_keys: &sort_keys,
+            },
         ),
         sections: sections(shapes, item_value),
         primary,
@@ -1255,8 +1383,12 @@ mod tests {
         columns(
             &shapes(&schemas),
             item,
-            &primary(&schemas, &object),
-            status.as_deref(),
+            &ColumnChoice {
+                primary: &primary(&schemas, &object),
+                status: status.as_deref(),
+                declared: None,
+                sort_keys: &[],
+            },
         )
         .into_iter()
         .map(|column| column.key)
@@ -1298,6 +1430,67 @@ mod tests {
             "via": {"type": "boolean"}
         }));
         assert_eq!(column_keys(&item), ["id", "via", "ttl"]);
+    }
+
+    #[test]
+    fn declared_columns_replace_the_ranking_and_know_what_sorts() {
+        let schemas = ComponentSchemas::new();
+        let item = item_of(&json!({
+            "name": {"type": "string"},
+            "usedBytes": {"type": ["integer", "null"]},
+            "run": {"type": "object", "properties": {"version": {"type": "string"}}}
+        }));
+        let columns = columns(
+            &shapes(&schemas),
+            &item,
+            &ColumnChoice {
+                primary: "name",
+                status: None,
+                declared: Some(&["run.version".to_owned(), "usedBytes".to_owned()]),
+                sort_keys: &["usedBytes".to_owned()],
+            },
+        );
+        let shown: Vec<(&str, FieldWidget, bool)> = columns
+            .iter()
+            .map(|c| (c.key.as_str(), c.widget, c.sortable))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("run.version", FieldWidget::Text, false),
+                ("usedBytes", FieldWidget::Bytes, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_object_section_lists_its_fields_without_repeating_its_title() {
+        let schemas = ComponentSchemas::new();
+        let item = item_of(&json!({
+            "health": {"type": "object", "properties": {
+                "state": {"type": "string"},
+                "sizeBytes": {"type": "integer"}
+            }},
+            "tags": {"type": "array", "items": {"type": "string"}}
+        }));
+        let sections = sections(&shapes(&schemas), &item);
+        let shown: Vec<(&str, Vec<&str>)> = sections
+            .iter()
+            .map(|s| {
+                (
+                    s.title.as_str(),
+                    s.fields.iter().map(|f| f.key.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Health", vec!["health.state", "health.sizeBytes"]),
+                ("Tags", vec!["tags"])
+            ]
+        );
+        assert_eq!(sections[0].fields[1].widget, FieldWidget::Bytes);
     }
 
     #[test]
@@ -1455,9 +1648,8 @@ mod tests {
 
         let holder = item_of(&json!({"tree": {"$ref": "#/components/schemas/Tree"}}));
         let sections = sections(&shapes, &holder);
-        let tree = &sections[0].fields[0];
-        let children = &tree.fields[1];
-        assert_eq!(children.key, "children");
+        let children = &sections[0].fields[1];
+        assert_eq!(children.key, "tree.children");
         assert_eq!(children.widget, FieldWidget::List);
         assert!(children.fields.is_empty());
     }

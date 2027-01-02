@@ -89,7 +89,6 @@ Read certs.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string` | yes |  |
 
 #### Response 200 (`OrcaCert`)
 

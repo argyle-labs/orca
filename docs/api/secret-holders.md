@@ -89,14 +89,13 @@ Read secret-holders.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string` | yes |  |
 
 #### Response 200 (`SecretHolderView`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `backend` | `string` | yes | The secrets source serving the vault, e.g. `onepassword`. |
-| `declaredAt` | `string` | yes |  |
+| `declaredAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `id` | `string` | yes | `<vault>@<system>`. |
 | `isolated` | `boolean` | yes | Whether the system's latest hardening audit still attests it isolated; a holder that is not serves no reads. |
 | `systemId` | `string` | yes |  |
@@ -122,7 +121,6 @@ Delete secret-holders; `dryRun` returns the plan.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string` | yes |  |
 | `dryRun` | query | `boolean` | no |  |
 
 #### Response 200 (`Mutation_for_SecretHolderView`)

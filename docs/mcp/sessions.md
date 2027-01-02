@@ -102,7 +102,7 @@ REST: `GET /v1/sessions/{id}` (`sessions_get`)
 | `challenge` | `PasskeyChallenge or null` | no | A `passkey` sign-in's `begin`: the ceremony to finish; the user fields are empty. |
 | `client` | `string or null` | no | The client a `client` or `code` session is bound to. |
 | `clientVerified` | `boolean` | no | The client was named by a native sign-in, not by the caller. |
-| `expiresAt` | `string or null` | no |  |
+| `expiresAt` | `Timestamp or null` | no |  |
 | `fresh` | `SessionFreshness` | no | Which fresh factors this session holds now; an operation marked `stepUp` or `secondFactor` needs the matching one. |
 | `groups` | `string[]` | no | The profiles the caller belongs to, by name. |
 | `insecure` | `boolean` | no | Signed in over plain http: a short session. |

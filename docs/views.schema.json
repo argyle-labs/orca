@@ -272,6 +272,9 @@
           "format": "uint32",
           "minimum": 0
         },
+        "sortable": {
+          "type": "boolean"
+        },
         "reference": {
           "type": [
             "string",
@@ -283,7 +286,8 @@
         "key",
         "title",
         "widget",
-        "priority"
+        "priority",
+        "sortable"
       ]
     },
     "FieldWidget": {
@@ -291,6 +295,7 @@
       "enum": [
         "text",
         "number",
+        "bytes",
         "toggle",
         "select",
         "timestamp",

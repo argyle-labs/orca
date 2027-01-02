@@ -44,11 +44,15 @@ pub fn repo_release_url(repo_web_url: &str, version: &str) -> String {
 
 #[must_use]
 pub fn release_notes_url(api_base: &str, version: &str) -> String {
-    let web = api_base
+    repo_release_url(&repo_web_url(api_base), version)
+}
+
+#[must_use]
+pub fn repo_web_url(api_base: &str) -> String {
+    api_base
         .trim_end_matches('/')
         .replacen("://api.github.com/repos/", "://github.com/", 1)
-        .replacen("/api/v1/repos/", "/", 1);
-    repo_release_url(&web, version)
+        .replacen("/api/v1/repos/", "/", 1)
 }
 
 #[must_use]
@@ -283,6 +287,7 @@ async fn check_for_update_from(
 pub struct VersionEntry {
     pub tag: String,
     pub prerelease: bool,
+    #[schemars(with = "Option<utils::time::Timestamp>")]
     pub published_at: Option<String>,
 }
 

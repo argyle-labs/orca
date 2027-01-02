@@ -101,37 +101,43 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "state",
           "title": "State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "kind",
           "title": "Kind",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "managed",
           "title": "Managed",
           "widget": "toggle",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "enabled",
           "title": "Enabled",
           "widget": "toggle",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
           "key": "provider",
           "title": "Provider",
           "widget": "text",
-          "priority": 5
+          "priority": 5,
+          "sortable": true
         }
       ],
       "sections": [
@@ -489,32 +495,37 @@
               "key": "provider",
               "title": "Provider",
               "widget": "text",
-              "priority": 0
+              "priority": 0,
+              "sortable": false
             },
             {
               "key": "setting",
               "title": "Setting",
               "widget": "text",
-              "priority": 1
+              "priority": 1,
+              "sortable": false
             },
             {
               "key": "accountId",
               "title": "Account ID",
               "widget": "text",
               "priority": 2,
+              "sortable": false,
               "reference": "accounts"
             },
             {
               "key": "consumerUnitId",
               "title": "Consumer Unit ID",
               "widget": "text",
-              "priority": 3
+              "priority": 3,
+              "sortable": false
             },
             {
               "key": "createdAt",
               "title": "Created At",
               "widget": "timestamp",
-              "priority": 4
+              "priority": 4,
+              "sortable": false
             }
           ],
           "sections": []
@@ -532,37 +543,43 @@
               "key": "id",
               "title": "ID",
               "widget": "text",
-              "priority": 0
+              "priority": 0,
+              "sortable": false
             },
             {
               "key": "status",
               "title": "Status",
               "widget": "select",
-              "priority": 1
+              "priority": 1,
+              "sortable": false
             },
             {
               "key": "step",
               "title": "Step",
               "widget": "select",
-              "priority": 2
+              "priority": 2,
+              "sortable": false
             },
             {
               "key": "secretRef",
               "title": "Secret Ref",
               "widget": "text",
-              "priority": 3
+              "priority": 3,
+              "sortable": false
             },
             {
               "key": "error",
               "title": "Error",
               "widget": "text",
-              "priority": 4
+              "priority": 4,
+              "sortable": false
             },
             {
               "key": "accountId",
               "title": "Account ID",
               "widget": "text",
               "priority": 5,
+              "sortable": false,
               "reference": "accounts"
             }
           ],
@@ -595,37 +612,43 @@
           "key": "id",
           "title": "ID",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": false
         },
         {
           "key": "state",
           "title": "State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "kind",
           "title": "Kind",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "tool",
           "title": "Tool",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "code",
           "title": "Code",
           "widget": "text",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
           "key": "principal",
           "title": "Principal",
           "widget": "text",
-          "priority": 5
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -690,100 +713,93 @@
           "title": "Steps",
           "fields": [
             {
-              "key": "steps",
+              "key": "steps.reason",
+              "title": "Reason",
+              "widget": "text"
+            },
+            {
+              "key": "steps.steps",
               "title": "Steps",
-              "widget": "object",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "reason",
-                  "title": "Reason",
+                  "key": "title",
+                  "title": "Title",
                   "widget": "text"
                 },
                 {
-                  "key": "steps",
-                  "title": "Steps",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "title",
-                      "title": "Title",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "command",
-                      "title": "Command",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "file",
-                      "title": "File",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "verify",
-                      "title": "Verify",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "host",
-                      "title": "Host",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "runAs",
-                      "title": "Run As",
-                      "widget": "text"
-                    }
-                  ]
-                },
-                {
-                  "key": "unblocks",
-                  "title": "Unblocks",
+                  "key": "detail",
+                  "title": "Detail",
                   "widget": "text"
                 },
                 {
-                  "key": "warning",
-                  "title": "Warning",
+                  "key": "command",
+                  "title": "Command",
                   "widget": "text"
                 },
                 {
-                  "key": "missingAccess",
-                  "title": "Missing Access",
+                  "key": "file",
+                  "title": "File",
                   "widget": "text"
                 },
                 {
-                  "key": "completion",
-                  "title": "Completion",
-                  "widget": "object",
-                  "fields": [
-                    {
-                      "key": "inputs",
-                      "title": "Inputs",
-                      "widget": "list"
-                    },
-                    {
-                      "key": "check",
-                      "title": "Check",
-                      "widget": "object"
-                    },
-                    {
-                      "key": "retry",
-                      "title": "Retry",
-                      "widget": "object"
-                    }
-                  ]
+                  "key": "verify",
+                  "title": "Verify",
+                  "widget": "text"
                 },
                 {
-                  "key": "actionId",
-                  "title": "Action ID",
+                  "key": "host",
+                  "title": "Host",
+                  "widget": "text"
+                },
+                {
+                  "key": "runAs",
+                  "title": "Run As",
                   "widget": "text"
                 }
               ]
+            },
+            {
+              "key": "steps.unblocks",
+              "title": "Unblocks",
+              "widget": "text"
+            },
+            {
+              "key": "steps.warning",
+              "title": "Warning",
+              "widget": "text"
+            },
+            {
+              "key": "steps.missingAccess",
+              "title": "Missing Access",
+              "widget": "text"
+            },
+            {
+              "key": "steps.completion",
+              "title": "Completion",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "inputs",
+                  "title": "Inputs",
+                  "widget": "list"
+                },
+                {
+                  "key": "check",
+                  "title": "Check",
+                  "widget": "object"
+                },
+                {
+                  "key": "retry",
+                  "title": "Retry",
+                  "widget": "object"
+                }
+              ]
+            },
+            {
+              "key": "steps.actionId",
+              "title": "Action ID",
+              "widget": "text"
             }
           ]
         },
@@ -843,56 +859,49 @@
           "title": "Health",
           "fields": [
             {
-              "key": "health",
-              "title": "Health",
-              "widget": "object",
+              "key": "health.state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "health.findings",
+              "title": "Findings",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "state",
-                  "title": "State",
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "subject",
+                  "title": "Subject",
+                  "widget": "text"
+                },
+                {
+                  "key": "severity",
+                  "title": "Severity",
                   "widget": "select"
                 },
                 {
-                  "key": "findings",
-                  "title": "Findings",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "subject",
-                      "title": "Subject",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "severity",
-                      "title": "Severity",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "cause",
-                      "title": "Cause",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "remediation",
-                      "title": "Remediation",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "cause",
+                  "title": "Cause",
+                  "widget": "text"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                },
+                {
+                  "key": "remediation",
+                  "title": "Remediation",
+                  "widget": "list"
                 }
               ]
             }
@@ -1010,37 +1019,43 @@
           "key": "title",
           "title": "Title",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": false
         },
         {
           "key": "severity",
           "title": "Severity",
           "widget": "select",
-          "priority": 1
-        },
-        {
-          "key": "audience",
-          "title": "Audience",
-          "widget": "select",
-          "priority": 2
+          "priority": 1,
+          "sortable": true
         },
         {
           "key": "state",
           "title": "State",
           "widget": "select",
-          "priority": 3
+          "priority": 2,
+          "sortable": false
+        },
+        {
+          "key": "audience",
+          "title": "Audience",
+          "widget": "select",
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "actionable",
           "title": "Actionable",
           "widget": "toggle",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
-          "key": "key",
-          "title": "Key",
-          "widget": "text",
-          "priority": 5
+          "key": "createdAt",
+          "title": "Created At",
+          "widget": "timestamp",
+          "priority": 5,
+          "sortable": true
         }
       ],
       "sections": [
@@ -1121,21 +1136,14 @@
           "title": "Fix",
           "fields": [
             {
-              "key": "fix",
-              "title": "Fix",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "url",
-                  "title": "URL",
-                  "widget": "text"
-                },
-                {
-                  "key": "remediation",
-                  "title": "Remediation",
-                  "widget": "text"
-                }
-              ]
+              "key": "fix.url",
+              "title": "URL",
+              "widget": "text"
+            },
+            {
+              "key": "fix.remediation",
+              "title": "Remediation",
+              "widget": "text"
             }
           ]
         },
@@ -1344,37 +1352,43 @@
           "key": "id",
           "title": "ID",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "state",
           "title": "State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "tool",
           "title": "Tool",
           "widget": "text",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "targetSummary",
           "title": "Target Summary",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "planSummary",
           "title": "Plan Summary",
           "widget": "text",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
           "key": "decidedBy",
           "title": "Decided By",
           "widget": "text",
-          "priority": 5
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -1498,31 +1512,36 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "health.state",
           "title": "Health State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "kind",
           "title": "Kind",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": true
         },
         {
           "key": "parent",
           "title": "Parent",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "parentId",
           "title": "Parent ID",
           "widget": "text",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         }
       ],
       "sections": [
@@ -1562,56 +1581,49 @@
           "title": "Health",
           "fields": [
             {
-              "key": "health",
-              "title": "Health",
-              "widget": "object",
+              "key": "health.state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "health.findings",
+              "title": "Findings",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "state",
-                  "title": "State",
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "subject",
+                  "title": "Subject",
+                  "widget": "text"
+                },
+                {
+                  "key": "severity",
+                  "title": "Severity",
                   "widget": "select"
                 },
                 {
-                  "key": "findings",
-                  "title": "Findings",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "subject",
-                      "title": "Subject",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "severity",
-                      "title": "Severity",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "cause",
-                      "title": "Cause",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "remediation",
-                      "title": "Remediation",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "cause",
+                  "title": "Cause",
+                  "widget": "text"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                },
+                {
+                  "key": "remediation",
+                  "title": "Remediation",
+                  "widget": "list"
                 }
               ]
             }
@@ -1739,25 +1751,29 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "health.state",
           "title": "Health State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "mode",
           "title": "Mode",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "enabled",
           "title": "Enabled",
           "widget": "toggle",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         }
       ],
       "sections": [
@@ -1802,56 +1818,49 @@
           "title": "Health",
           "fields": [
             {
-              "key": "health",
-              "title": "Health",
-              "widget": "object",
+              "key": "health.state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "health.findings",
+              "title": "Findings",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "state",
-                  "title": "State",
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "subject",
+                  "title": "Subject",
+                  "widget": "text"
+                },
+                {
+                  "key": "severity",
+                  "title": "Severity",
                   "widget": "select"
                 },
                 {
-                  "key": "findings",
-                  "title": "Findings",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "subject",
-                      "title": "Subject",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "severity",
-                      "title": "Severity",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "cause",
-                      "title": "Cause",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "remediation",
-                      "title": "Remediation",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "cause",
+                  "title": "Cause",
+                  "widget": "text"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                },
+                {
+                  "key": "remediation",
+                  "title": "Remediation",
+                  "widget": "list"
                 }
               ]
             }
@@ -2011,31 +2020,36 @@
           "key": "title",
           "title": "Title",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": false
         },
         {
           "key": "health.state",
           "title": "Health State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "kind",
           "title": "Kind",
           "widget": "text",
-          "priority": 2
+          "priority": 2,
+          "sortable": true
         },
         {
           "key": "instance",
           "title": "Instance",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": true
         },
         {
           "key": "backups",
           "title": "Backups",
           "widget": "number",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         }
       ],
       "sections": [
@@ -2086,81 +2100,74 @@
           "title": "Last",
           "fields": [
             {
-              "key": "last",
-              "title": "Last",
+              "key": "last.id",
+              "title": "ID",
+              "widget": "text"
+            },
+            {
+              "key": "last.kind",
+              "title": "Kind",
+              "widget": "text"
+            },
+            {
+              "key": "last.instance",
+              "title": "Instance",
+              "widget": "text"
+            },
+            {
+              "key": "last.createdMs",
+              "title": "Created Ms",
+              "widget": "number"
+            },
+            {
+              "key": "last.path",
+              "title": "Path",
+              "widget": "text"
+            },
+            {
+              "key": "last.sizeBytes",
+              "title": "Size Bytes",
+              "widget": "bytes"
+            },
+            {
+              "key": "last.fileCount",
+              "title": "File Count",
+              "widget": "number"
+            },
+            {
+              "key": "last.checksum",
+              "title": "Checksum",
+              "widget": "text"
+            },
+            {
+              "key": "last.payloadDigest",
+              "title": "Payload Digest",
+              "widget": "text"
+            },
+            {
+              "key": "last.note",
+              "title": "Note",
+              "widget": "text"
+            },
+            {
+              "key": "last.system",
+              "title": "System",
+              "widget": "text"
+            },
+            {
+              "key": "last.writer",
+              "title": "Writer",
               "widget": "object",
               "fields": [
                 {
-                  "key": "id",
-                  "title": "ID",
+                  "key": "host",
+                  "title": "Host",
                   "widget": "text"
                 },
                 {
-                  "key": "kind",
-                  "title": "Kind",
+                  "key": "machineId",
+                  "title": "Machine ID",
                   "widget": "text"
-                },
-                {
-                  "key": "instance",
-                  "title": "Instance",
-                  "widget": "text"
-                },
-                {
-                  "key": "createdMs",
-                  "title": "Created Ms",
-                  "widget": "number"
-                },
-                {
-                  "key": "path",
-                  "title": "Path",
-                  "widget": "text"
-                },
-                {
-                  "key": "sizeBytes",
-                  "title": "Size Bytes",
-                  "widget": "number"
-                },
-                {
-                  "key": "fileCount",
-                  "title": "File Count",
-                  "widget": "number"
-                },
-                {
-                  "key": "checksum",
-                  "title": "Checksum",
-                  "widget": "text"
-                },
-                {
-                  "key": "payloadDigest",
-                  "title": "Payload Digest",
-                  "widget": "text"
-                },
-                {
-                  "key": "note",
-                  "title": "Note",
-                  "widget": "text"
-                },
-                {
-                  "key": "system",
-                  "title": "System",
-                  "widget": "text"
-                },
-                {
-                  "key": "writer",
-                  "title": "Writer",
-                  "widget": "object",
-                  "fields": [
-                    {
-                      "key": "host",
-                      "title": "Host",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "machineId",
-                      "title": "Machine ID",
-                      "widget": "text"
-                    }
-                  ]
                 }
               ]
             }
@@ -2171,56 +2178,49 @@
           "title": "Health",
           "fields": [
             {
-              "key": "health",
-              "title": "Health",
-              "widget": "object",
+              "key": "health.state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "health.findings",
+              "title": "Findings",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "state",
-                  "title": "State",
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "subject",
+                  "title": "Subject",
+                  "widget": "text"
+                },
+                {
+                  "key": "severity",
+                  "title": "Severity",
                   "widget": "select"
                 },
                 {
-                  "key": "findings",
-                  "title": "Findings",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "subject",
-                      "title": "Subject",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "severity",
-                      "title": "Severity",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "cause",
-                      "title": "Cause",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "remediation",
-                      "title": "Remediation",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "cause",
+                  "title": "Cause",
+                  "widget": "text"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                },
+                {
+                  "key": "remediation",
+                  "title": "Remediation",
+                  "widget": "list"
                 }
               ]
             }
@@ -2286,37 +2286,43 @@
               "key": "id",
               "title": "ID",
               "widget": "text",
-              "priority": 0
+              "priority": 0,
+              "sortable": false
             },
             {
               "key": "kind",
               "title": "Kind",
               "widget": "text",
-              "priority": 1
+              "priority": 1,
+              "sortable": false
             },
             {
               "key": "instance",
               "title": "Instance",
               "widget": "text",
-              "priority": 2
+              "priority": 2,
+              "sortable": false
             },
             {
               "key": "createdMs",
               "title": "Created Ms",
               "widget": "number",
-              "priority": 3
+              "priority": 3,
+              "sortable": false
             },
             {
               "key": "path",
               "title": "Path",
               "widget": "text",
-              "priority": 4
+              "priority": 4,
+              "sortable": false
             },
             {
               "key": "sizeBytes",
               "title": "Size Bytes",
-              "widget": "number",
-              "priority": 5
+              "widget": "bytes",
+              "priority": 5,
+              "sortable": false
             }
           ],
           "sections": []
@@ -2350,37 +2356,22 @@
           "key": "id",
           "title": "ID",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "kind",
           "title": "Kind",
           "widget": "select",
-          "priority": 1
-        },
-        {
-          "key": "certPath",
-          "title": "Cert Path",
-          "widget": "text",
-          "priority": 2
-        },
-        {
-          "key": "serverCertPath",
-          "title": "Server Cert Path",
-          "widget": "text",
-          "priority": 3
-        },
-        {
-          "key": "keyPath",
-          "title": "Key Path",
-          "widget": "text",
-          "priority": 4
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "capability",
           "title": "Capability",
           "widget": "text",
-          "priority": 5
+          "priority": 2,
+          "sortable": false
         }
       ],
       "sections": [
@@ -2490,37 +2481,43 @@
           "key": "id",
           "title": "ID",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "privileged",
           "title": "Privileged",
           "widget": "toggle",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "host",
           "title": "Host",
           "widget": "text",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "image",
           "title": "Image",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "runAs",
           "title": "Run As",
           "widget": "text",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
           "key": "cacheRoot",
           "title": "Cache Root",
           "widget": "text",
-          "priority": 5
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -2711,7 +2708,7 @@
       "resource": "dev",
       "path": "/v1/dev",
       "label": "Dev",
-      "plural": "Devs",
+      "plural": "Dev",
       "description": "The isolated dev overlay on this system: a daemon built from a working checkout on its own home and port, beside the untouched prod daemon.",
       "icon": "dev",
       "nav": false,
@@ -2724,37 +2721,43 @@
           "key": "running",
           "title": "Running",
           "widget": "toggle",
-          "priority": 0
+          "priority": 0,
+          "sortable": false
         },
         {
           "key": "dirty",
           "title": "Dirty",
           "widget": "toggle",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "checkout",
           "title": "Checkout",
           "widget": "text",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "devHome",
           "title": "Dev Home",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "httpPort",
           "title": "Http Port",
           "widget": "number",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
           "key": "pid",
           "title": "Pid",
           "widget": "number",
-          "priority": 5
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -2865,37 +2868,43 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "kind",
           "title": "Kind",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": true
         },
         {
           "key": "manufacturer",
           "title": "Manufacturer",
           "widget": "text",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "model",
           "title": "Model",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "mac",
           "title": "MAC",
           "widget": "text",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
           "key": "ip",
           "title": "IP",
           "widget": "text",
-          "priority": 5
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -3033,7 +3042,7 @@
       "resource": "disk-guard",
       "path": "/v1/disk-guard",
       "label": "Disk Guard",
-      "plural": "Disk Guards",
+      "plural": "Disk Guard",
       "description": "The disk guard settings in effect on this system: free-space thresholds, cleanup, log rotation and the CI cache roots, budget and prune.",
       "icon": "disk-guard",
       "nav": true,
@@ -3046,19 +3055,22 @@
           "key": "config.autoCleanup",
           "title": "Config Auto Cleanup",
           "widget": "toggle",
-          "priority": 0
+          "priority": 0,
+          "sortable": false
         },
         {
           "key": "scope",
           "title": "Scope",
           "widget": "text",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "warning",
           "title": "Warning",
           "widget": "text",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         }
       ],
       "sections": [
@@ -3083,121 +3095,114 @@
           "title": "Config",
           "fields": [
             {
-              "key": "config",
-              "title": "Config",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "warnFreePct",
-                  "title": "Warn Free Pct",
-                  "widget": "number"
-                },
-                {
-                  "key": "warnFreeGb",
-                  "title": "Warn Free Gb",
-                  "widget": "number"
-                },
-                {
-                  "key": "critFreePct",
-                  "title": "Crit Free Pct",
-                  "widget": "number"
-                },
-                {
-                  "key": "critFreeGb",
-                  "title": "Crit Free Gb",
-                  "widget": "number"
-                },
-                {
-                  "key": "devRoots",
-                  "title": "Dev Roots",
-                  "widget": "list"
-                },
-                {
-                  "key": "idleDays",
-                  "title": "Idle Days",
-                  "widget": "number"
-                },
-                {
-                  "key": "ciCache",
-                  "title": "CI Cache",
-                  "widget": "text"
-                },
-                {
-                  "key": "ciCacheRoots",
-                  "title": "CI Cache Roots",
-                  "widget": "list"
-                },
-                {
-                  "key": "ciCacheBudgetGb",
-                  "title": "CI Cache Budget Gb",
-                  "widget": "number"
-                },
-                {
-                  "key": "sccacheDir",
-                  "title": "Sccache Dir",
-                  "widget": "text"
-                },
-                {
-                  "key": "sccacheBudgetGb",
-                  "title": "Sccache Budget Gb",
-                  "widget": "number"
-                },
-                {
-                  "key": "autoCleanup",
-                  "title": "Auto Cleanup",
-                  "widget": "toggle"
-                },
-                {
-                  "key": "ciCacheAutoPrune",
-                  "title": "CI Cache Auto Prune",
-                  "widget": "toggle"
-                },
-                {
-                  "key": "containerLogMaxMb",
-                  "title": "Container Log Max Mb",
-                  "widget": "number"
-                },
-                {
-                  "key": "logMaxSizeMb",
-                  "title": "Log Max Size Mb",
-                  "widget": "number"
-                },
-                {
-                  "key": "logMaxFiles",
-                  "title": "Log Max Files",
-                  "widget": "number"
-                },
-                {
-                  "key": "journalMaxMb",
-                  "title": "Journal Max Mb",
-                  "widget": "number"
-                },
-                {
-                  "key": "unrotatedMinMb",
-                  "title": "Unrotated Min Mb",
-                  "widget": "number"
-                },
-                {
-                  "key": "appLogMaxMb",
-                  "title": "App Log Max Mb",
-                  "widget": "number"
-                },
-                {
-                  "key": "actCacheMaxAgeHours",
-                  "title": "Act Cache Max Age Hours",
-                  "widget": "number"
-                },
-                {
-                  "key": "fillHorizonHours",
-                  "title": "Fill Horizon Hours",
-                  "widget": "number"
-                },
-                {
-                  "key": "autoLogRepair",
-                  "title": "Auto Log Repair",
-                  "widget": "toggle"
-                }
-              ]
+              "key": "config.warnFreePct",
+              "title": "Warn Free Pct",
+              "widget": "number"
+            },
+            {
+              "key": "config.warnFreeGb",
+              "title": "Warn Free Gb",
+              "widget": "number"
+            },
+            {
+              "key": "config.critFreePct",
+              "title": "Crit Free Pct",
+              "widget": "number"
+            },
+            {
+              "key": "config.critFreeGb",
+              "title": "Crit Free Gb",
+              "widget": "number"
+            },
+            {
+              "key": "config.devRoots",
+              "title": "Dev Roots",
+              "widget": "list"
+            },
+            {
+              "key": "config.idleDays",
+              "title": "Idle Days",
+              "widget": "number"
+            },
+            {
+              "key": "config.ciCache",
+              "title": "CI Cache",
+              "widget": "text"
+            },
+            {
+              "key": "config.ciCacheRoots",
+              "title": "CI Cache Roots",
+              "widget": "list"
+            },
+            {
+              "key": "config.ciCacheBudgetGb",
+              "title": "CI Cache Budget Gb",
+              "widget": "number"
+            },
+            {
+              "key": "config.sccacheDir",
+              "title": "Sccache Dir",
+              "widget": "text"
+            },
+            {
+              "key": "config.sccacheBudgetGb",
+              "title": "Sccache Budget Gb",
+              "widget": "number"
+            },
+            {
+              "key": "config.autoCleanup",
+              "title": "Auto Cleanup",
+              "widget": "toggle"
+            },
+            {
+              "key": "config.ciCacheAutoPrune",
+              "title": "CI Cache Auto Prune",
+              "widget": "toggle"
+            },
+            {
+              "key": "config.containerLogMaxMb",
+              "title": "Container Log Max Mb",
+              "widget": "number"
+            },
+            {
+              "key": "config.logMaxSizeMb",
+              "title": "Log Max Size Mb",
+              "widget": "number"
+            },
+            {
+              "key": "config.logMaxFiles",
+              "title": "Log Max Files",
+              "widget": "number"
+            },
+            {
+              "key": "config.journalMaxMb",
+              "title": "Journal Max Mb",
+              "widget": "number"
+            },
+            {
+              "key": "config.unrotatedMinMb",
+              "title": "Unrotated Min Mb",
+              "widget": "number"
+            },
+            {
+              "key": "config.appLogMaxMb",
+              "title": "App Log Max Mb",
+              "widget": "number"
+            },
+            {
+              "key": "config.actCacheMaxAgeHours",
+              "title": "Act Cache Max Age Hours",
+              "widget": "number"
+            },
+            {
+              "key": "config.fillHorizonHours",
+              "title": "Fill Horizon Hours",
+              "widget": "number"
+            },
+            {
+              "key": "config.autoLogRepair",
+              "title": "Auto Log Repair",
+              "widget": "toggle"
             }
           ]
         }
@@ -3468,19 +3473,22 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": false
         },
         {
           "key": "level",
           "title": "Level",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "updatedAt",
           "title": "Updated At",
-          "widget": "text",
-          "priority": 2
+          "widget": "timestamp",
+          "priority": 2,
+          "sortable": true
         }
       ],
       "sections": [
@@ -3510,46 +3518,39 @@
           "title": "Policy",
           "fields": [
             {
-              "key": "policy",
-              "title": "Policy",
-              "widget": "object",
+              "key": "policy.requiredRuntime",
+              "title": "Required Runtime",
+              "widget": "select"
+            },
+            {
+              "key": "policy.extraCapabilities",
+              "title": "Extra Capabilities",
+              "widget": "list"
+            },
+            {
+              "key": "policy.writableHostPaths",
+              "title": "Writable Host Paths",
+              "widget": "list"
+            },
+            {
+              "key": "policy.justifications",
+              "title": "Justifications",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "requiredRuntime",
-                  "title": "Required Runtime",
+                  "key": "workload",
+                  "title": "Workload",
+                  "widget": "text"
+                },
+                {
+                  "key": "allowance",
+                  "title": "Allowance",
                   "widget": "select"
                 },
                 {
-                  "key": "extraCapabilities",
-                  "title": "Extra Capabilities",
-                  "widget": "list"
-                },
-                {
-                  "key": "writableHostPaths",
-                  "title": "Writable Host Paths",
-                  "widget": "list"
-                },
-                {
-                  "key": "justifications",
-                  "title": "Justifications",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "workload",
-                      "title": "Workload",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "allowance",
-                      "title": "Allowance",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "reason",
-                      "title": "Reason",
-                      "widget": "text"
-                    }
-                  ]
+                  "key": "reason",
+                  "title": "Reason",
+                  "widget": "text"
                 }
               ]
             }
@@ -3562,7 +3563,7 @@
             {
               "key": "updatedAt",
               "title": "Updated At",
-              "widget": "text"
+              "widget": "timestamp"
             }
           ]
         }
@@ -3702,31 +3703,36 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "enabled",
           "title": "Enabled",
           "widget": "toggle",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "plugin",
           "title": "Plugin",
           "widget": "text",
-          "priority": 2
+          "priority": 2,
+          "sortable": true
         },
         {
           "key": "createdAt",
           "title": "Created At",
           "widget": "timestamp",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "updatedAt",
           "title": "Updated At",
           "widget": "timestamp",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         }
       ],
       "sections": [
@@ -3902,31 +3908,22 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "state",
           "title": "State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "health",
           "title": "Health",
           "widget": "select",
-          "priority": 2
-        },
-        {
-          "key": "caFp",
-          "title": "CA FP",
-          "widget": "text",
-          "priority": 3
-        },
-        {
-          "key": "linkId",
-          "title": "Link ID",
-          "widget": "text",
-          "priority": 4
+          "priority": 2,
+          "sortable": false
         }
       ],
       "sections": [
@@ -4156,19 +4153,22 @@
               "key": "grantor",
               "title": "Grantor",
               "widget": "text",
-              "priority": 0
+              "priority": 0,
+              "sortable": false
             },
             {
               "key": "grantee",
               "title": "Grantee",
               "widget": "text",
-              "priority": 1
+              "priority": 1,
+              "sortable": false
             },
             {
               "key": "issuedAt",
               "title": "Issued At",
               "widget": "timestamp",
-              "priority": 2
+              "priority": 2,
+              "sortable": false
             }
           ],
           "sections": []
@@ -4203,37 +4203,43 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "health.state",
           "title": "Health State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "provider",
           "title": "Provider",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": true
         },
         {
           "key": "isDefault",
           "title": "Is Default",
           "widget": "toggle",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "enabled",
           "title": "Enabled",
           "widget": "toggle",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
           "key": "endpoint",
           "title": "Endpoint",
           "widget": "text",
-          "priority": 5
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -4288,56 +4294,49 @@
           "title": "Health",
           "fields": [
             {
-              "key": "health",
-              "title": "Health",
-              "widget": "object",
+              "key": "health.state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "health.findings",
+              "title": "Findings",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "state",
-                  "title": "State",
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "subject",
+                  "title": "Subject",
+                  "widget": "text"
+                },
+                {
+                  "key": "severity",
+                  "title": "Severity",
                   "widget": "select"
                 },
                 {
-                  "key": "findings",
-                  "title": "Findings",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "subject",
-                      "title": "Subject",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "severity",
-                      "title": "Severity",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "cause",
-                      "title": "Cause",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "remediation",
-                      "title": "Remediation",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "cause",
+                  "title": "Cause",
+                  "widget": "text"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                },
+                {
+                  "key": "remediation",
+                  "title": "Remediation",
+                  "widget": "list"
                 }
               ]
             }
@@ -4350,7 +4349,7 @@
             {
               "key": "createdAt",
               "title": "Created At",
-              "widget": "text"
+              "widget": "timestamp"
             }
           ]
         }
@@ -4522,37 +4521,43 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "health.state",
           "title": "Health State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "observed",
           "title": "Observed",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "shareName",
           "title": "Share Name",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "enabled",
           "title": "Enabled",
           "widget": "toggle",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
           "key": "host",
           "title": "Host",
           "widget": "text",
-          "priority": 5
+          "priority": 5,
+          "sortable": true
         }
       ],
       "sections": [
@@ -4623,63 +4628,56 @@
           "title": "Remount Policy",
           "fields": [
             {
-              "key": "remountPolicy",
-              "title": "Remount Policy",
+              "key": "remountPolicy.aggression",
+              "title": "Aggression",
+              "widget": "select"
+            },
+            {
+              "key": "remountPolicy.failover",
+              "title": "Failover",
               "widget": "object",
               "fields": [
                 {
-                  "key": "aggression",
-                  "title": "Aggression",
+                  "key": "enabled",
+                  "title": "Enabled",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "return_to_primary",
+                  "title": "Return To Primary",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "confirm_ticks",
+                  "title": "Confirm Ticks",
+                  "widget": "number"
+                },
+                {
+                  "key": "probe",
+                  "title": "Probe",
+                  "widget": "select"
+                }
+              ]
+            },
+            {
+              "key": "remountPolicy.drain",
+              "title": "Drain",
+              "widget": "object",
+              "fields": [
+                {
+                  "key": "enabled",
+                  "title": "Enabled",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "mode",
+                  "title": "Mode",
                   "widget": "select"
                 },
                 {
-                  "key": "failover",
-                  "title": "Failover",
-                  "widget": "object",
-                  "fields": [
-                    {
-                      "key": "enabled",
-                      "title": "Enabled",
-                      "widget": "toggle"
-                    },
-                    {
-                      "key": "return_to_primary",
-                      "title": "Return To Primary",
-                      "widget": "toggle"
-                    },
-                    {
-                      "key": "confirm_ticks",
-                      "title": "Confirm Ticks",
-                      "widget": "number"
-                    },
-                    {
-                      "key": "probe",
-                      "title": "Probe",
-                      "widget": "select"
-                    }
-                  ]
-                },
-                {
-                  "key": "drain",
-                  "title": "Drain",
-                  "widget": "object",
-                  "fields": [
-                    {
-                      "key": "enabled",
-                      "title": "Enabled",
-                      "widget": "toggle"
-                    },
-                    {
-                      "key": "mode",
-                      "title": "Mode",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "settle_secs",
-                      "title": "Settle Secs",
-                      "widget": "number"
-                    }
-                  ]
+                  "key": "settle_secs",
+                  "title": "Settle Secs",
+                  "widget": "number"
                 }
               ]
             }
@@ -4690,56 +4688,49 @@
           "title": "Health",
           "fields": [
             {
-              "key": "health",
-              "title": "Health",
-              "widget": "object",
+              "key": "health.state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "health.findings",
+              "title": "Findings",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "state",
-                  "title": "State",
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "subject",
+                  "title": "Subject",
+                  "widget": "text"
+                },
+                {
+                  "key": "severity",
+                  "title": "Severity",
                   "widget": "select"
                 },
                 {
-                  "key": "findings",
-                  "title": "Findings",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "subject",
-                      "title": "Subject",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "severity",
-                      "title": "Severity",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "cause",
-                      "title": "Cause",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "remediation",
-                      "title": "Remediation",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "cause",
+                  "title": "Cause",
+                  "widget": "text"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                },
+                {
+                  "key": "remediation",
+                  "title": "Remediation",
+                  "widget": "list"
                 }
               ]
             }
@@ -5123,25 +5114,29 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "health.state",
           "title": "Health State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "vlan",
           "title": "VLAN",
           "widget": "number",
-          "priority": 2
+          "priority": 2,
+          "sortable": true
         },
         {
           "key": "subnet",
           "title": "Subnet",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         }
       ],
       "sections": [
@@ -5176,16 +5171,9 @@
           "title": "Wifi",
           "fields": [
             {
-              "key": "wifi",
-              "title": "Wifi",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "ssid",
-                  "title": "Ssid",
-                  "widget": "text"
-                }
-              ]
+              "key": "wifi.ssid",
+              "title": "Ssid",
+              "widget": "text"
             }
           ]
         },
@@ -5194,56 +5182,49 @@
           "title": "Health",
           "fields": [
             {
-              "key": "health",
-              "title": "Health",
-              "widget": "object",
+              "key": "health.state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "health.findings",
+              "title": "Findings",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "state",
-                  "title": "State",
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "subject",
+                  "title": "Subject",
+                  "widget": "text"
+                },
+                {
+                  "key": "severity",
+                  "title": "Severity",
                   "widget": "select"
                 },
                 {
-                  "key": "findings",
-                  "title": "Findings",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "subject",
-                      "title": "Subject",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "severity",
-                      "title": "Severity",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "cause",
-                      "title": "Cause",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "remediation",
-                      "title": "Remediation",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "cause",
+                  "title": "Cause",
+                  "widget": "text"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                },
+                {
+                  "key": "remediation",
+                  "title": "Remediation",
+                  "widget": "list"
                 }
               ]
             }
@@ -5401,37 +5382,43 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "status",
           "title": "Status",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "sideloaded",
           "title": "Sideloaded",
           "widget": "toggle",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "enabled",
           "title": "Enabled",
           "widget": "toggle",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "installedVersion",
           "title": "Installed Version",
           "widget": "text",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
           "key": "toolCount",
           "title": "Tool Count",
           "widget": "number",
-          "priority": 5
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -5491,21 +5478,14 @@
           "title": "Load Error",
           "fields": [
             {
-              "key": "loadError",
-              "title": "Load Error",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "reason",
-                  "title": "Reason",
-                  "widget": "select"
-                },
-                {
-                  "key": "message",
-                  "title": "Message",
-                  "widget": "text"
-                }
-              ]
+              "key": "loadError.reason",
+              "title": "Reason",
+              "widget": "select"
+            },
+            {
+              "key": "loadError.message",
+              "title": "Message",
+              "widget": "text"
             }
           ]
         },
@@ -5514,46 +5494,39 @@
           "title": "Remedy",
           "fields": [
             {
-              "key": "remedy",
-              "title": "Remedy",
-              "widget": "object",
+              "key": "remedy.id",
+              "title": "ID",
+              "widget": "text"
+            },
+            {
+              "key": "remedy.title",
+              "title": "Title",
+              "widget": "text"
+            },
+            {
+              "key": "remedy.cause",
+              "title": "Cause",
+              "widget": "text"
+            },
+            {
+              "key": "remedy.actions",
+              "title": "Actions",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "id",
-                  "title": "ID",
+                  "key": "tool",
+                  "title": "Tool",
                   "widget": "text"
                 },
                 {
-                  "key": "title",
-                  "title": "Title",
+                  "key": "args",
+                  "title": "Args",
                   "widget": "text"
                 },
                 {
-                  "key": "cause",
-                  "title": "Cause",
-                  "widget": "text"
-                },
-                {
-                  "key": "actions",
-                  "title": "Actions",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "tool",
-                      "title": "Tool",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "args",
-                      "title": "Args",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "type",
-                      "title": "Type",
-                      "widget": "select"
-                    }
-                  ]
+                  "key": "type",
+                  "title": "Type",
+                  "widget": "select"
                 }
               ]
             }
@@ -5807,25 +5780,29 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "access",
           "title": "Access",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "active",
           "title": "Active",
           "widget": "toggle",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "ownerUserId",
           "title": "Owner User ID",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         }
       ],
       "sections": [
@@ -5944,31 +5921,36 @@
           "key": "tag",
           "title": "Tag",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "stage",
           "title": "Stage",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "host",
           "title": "Host",
           "widget": "text",
-          "priority": 2
+          "priority": 2,
+          "sortable": true
         },
         {
           "key": "repoUrl",
           "title": "Repo URL",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "assets",
           "title": "Assets",
           "widget": "number",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         }
       ],
       "sections": [
@@ -6094,37 +6076,43 @@
           "key": "target",
           "title": "Target",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "health.state",
           "title": "Health State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "fqdn",
           "title": "Fqdn",
           "widget": "text",
-          "priority": 2
+          "priority": 2,
+          "sortable": true
         },
         {
           "key": "lan",
           "title": "Lan",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "tailnet",
           "title": "Tailnet",
           "widget": "text",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
           "key": "public",
           "title": "Public",
           "widget": "text",
-          "priority": 5
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -6169,21 +6157,14 @@
           "title": "Proxy",
           "fields": [
             {
-              "key": "proxy",
-              "title": "Proxy",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "scheme",
-                  "title": "Scheme",
-                  "widget": "text"
-                },
-                {
-                  "key": "port",
-                  "title": "Port",
-                  "widget": "number"
-                }
-              ]
+              "key": "proxy.scheme",
+              "title": "Scheme",
+              "widget": "text"
+            },
+            {
+              "key": "proxy.port",
+              "title": "Port",
+              "widget": "number"
             }
           ]
         },
@@ -6192,56 +6173,49 @@
           "title": "Health",
           "fields": [
             {
-              "key": "health",
-              "title": "Health",
-              "widget": "object",
+              "key": "health.state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "health.findings",
+              "title": "Findings",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "state",
-                  "title": "State",
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "subject",
+                  "title": "Subject",
+                  "widget": "text"
+                },
+                {
+                  "key": "severity",
+                  "title": "Severity",
                   "widget": "select"
                 },
                 {
-                  "key": "findings",
-                  "title": "Findings",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "subject",
-                      "title": "Subject",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "severity",
-                      "title": "Severity",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "cause",
-                      "title": "Cause",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "remediation",
-                      "title": "Remediation",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "cause",
+                  "title": "Cause",
+                  "widget": "text"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                },
+                {
+                  "key": "remediation",
+                  "title": "Remediation",
+                  "widget": "list"
                 }
               ]
             }
@@ -6431,19 +6405,22 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "health.state",
           "title": "Health State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "kind",
           "title": "Kind",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": true
         }
       ],
       "sections": [
@@ -6473,26 +6450,19 @@
           "title": "From",
           "fields": [
             {
-              "key": "from",
-              "title": "From",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "kind",
-                  "title": "Kind",
-                  "widget": "select"
-                },
-                {
-                  "key": "name",
-                  "title": "Name",
-                  "widget": "text"
-                },
-                {
-                  "key": "id",
-                  "title": "ID",
-                  "widget": "text"
-                }
-              ]
+              "key": "from.kind",
+              "title": "Kind",
+              "widget": "select"
+            },
+            {
+              "key": "from.name",
+              "title": "Name",
+              "widget": "text"
+            },
+            {
+              "key": "from.id",
+              "title": "ID",
+              "widget": "text"
             }
           ]
         },
@@ -6501,26 +6471,19 @@
           "title": "To",
           "fields": [
             {
-              "key": "to",
-              "title": "To",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "kind",
-                  "title": "Kind",
-                  "widget": "select"
-                },
-                {
-                  "key": "name",
-                  "title": "Name",
-                  "widget": "text"
-                },
-                {
-                  "key": "id",
-                  "title": "ID",
-                  "widget": "text"
-                }
-              ]
+              "key": "to.kind",
+              "title": "Kind",
+              "widget": "select"
+            },
+            {
+              "key": "to.name",
+              "title": "Name",
+              "widget": "text"
+            },
+            {
+              "key": "to.id",
+              "title": "ID",
+              "widget": "text"
             }
           ]
         },
@@ -6540,56 +6503,49 @@
           "title": "Health",
           "fields": [
             {
-              "key": "health",
-              "title": "Health",
-              "widget": "object",
+              "key": "health.state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "health.findings",
+              "title": "Findings",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "state",
-                  "title": "State",
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "subject",
+                  "title": "Subject",
+                  "widget": "text"
+                },
+                {
+                  "key": "severity",
+                  "title": "Severity",
                   "widget": "select"
                 },
                 {
-                  "key": "findings",
-                  "title": "Findings",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "subject",
-                      "title": "Subject",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "severity",
-                      "title": "Severity",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "cause",
-                      "title": "Cause",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "remediation",
-                      "title": "Remediation",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "cause",
+                  "title": "Cause",
+                  "widget": "text"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                },
+                {
+                  "key": "remediation",
+                  "title": "Remediation",
+                  "widget": "list"
                 }
               ]
             }
@@ -6885,38 +6841,44 @@
           "key": "id",
           "title": "ID",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "isolated",
           "title": "Isolated",
           "widget": "toggle",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "vault",
           "title": "Vault",
           "widget": "text",
-          "priority": 2
+          "priority": 2,
+          "sortable": true
         },
         {
           "key": "backend",
           "title": "Backend",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "systemId",
           "title": "System ID",
           "widget": "text",
           "priority": 4,
+          "sortable": true,
           "reference": "systems"
         },
         {
           "key": "declaredAt",
           "title": "Declared At",
-          "widget": "text",
-          "priority": 5
+          "widget": "timestamp",
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -6959,7 +6921,7 @@
             {
               "key": "declaredAt",
               "title": "Declared At",
-              "widget": "text"
+              "widget": "timestamp"
             }
           ]
         }
@@ -7031,25 +6993,29 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "source",
           "title": "Source",
           "widget": "text",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "path",
           "title": "Path",
           "widget": "text",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "updatedAt",
           "title": "Updated At",
           "widget": "timestamp",
-          "priority": 3
+          "priority": 3,
+          "sortable": true
         }
       ],
       "sections": [
@@ -7471,37 +7437,43 @@
           "key": "username",
           "title": "Username",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": false
         },
         {
           "key": "kind",
           "title": "Kind",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "role",
           "title": "Role",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "secondFactorEnrollment",
           "title": "Second Factor Enrollment",
           "widget": "select",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "theme",
           "title": "Theme",
           "widget": "select",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
           "key": "clientVerified",
           "title": "Client Verified",
           "widget": "toggle",
-          "priority": 5
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -7577,76 +7549,69 @@
           "title": "Challenge",
           "fields": [
             {
-              "key": "challenge",
-              "title": "Challenge",
+              "key": "challenge.ceremony",
+              "title": "Ceremony",
+              "widget": "text"
+            },
+            {
+              "key": "challenge.options",
+              "title": "Options",
               "widget": "object",
               "fields": [
                 {
-                  "key": "ceremony",
-                  "title": "Ceremony",
+                  "key": "challenge",
+                  "title": "Challenge",
                   "widget": "text"
                 },
                 {
-                  "key": "options",
-                  "title": "Options",
-                  "widget": "object",
-                  "fields": [
-                    {
-                      "key": "challenge",
-                      "title": "Challenge",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "timeout",
-                      "title": "Timeout",
-                      "widget": "number"
-                    },
-                    {
-                      "key": "userVerification",
-                      "title": "User Verification",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "rp",
-                      "title": "Rp",
-                      "widget": "object"
-                    },
-                    {
-                      "key": "rpId",
-                      "title": "Rp ID",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "user",
-                      "title": "User",
-                      "widget": "object"
-                    },
-                    {
-                      "key": "pubKeyCredParams",
-                      "title": "Pub Key Cred Params",
-                      "widget": "list"
-                    },
-                    {
-                      "key": "authenticatorSelection",
-                      "title": "Authenticator Selection",
-                      "widget": "object"
-                    },
-                    {
-                      "key": "attestation",
-                      "title": "Attestation",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "excludeCredentials",
-                      "title": "Exclude Credentials",
-                      "widget": "list"
-                    },
-                    {
-                      "key": "allowCredentials",
-                      "title": "Allow Credentials",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "timeout",
+                  "title": "Timeout",
+                  "widget": "number"
+                },
+                {
+                  "key": "userVerification",
+                  "title": "User Verification",
+                  "widget": "select"
+                },
+                {
+                  "key": "rp",
+                  "title": "Rp",
+                  "widget": "object"
+                },
+                {
+                  "key": "rpId",
+                  "title": "Rp ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "user",
+                  "title": "User",
+                  "widget": "object"
+                },
+                {
+                  "key": "pubKeyCredParams",
+                  "title": "Pub Key Cred Params",
+                  "widget": "list"
+                },
+                {
+                  "key": "authenticatorSelection",
+                  "title": "Authenticator Selection",
+                  "widget": "object"
+                },
+                {
+                  "key": "attestation",
+                  "title": "Attestation",
+                  "widget": "select"
+                },
+                {
+                  "key": "excludeCredentials",
+                  "title": "Exclude Credentials",
+                  "widget": "list"
+                },
+                {
+                  "key": "allowCredentials",
+                  "title": "Allow Credentials",
+                  "widget": "list"
                 }
               ]
             }
@@ -7657,36 +7622,29 @@
           "title": "Approval",
           "fields": [
             {
-              "key": "approval",
-              "title": "Approval",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "url",
-                  "title": "URL",
-                  "widget": "text"
-                },
-                {
-                  "key": "code",
-                  "title": "Code",
-                  "widget": "text"
-                },
-                {
-                  "key": "pollSecret",
-                  "title": "Poll Secret",
-                  "widget": "text"
-                },
-                {
-                  "key": "client",
-                  "title": "Client",
-                  "widget": "select"
-                },
-                {
-                  "key": "expiresAt",
-                  "title": "Expires At",
-                  "widget": "text"
-                }
-              ]
+              "key": "approval.url",
+              "title": "URL",
+              "widget": "text"
+            },
+            {
+              "key": "approval.code",
+              "title": "Code",
+              "widget": "text"
+            },
+            {
+              "key": "approval.pollSecret",
+              "title": "Poll Secret",
+              "widget": "text"
+            },
+            {
+              "key": "approval.client",
+              "title": "Client",
+              "widget": "select"
+            },
+            {
+              "key": "approval.expiresAt",
+              "title": "Expires At",
+              "widget": "timestamp"
             }
           ]
         },
@@ -7757,21 +7715,14 @@
           "title": "Fresh",
           "fields": [
             {
-              "key": "fresh",
-              "title": "Fresh",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "stepUp",
-                  "title": "Step Up",
-                  "widget": "toggle"
-                },
-                {
-                  "key": "secondFactor",
-                  "title": "Second Factor",
-                  "widget": "toggle"
-                }
-              ]
+              "key": "fresh.stepUp",
+              "title": "Step Up",
+              "widget": "toggle"
+            },
+            {
+              "key": "fresh.secondFactor",
+              "title": "Second Factor",
+              "widget": "toggle"
             }
           ]
         },
@@ -7782,7 +7733,7 @@
             {
               "key": "expiresAt",
               "title": "Expires At",
-              "widget": "text"
+              "widget": "timestamp"
             }
           ]
         }
@@ -8227,37 +8178,43 @@
           "key": "timezone",
           "title": "Timezone",
           "widget": "select",
-          "priority": 0
+          "priority": 0,
+          "sortable": false
         },
         {
           "key": "channel",
           "title": "Channel",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "secondFactorPolicy",
           "title": "Second Factor Policy",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "autoUpdate",
           "title": "Auto Update",
           "widget": "toggle",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "trustedProxies",
           "title": "Trusted Proxies",
           "widget": "text",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
           "key": "webauthnOrigin",
           "title": "Webauthn Origin",
           "widget": "text",
-          "priority": 5
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -8325,68 +8282,61 @@
           "title": "Config Repo",
           "fields": [
             {
-              "key": "configRepo",
-              "title": "Config Repo",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "url",
-                  "title": "URL",
-                  "widget": "text"
-                },
-                {
-                  "key": "branch",
-                  "title": "Branch",
-                  "widget": "text"
-                },
-                {
-                  "key": "checkout",
-                  "title": "Checkout",
-                  "widget": "text"
-                },
-                {
-                  "key": "credential",
-                  "title": "Credential",
-                  "widget": "text",
-                  "reference": "secrets"
-                },
-                {
-                  "key": "credentialUsername",
-                  "title": "Credential Username",
-                  "widget": "text"
-                },
-                {
-                  "key": "webhookSecret",
-                  "title": "Webhook Secret",
-                  "widget": "text",
-                  "reference": "secrets"
-                },
-                {
-                  "key": "pollIntervalSecs",
-                  "title": "Poll Interval Secs",
-                  "widget": "number"
-                },
-                {
-                  "key": "allowedSigners",
-                  "title": "Allowed Signers",
-                  "widget": "text"
-                },
-                {
-                  "key": "revocationFile",
-                  "title": "Revocation File",
-                  "widget": "text"
-                },
-                {
-                  "key": "knownHosts",
-                  "title": "Known Hosts",
-                  "widget": "text"
-                },
-                {
-                  "key": "requireSigned",
-                  "title": "Require Signed",
-                  "widget": "toggle"
-                }
-              ]
+              "key": "configRepo.url",
+              "title": "URL",
+              "widget": "text"
+            },
+            {
+              "key": "configRepo.branch",
+              "title": "Branch",
+              "widget": "text"
+            },
+            {
+              "key": "configRepo.checkout",
+              "title": "Checkout",
+              "widget": "text"
+            },
+            {
+              "key": "configRepo.credential",
+              "title": "Credential",
+              "widget": "text",
+              "reference": "secrets"
+            },
+            {
+              "key": "configRepo.credentialUsername",
+              "title": "Credential Username",
+              "widget": "text"
+            },
+            {
+              "key": "configRepo.webhookSecret",
+              "title": "Webhook Secret",
+              "widget": "text",
+              "reference": "secrets"
+            },
+            {
+              "key": "configRepo.pollIntervalSecs",
+              "title": "Poll Interval Secs",
+              "widget": "number"
+            },
+            {
+              "key": "configRepo.allowedSigners",
+              "title": "Allowed Signers",
+              "widget": "text"
+            },
+            {
+              "key": "configRepo.revocationFile",
+              "title": "Revocation File",
+              "widget": "text"
+            },
+            {
+              "key": "configRepo.knownHosts",
+              "title": "Known Hosts",
+              "widget": "text"
+            },
+            {
+              "key": "configRepo.requireSigned",
+              "title": "Require Signed",
+              "widget": "toggle"
             }
           ]
         },
@@ -8698,37 +8648,43 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "health.state",
           "title": "Health State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "exported",
           "title": "Exported",
           "widget": "toggle",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "enabled",
           "title": "Enabled",
           "widget": "toggle",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "backend",
           "title": "Backend",
           "widget": "text",
-          "priority": 4
+          "priority": 4,
+          "sortable": true
         },
         {
           "key": "fstype",
           "title": "Fstype",
           "widget": "text",
-          "priority": 5
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -8917,56 +8873,49 @@
           "title": "Health",
           "fields": [
             {
-              "key": "health",
-              "title": "Health",
-              "widget": "object",
+              "key": "health.state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "health.findings",
+              "title": "Findings",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "state",
-                  "title": "State",
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "subject",
+                  "title": "Subject",
+                  "widget": "text"
+                },
+                {
+                  "key": "severity",
+                  "title": "Severity",
                   "widget": "select"
                 },
                 {
-                  "key": "findings",
-                  "title": "Findings",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "subject",
-                      "title": "Subject",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "severity",
-                      "title": "Severity",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "cause",
-                      "title": "Cause",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "remediation",
-                      "title": "Remediation",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "cause",
+                  "title": "Cause",
+                  "widget": "text"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                },
+                {
+                  "key": "remediation",
+                  "title": "Remediation",
+                  "widget": "list"
                 }
               ]
             }
@@ -9399,7 +9348,7 @@
       "resource": "signup",
       "path": "/v1/signup",
       "label": "Signup",
-      "plural": "Signups",
+      "plural": "Signup",
       "description": "Whether a sign-up is open to this caller, and why.",
       "icon": "signup",
       "nav": false,
@@ -9412,19 +9361,22 @@
           "key": "allowed",
           "title": "Allowed",
           "widget": "toggle",
-          "priority": 0
+          "priority": 0,
+          "sortable": false
         },
         {
           "key": "reason",
           "title": "Reason",
           "widget": "text",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "inviter",
           "title": "Inviter",
           "widget": "text",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         }
       ],
       "sections": [
@@ -9476,37 +9428,43 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "health.state",
           "title": "Health State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "kind",
           "title": "Kind",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "endpoint",
           "title": "Endpoint",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "totalBytes",
           "title": "Total Bytes",
-          "widget": "number",
-          "priority": 4
+          "widget": "bytes",
+          "priority": 4,
+          "sortable": false
         },
         {
           "key": "usedBytes",
           "title": "Used Bytes",
-          "widget": "number",
-          "priority": 5
+          "widget": "bytes",
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -9537,17 +9495,17 @@
             {
               "key": "totalBytes",
               "title": "Total Bytes",
-              "widget": "number"
+              "widget": "bytes"
             },
             {
               "key": "usedBytes",
               "title": "Used Bytes",
-              "widget": "number"
+              "widget": "bytes"
             },
             {
               "key": "availableBytes",
               "title": "Available Bytes",
-              "widget": "number"
+              "widget": "bytes"
             }
           ]
         },
@@ -9579,17 +9537,17 @@
                 {
                   "key": "totalBytes",
                   "title": "Total Bytes",
-                  "widget": "number"
+                  "widget": "bytes"
                 },
                 {
                   "key": "usedBytes",
                   "title": "Used Bytes",
-                  "widget": "number"
+                  "widget": "bytes"
                 },
                 {
                   "key": "availableBytes",
                   "title": "Available Bytes",
-                  "widget": "number"
+                  "widget": "bytes"
                 }
               ]
             }
@@ -9600,56 +9558,49 @@
           "title": "Health",
           "fields": [
             {
-              "key": "health",
-              "title": "Health",
-              "widget": "object",
+              "key": "health.state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "health.findings",
+              "title": "Findings",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "state",
-                  "title": "State",
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "subject",
+                  "title": "Subject",
+                  "widget": "text"
+                },
+                {
+                  "key": "severity",
+                  "title": "Severity",
                   "widget": "select"
                 },
                 {
-                  "key": "findings",
-                  "title": "Findings",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "subject",
-                      "title": "Subject",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "severity",
-                      "title": "Severity",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "cause",
-                      "title": "Cause",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "remediation",
-                      "title": "Remediation",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "cause",
+                  "title": "Cause",
+                  "widget": "text"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                },
+                {
+                  "key": "remediation",
+                  "title": "Remediation",
+                  "widget": "list"
                 }
               ]
             }
@@ -9697,37 +9648,43 @@
           "key": "label",
           "title": "Label",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "state",
           "title": "State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
-          "key": "remediation",
-          "title": "Remediation",
-          "widget": "select",
-          "priority": 2
+          "key": "version",
+          "title": "Version",
+          "widget": "text",
+          "priority": 2,
+          "sortable": false
         },
         {
           "key": "update_available",
           "title": "Update Available",
           "widget": "toggle",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "running",
           "title": "Running",
           "widget": "toggle",
-          "priority": 4
+          "priority": 4,
+          "sortable": false
         },
         {
-          "key": "origin",
-          "title": "Origin",
-          "widget": "text",
-          "priority": 5
+          "key": "last_seen_at",
+          "title": "Last Seen At",
+          "widget": "timestamp",
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -9880,58 +9837,83 @@
           "title": "System",
           "fields": [
             {
-              "key": "system",
-              "title": "System",
-              "widget": "object",
+              "key": "system.hostname",
+              "title": "Hostname",
+              "widget": "text"
+            },
+            {
+              "key": "system.fqdn",
+              "title": "Fqdn",
+              "widget": "text"
+            },
+            {
+              "key": "system.system_type",
+              "title": "System Type",
+              "widget": "text"
+            },
+            {
+              "key": "system.system_type_label",
+              "title": "System Type Label",
+              "widget": "text"
+            },
+            {
+              "key": "system.cluster",
+              "title": "Cluster",
+              "widget": "text"
+            },
+            {
+              "key": "system.virtualization",
+              "title": "Virtualization",
+              "widget": "text"
+            },
+            {
+              "key": "system.parent_peer_id",
+              "title": "Parent Peer ID",
+              "widget": "text"
+            },
+            {
+              "key": "system.parent_kind",
+              "title": "Parent Kind",
+              "widget": "text"
+            },
+            {
+              "key": "system.primary_ipv4",
+              "title": "Primary Ipv4",
+              "widget": "text"
+            },
+            {
+              "key": "system.primary_ipv6",
+              "title": "Primary Ipv6",
+              "widget": "text"
+            },
+            {
+              "key": "system.macs",
+              "title": "Macs",
+              "widget": "list"
+            },
+            {
+              "key": "system.claims",
+              "title": "Claims",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "hostname",
-                  "title": "Hostname",
+                  "key": "kind",
+                  "title": "Kind",
                   "widget": "text"
                 },
                 {
-                  "key": "fqdn",
-                  "title": "Fqdn",
+                  "key": "id",
+                  "title": "ID",
                   "widget": "text"
                 },
                 {
-                  "key": "system_type",
-                  "title": "System Type",
+                  "key": "uuid",
+                  "title": "UUID",
                   "widget": "text"
                 },
                 {
-                  "key": "system_type_label",
-                  "title": "System Type Label",
-                  "widget": "text"
-                },
-                {
-                  "key": "cluster",
-                  "title": "Cluster",
-                  "widget": "text"
-                },
-                {
-                  "key": "virtualization",
-                  "title": "Virtualization",
-                  "widget": "text"
-                },
-                {
-                  "key": "parent_peer_id",
-                  "title": "Parent Peer ID",
-                  "widget": "text"
-                },
-                {
-                  "key": "parent_kind",
-                  "title": "Parent Kind",
-                  "widget": "text"
-                },
-                {
-                  "key": "primary_ipv4",
-                  "title": "Primary Ipv4",
-                  "widget": "text"
-                },
-                {
-                  "key": "primary_ipv6",
-                  "title": "Primary Ipv6",
+                  "key": "name",
+                  "title": "Name",
                   "widget": "text"
                 },
                 {
@@ -9940,91 +9922,59 @@
                   "widget": "list"
                 },
                 {
-                  "key": "claims",
-                  "title": "Claims",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "id",
-                      "title": "ID",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "uuid",
-                      "title": "UUID",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "name",
-                      "title": "Name",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "macs",
-                      "title": "Macs",
-                      "widget": "list"
-                    },
-                    {
-                      "key": "provider",
-                      "title": "Provider",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "provider_instance",
-                      "title": "Provider Instance",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "runs_on",
-                      "title": "Runs On",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "endpoints",
-                      "title": "Endpoints",
-                      "widget": "list"
-                    },
-                    {
-                      "key": "routes",
-                      "title": "Routes",
-                      "widget": "list"
-                    },
-                    {
-                      "key": "image",
-                      "title": "Image",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "labels",
-                      "title": "Labels",
-                      "widget": "object"
-                    },
-                    {
-                      "key": "service_role",
-                      "title": "Service Role",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "service_identity",
-                      "title": "Service Identity",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "stack_uuid",
-                      "title": "Stack UUID",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "state",
-                      "title": "State",
-                      "widget": "text"
-                    }
-                  ]
+                  "key": "provider",
+                  "title": "Provider",
+                  "widget": "text"
+                },
+                {
+                  "key": "provider_instance",
+                  "title": "Provider Instance",
+                  "widget": "text"
+                },
+                {
+                  "key": "runs_on",
+                  "title": "Runs On",
+                  "widget": "text"
+                },
+                {
+                  "key": "endpoints",
+                  "title": "Endpoints",
+                  "widget": "list"
+                },
+                {
+                  "key": "routes",
+                  "title": "Routes",
+                  "widget": "list"
+                },
+                {
+                  "key": "image",
+                  "title": "Image",
+                  "widget": "text"
+                },
+                {
+                  "key": "labels",
+                  "title": "Labels",
+                  "widget": "object"
+                },
+                {
+                  "key": "service_role",
+                  "title": "Service Role",
+                  "widget": "text"
+                },
+                {
+                  "key": "service_identity",
+                  "title": "Service Identity",
+                  "widget": "text"
+                },
+                {
+                  "key": "stack_uuid",
+                  "title": "Stack UUID",
+                  "widget": "text"
+                },
+                {
+                  "key": "state",
+                  "title": "State",
+                  "widget": "text"
                 }
               ]
             }
@@ -10063,7 +10013,7 @@
                 {
                   "key": "published_at",
                   "title": "Published At",
-                  "widget": "text"
+                  "widget": "timestamp"
                 }
               ]
             }
@@ -10074,31 +10024,24 @@
           "title": "Disk",
           "fields": [
             {
-              "key": "disk",
-              "title": "Disk",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "path",
-                  "title": "Path",
-                  "widget": "text"
-                },
-                {
-                  "key": "used_pct",
-                  "title": "Used Pct",
-                  "widget": "number"
-                },
-                {
-                  "key": "tone",
-                  "title": "Tone",
-                  "widget": "select"
-                },
-                {
-                  "key": "avail_gb",
-                  "title": "Avail Gb",
-                  "widget": "number"
-                }
-              ]
+              "key": "disk.path",
+              "title": "Path",
+              "widget": "text"
+            },
+            {
+              "key": "disk.used_pct",
+              "title": "Used Pct",
+              "widget": "number"
+            },
+            {
+              "key": "disk.tone",
+              "title": "Tone",
+              "widget": "select"
+            },
+            {
+              "key": "disk.avail_gb",
+              "title": "Avail Gb",
+              "widget": "number"
             }
           ]
         },
@@ -10118,41 +10061,34 @@
           "title": "Last Roll",
           "fields": [
             {
-              "key": "last_roll",
-              "title": "Last Roll",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "record",
-                  "title": "Record",
-                  "widget": "text"
-                },
-                {
-                  "key": "ageSecs",
-                  "title": "Age Secs",
-                  "widget": "number"
-                },
-                {
-                  "key": "dryRun",
-                  "title": "Dry Run",
-                  "widget": "toggle"
-                },
-                {
-                  "key": "updated",
-                  "title": "Updated",
-                  "widget": "number"
-                },
-                {
-                  "key": "failed",
-                  "title": "Failed",
-                  "widget": "number"
-                },
-                {
-                  "key": "skipped",
-                  "title": "Skipped",
-                  "widget": "number"
-                }
-              ]
+              "key": "last_roll.record",
+              "title": "Record",
+              "widget": "text"
+            },
+            {
+              "key": "last_roll.ageSecs",
+              "title": "Age Secs",
+              "widget": "number"
+            },
+            {
+              "key": "last_roll.dryRun",
+              "title": "Dry Run",
+              "widget": "toggle"
+            },
+            {
+              "key": "last_roll.updated",
+              "title": "Updated",
+              "widget": "number"
+            },
+            {
+              "key": "last_roll.failed",
+              "title": "Failed",
+              "widget": "number"
+            },
+            {
+              "key": "last_roll.skipped",
+              "title": "Skipped",
+              "widget": "number"
             }
           ]
         },
@@ -10161,165 +10097,158 @@
           "title": "Transport",
           "fields": [
             {
-              "key": "transport",
-              "title": "Transport",
-              "widget": "object",
+              "key": "transport.listener",
+              "title": "Listener",
+              "widget": "select"
+            },
+            {
+              "key": "transport.boundRoutes",
+              "title": "Bound Routes",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "listener",
-                  "title": "Listener",
-                  "widget": "select"
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
                 },
                 {
-                  "key": "boundRoutes",
-                  "title": "Bound Routes",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "id",
-                      "title": "ID",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "scheme",
-                      "title": "Scheme",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "value",
-                      "title": "Value",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "port",
-                      "title": "Port",
-                      "widget": "number"
-                    },
-                    {
-                      "key": "path",
-                      "title": "Path",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "enabled",
-                      "title": "Enabled",
-                      "widget": "toggle"
-                    },
-                    {
-                      "key": "register",
-                      "title": "Register",
-                      "widget": "toggle"
-                    },
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kindLabel",
-                      "title": "Kind Label",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "lastSeenAt",
-                      "title": "Last Seen At",
-                      "widget": "timestamp"
-                    }
-                  ]
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
                 },
                 {
-                  "key": "dialableRoutes",
-                  "title": "Dialable Routes",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "id",
-                      "title": "ID",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "scheme",
-                      "title": "Scheme",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "value",
-                      "title": "Value",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "port",
-                      "title": "Port",
-                      "widget": "number"
-                    },
-                    {
-                      "key": "path",
-                      "title": "Path",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "enabled",
-                      "title": "Enabled",
-                      "widget": "toggle"
-                    },
-                    {
-                      "key": "register",
-                      "title": "Register",
-                      "widget": "toggle"
-                    },
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kindLabel",
-                      "title": "Kind Label",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "lastSeenAt",
-                      "title": "Last Seen At",
-                      "widget": "timestamp"
-                    }
-                  ]
+                  "key": "scheme",
+                  "title": "Scheme",
+                  "widget": "text"
                 },
                 {
-                  "key": "joinOpen",
-                  "title": "Join Open",
-                  "widget": "toggle"
+                  "key": "value",
+                  "title": "Value",
+                  "widget": "text"
                 },
                 {
-                  "key": "admittedPeers",
-                  "title": "Admitted Peers",
+                  "key": "port",
+                  "title": "Port",
                   "widget": "number"
                 },
                 {
-                  "key": "firewall",
-                  "title": "Firewall",
-                  "widget": "select"
+                  "key": "path",
+                  "title": "Path",
+                  "widget": "text"
                 },
                 {
-                  "key": "mdns",
-                  "title": "Mdns",
+                  "key": "enabled",
+                  "title": "Enabled",
                   "widget": "toggle"
                 },
                 {
-                  "key": "meshRoutes",
-                  "title": "Mesh Routes",
-                  "widget": "list"
+                  "key": "register",
+                  "title": "Register",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kindLabel",
+                  "title": "Kind Label",
+                  "widget": "text"
+                },
+                {
+                  "key": "lastSeenAt",
+                  "title": "Last Seen At",
+                  "widget": "timestamp"
                 }
               ]
+            },
+            {
+              "key": "transport.dialableRoutes",
+              "title": "Dialable Routes",
+              "widget": "list",
+              "fields": [
+                {
+                  "key": "id",
+                  "title": "ID",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "scheme",
+                  "title": "Scheme",
+                  "widget": "text"
+                },
+                {
+                  "key": "value",
+                  "title": "Value",
+                  "widget": "text"
+                },
+                {
+                  "key": "port",
+                  "title": "Port",
+                  "widget": "number"
+                },
+                {
+                  "key": "path",
+                  "title": "Path",
+                  "widget": "text"
+                },
+                {
+                  "key": "enabled",
+                  "title": "Enabled",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "register",
+                  "title": "Register",
+                  "widget": "toggle"
+                },
+                {
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kindLabel",
+                  "title": "Kind Label",
+                  "widget": "text"
+                },
+                {
+                  "key": "lastSeenAt",
+                  "title": "Last Seen At",
+                  "widget": "timestamp"
+                }
+              ]
+            },
+            {
+              "key": "transport.joinOpen",
+              "title": "Join Open",
+              "widget": "toggle"
+            },
+            {
+              "key": "transport.admittedPeers",
+              "title": "Admitted Peers",
+              "widget": "number"
+            },
+            {
+              "key": "transport.firewall",
+              "title": "Firewall",
+              "widget": "select"
+            },
+            {
+              "key": "transport.mdns",
+              "title": "Mdns",
+              "widget": "toggle"
+            },
+            {
+              "key": "transport.meshRoutes",
+              "title": "Mesh Routes",
+              "widget": "list"
             }
           ]
         },
@@ -10328,26 +10257,19 @@
           "title": "Cert",
           "fields": [
             {
-              "key": "cert",
-              "title": "Cert",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "serial",
-                  "title": "Serial",
-                  "widget": "text"
-                },
-                {
-                  "key": "not_after",
-                  "title": "Not After",
-                  "widget": "timestamp"
-                },
-                {
-                  "key": "next_renewal_at",
-                  "title": "Next Renewal At",
-                  "widget": "timestamp"
-                }
-              ]
+              "key": "cert.serial",
+              "title": "Serial",
+              "widget": "text"
+            },
+            {
+              "key": "cert.not_after",
+              "title": "Not After",
+              "widget": "timestamp"
+            },
+            {
+              "key": "cert.next_renewal_at",
+              "title": "Next Renewal At",
+              "widget": "timestamp"
             }
           ]
         },
@@ -12077,37 +11999,43 @@
               "key": "hostname",
               "title": "Hostname",
               "widget": "text",
-              "priority": 0
+              "priority": 0,
+              "sortable": false
             },
             {
               "key": "can_invite",
               "title": "Can Invite",
               "widget": "toggle",
-              "priority": 1
+              "priority": 1,
+              "sortable": false
             },
             {
               "key": "pubkey_fp",
               "title": "Pubkey FP",
               "widget": "text",
-              "priority": 2
+              "priority": 2,
+              "sortable": false
             },
             {
               "key": "addr",
               "title": "Addr",
               "widget": "text",
-              "priority": 3
+              "priority": 3,
+              "sortable": false
             },
             {
               "key": "port",
               "title": "Port",
               "widget": "number",
-              "priority": 4
+              "priority": 4,
+              "sortable": false
             },
             {
               "key": "discovery_state",
               "title": "Discovery State",
               "widget": "text",
-              "priority": 5
+              "priority": 5,
+              "sortable": false
             }
           ],
           "sections": []
@@ -12125,37 +12053,43 @@
               "key": "direction",
               "title": "Direction",
               "widget": "text",
-              "priority": 0
+              "priority": 0,
+              "sortable": false
             },
             {
               "key": "peer_pubkey_fp",
               "title": "Peer Pubkey FP",
               "widget": "text",
-              "priority": 1
+              "priority": 1,
+              "sortable": false
             },
             {
               "key": "peer_hostname",
               "title": "Peer Hostname",
               "widget": "text",
-              "priority": 2
+              "priority": 2,
+              "sortable": false
             },
             {
               "key": "peer_addr",
               "title": "Peer Addr",
               "widget": "text",
-              "priority": 3
+              "priority": 3,
+              "sortable": false
             },
             {
               "key": "peer_port",
               "title": "Peer Port",
               "widget": "number",
-              "priority": 4
+              "priority": 4,
+              "sortable": false
             },
             {
               "key": "ttl_secs",
               "title": "TTL Secs",
               "widget": "number",
-              "priority": 5
+              "priority": 5,
+              "sortable": false
             }
           ],
           "sections": []
@@ -12174,13 +12108,15 @@
               "key": "supported",
               "title": "Supported",
               "widget": "toggle",
-              "priority": 0
+              "priority": 0,
+              "sortable": false
             },
             {
               "key": "wolUnreadableReason",
               "title": "WOL Unreadable Reason",
               "widget": "text",
-              "priority": 1
+              "priority": 1,
+              "sortable": false
             }
           ],
           "sections": []
@@ -12199,37 +12135,43 @@
               "key": "hostname",
               "title": "Hostname",
               "widget": "text",
-              "priority": 0
+              "priority": 0,
+              "sortable": false
             },
             {
               "key": "local",
               "title": "Local",
               "widget": "toggle",
-              "priority": 1
+              "priority": 1,
+              "sortable": false
             },
             {
               "key": "reachable",
               "title": "Reachable",
               "widget": "toggle",
-              "priority": 2
+              "priority": 2,
+              "sortable": false
             },
             {
               "key": "update_available",
               "title": "Update Available",
               "widget": "toggle",
-              "priority": 3
+              "priority": 3,
+              "sortable": false
             },
             {
               "key": "asleep",
               "title": "Asleep",
               "widget": "toggle",
-              "priority": 4
+              "priority": 4,
+              "sortable": false
             },
             {
               "key": "addr",
               "title": "Addr",
               "widget": "text",
-              "priority": 5
+              "priority": 5,
+              "sortable": false
             }
           ],
           "sections": []
@@ -12248,37 +12190,43 @@
               "key": "name",
               "title": "Name",
               "widget": "text",
-              "priority": 0
+              "priority": 0,
+              "sortable": false
             },
             {
               "key": "lastRunOk",
               "title": "Last Run Ok",
               "widget": "toggle",
-              "priority": 1
+              "priority": 1,
+              "sortable": false
             },
             {
               "key": "job",
               "title": "Job",
               "widget": "text",
-              "priority": 2
+              "priority": 2,
+              "sortable": false
             },
             {
               "key": "cron",
               "title": "Cron",
               "widget": "text",
-              "priority": 3
+              "priority": 3,
+              "sortable": false
             },
             {
               "key": "nextRun",
               "title": "Next Run",
               "widget": "text",
-              "priority": 4
+              "priority": 4,
+              "sortable": false
             },
             {
               "key": "lastRunStarted",
               "title": "Last Run Started",
               "widget": "text",
-              "priority": 5
+              "priority": 5,
+              "sortable": false
             }
           ],
           "sections": []
@@ -12297,37 +12245,43 @@
               "key": "display_name",
               "title": "Display Name",
               "widget": "text",
-              "priority": 0
+              "priority": 0,
+              "sortable": false
             },
             {
               "key": "is_local",
               "title": "Is Local",
               "widget": "toggle",
-              "priority": 1
+              "priority": 1,
+              "sortable": false
             },
             {
               "key": "stale",
               "title": "Stale",
               "widget": "toggle",
-              "priority": 2
+              "priority": 2,
+              "sortable": false
             },
             {
               "key": "version",
               "title": "Version",
               "widget": "text",
-              "priority": 3
+              "priority": 3,
+              "sortable": false
             },
             {
               "key": "target",
               "title": "Target",
               "widget": "text",
-              "priority": 4
+              "priority": 4,
+              "sortable": false
             },
             {
               "key": "frontend",
               "title": "Frontend",
               "widget": "text",
-              "priority": 5
+              "priority": 5,
+              "sortable": false
             }
           ],
           "sections": []
@@ -12362,31 +12316,36 @@
           "key": "title",
           "title": "Title",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "health.state",
           "title": "Health State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "mediaType",
           "title": "Media Type",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": true
         },
         {
           "key": "wanted",
           "title": "Wanted",
           "widget": "select",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "year",
           "title": "Year",
           "widget": "number",
-          "priority": 4
+          "priority": 4,
+          "sortable": true
         }
       ],
       "sections": [
@@ -12449,21 +12408,14 @@
           "title": "Series",
           "fields": [
             {
-              "key": "series",
-              "title": "Series",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "name",
-                  "title": "Name",
-                  "widget": "text"
-                },
-                {
-                  "key": "sequence",
-                  "title": "Sequence",
-                  "widget": "text"
-                }
-              ]
+              "key": "series.name",
+              "title": "Name",
+              "widget": "text"
+            },
+            {
+              "key": "series.sequence",
+              "title": "Sequence",
+              "widget": "text"
             }
           ]
         },
@@ -12605,56 +12557,49 @@
           "title": "Health",
           "fields": [
             {
-              "key": "health",
-              "title": "Health",
-              "widget": "object",
+              "key": "health.state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "health.findings",
+              "title": "Findings",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "state",
-                  "title": "State",
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "subject",
+                  "title": "Subject",
+                  "widget": "text"
+                },
+                {
+                  "key": "severity",
+                  "title": "Severity",
                   "widget": "select"
                 },
                 {
-                  "key": "findings",
-                  "title": "Findings",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "subject",
-                      "title": "Subject",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "severity",
-                      "title": "Severity",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "cause",
-                      "title": "Cause",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "remediation",
-                      "title": "Remediation",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "cause",
+                  "title": "Cause",
+                  "widget": "text"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                },
+                {
+                  "key": "remediation",
+                  "title": "Remediation",
+                  "widget": "list"
                 }
               ]
             }
@@ -12909,37 +12854,44 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "status",
           "title": "Status",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": true
         },
         {
           "key": "kind",
           "title": "Kind",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": true
         },
         {
           "key": "findings",
           "title": "Findings",
           "widget": "number",
-          "priority": 3
+          "priority": 3,
+          "sortable": true
         },
         {
           "key": "system",
           "title": "System",
           "widget": "text",
-          "priority": 4
+          "priority": 4,
+          "sortable": false,
+          "reference": "systems"
         },
         {
           "key": "vlan",
           "title": "VLAN",
           "widget": "number",
-          "priority": 5
+          "priority": 5,
+          "sortable": false
         }
       ],
       "sections": [
@@ -12975,7 +12927,8 @@
             {
               "key": "system",
               "title": "System",
-              "widget": "text"
+              "widget": "text",
+              "reference": "systems"
             },
             {
               "key": "vlan",
@@ -13000,21 +12953,14 @@
           "title": "Link",
           "fields": [
             {
-              "key": "link",
-              "title": "Link",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "resource",
-                  "title": "Resource",
-                  "widget": "select"
-                },
-                {
-                  "key": "id",
-                  "title": "ID",
-                  "widget": "text"
-                }
-              ]
+              "key": "link.resource",
+              "title": "Resource",
+              "widget": "select"
+            },
+            {
+              "key": "link.id",
+              "title": "ID",
+              "widget": "text"
             }
           ]
         },
@@ -13083,31 +13029,36 @@
           "key": "username",
           "title": "Username",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "state",
           "title": "State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": true
         },
         {
           "key": "role",
           "title": "Role",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": true
         },
         {
           "key": "email",
           "title": "Email",
           "widget": "text",
-          "priority": 3
+          "priority": 3,
+          "sortable": false
         },
         {
           "key": "createdAt",
           "title": "Created At",
-          "widget": "text",
-          "priority": 4
+          "widget": "timestamp",
+          "priority": 4,
+          "sortable": true
         }
       ],
       "sections": [
@@ -13169,17 +13120,17 @@
                 {
                   "key": "createdAt",
                   "title": "Created At",
-                  "widget": "text"
+                  "widget": "timestamp"
                 },
                 {
                   "key": "lastUsedAt",
                   "title": "Last Used At",
-                  "widget": "text"
+                  "widget": "timestamp"
                 },
                 {
                   "key": "expiresAt",
                   "title": "Expires At",
-                  "widget": "text"
+                  "widget": "timestamp"
                 },
                 {
                   "key": "canMutate",
@@ -13224,63 +13175,56 @@
           "title": "Invite",
           "fields": [
             {
-              "key": "invite",
-              "title": "Invite",
+              "key": "invite.invitedBy",
+              "title": "Invited By",
+              "widget": "text"
+            },
+            {
+              "key": "invite.note",
+              "title": "Note",
+              "widget": "text"
+            },
+            {
+              "key": "invite.sendTo",
+              "title": "Send To",
+              "widget": "text"
+            },
+            {
+              "key": "invite.deviceAccess",
+              "title": "Device Access",
               "widget": "object",
               "fields": [
                 {
-                  "key": "invitedBy",
-                  "title": "Invited By",
+                  "key": "provider",
+                  "title": "Provider",
                   "widget": "text"
                 },
                 {
-                  "key": "note",
-                  "title": "Note",
-                  "widget": "text"
-                },
-                {
-                  "key": "sendTo",
-                  "title": "Send To",
-                  "widget": "text"
-                },
-                {
-                  "key": "deviceAccess",
-                  "title": "Device Access",
-                  "widget": "object",
-                  "fields": [
-                    {
-                      "key": "provider",
-                      "title": "Provider",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "tags",
-                      "title": "Tags",
-                      "widget": "list"
-                    }
-                  ]
-                },
-                {
-                  "key": "uses",
-                  "title": "Uses",
-                  "widget": "number"
-                },
-                {
-                  "key": "maxUses",
-                  "title": "Max Uses",
-                  "widget": "number"
-                },
-                {
-                  "key": "expiresAt",
-                  "title": "Expires At",
-                  "widget": "text"
-                },
-                {
-                  "key": "link",
-                  "title": "Link",
-                  "widget": "secret"
+                  "key": "tags",
+                  "title": "Tags",
+                  "widget": "list"
                 }
               ]
+            },
+            {
+              "key": "invite.uses",
+              "title": "Uses",
+              "widget": "number"
+            },
+            {
+              "key": "invite.maxUses",
+              "title": "Max Uses",
+              "widget": "number"
+            },
+            {
+              "key": "invite.expiresAt",
+              "title": "Expires At",
+              "widget": "timestamp"
+            },
+            {
+              "key": "invite.link",
+              "title": "Link",
+              "widget": "secret"
             }
           ]
         },
@@ -13289,26 +13233,19 @@
           "title": "Provisioning",
           "fields": [
             {
-              "key": "provisioning",
-              "title": "Provisioning",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "identity",
-                  "title": "Identity",
-                  "widget": "text"
-                },
-                {
-                  "key": "passkeySetupUrl",
-                  "title": "Passkey Setup URL",
-                  "widget": "text"
-                },
-                {
-                  "key": "deviceAccess",
-                  "title": "Device Access",
-                  "widget": "text"
-                }
-              ]
+              "key": "provisioning.identity",
+              "title": "Identity",
+              "widget": "text"
+            },
+            {
+              "key": "provisioning.passkeySetupUrl",
+              "title": "Passkey Setup URL",
+              "widget": "text"
+            },
+            {
+              "key": "provisioning.deviceAccess",
+              "title": "Device Access",
+              "widget": "text"
             }
           ]
         },
@@ -13319,7 +13256,7 @@
             {
               "key": "createdAt",
               "title": "Created At",
-              "widget": "text"
+              "widget": "timestamp"
             }
           ]
         }
@@ -13931,31 +13868,36 @@
               "key": "name",
               "title": "Name",
               "widget": "text",
-              "priority": 0
+              "priority": 0,
+              "sortable": false
             },
             {
               "key": "backedUp",
               "title": "Backed Up",
               "widget": "toggle",
-              "priority": 1
+              "priority": 1,
+              "sortable": false
             },
             {
               "key": "suspect",
               "title": "Suspect",
               "widget": "toggle",
-              "priority": 2
+              "priority": 2,
+              "sortable": false
             },
             {
               "key": "createdAt",
               "title": "Created At",
-              "widget": "text",
-              "priority": 3
+              "widget": "timestamp",
+              "priority": 3,
+              "sortable": false
             },
             {
               "key": "lastUsedAt",
               "title": "Last Used At",
-              "widget": "text",
-              "priority": 4
+              "widget": "timestamp",
+              "priority": 4,
+              "sortable": false
             }
           ],
           "sections": []
@@ -13989,37 +13931,36 @@
           "key": "name",
           "title": "Name",
           "widget": "text",
-          "priority": 0
+          "priority": 0,
+          "sortable": true
         },
         {
           "key": "state",
           "title": "State",
           "widget": "select",
-          "priority": 1
+          "priority": 1,
+          "sortable": false
         },
         {
           "key": "kind",
           "title": "Kind",
           "widget": "select",
-          "priority": 2
+          "priority": 2,
+          "sortable": true
         },
         {
-          "key": "channel",
-          "title": "Channel",
-          "widget": "select",
-          "priority": 3
+          "key": "parent",
+          "title": "Parent",
+          "widget": "text",
+          "priority": 3,
+          "sortable": false
         },
         {
-          "key": "timezone",
-          "title": "Timezone",
-          "widget": "select",
-          "priority": 4
-        },
-        {
-          "key": "effectiveChannel",
-          "title": "Effective Channel",
-          "widget": "select",
-          "priority": 5
+          "key": "versioned.version",
+          "title": "Versioned Version",
+          "widget": "text",
+          "priority": 4,
+          "sortable": false
         }
       ],
       "sections": [
@@ -14105,31 +14046,24 @@
           "title": "Versioned",
           "fields": [
             {
-              "key": "versioned",
-              "title": "Versioned",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "version",
-                  "title": "Version",
-                  "widget": "text"
-                },
-                {
-                  "key": "available",
-                  "title": "Available",
-                  "widget": "text"
-                },
-                {
-                  "key": "channel",
-                  "title": "Channel",
-                  "widget": "select"
-                },
-                {
-                  "key": "pin",
-                  "title": "Pin",
-                  "widget": "text"
-                }
-              ]
+              "key": "versioned.version",
+              "title": "Version",
+              "widget": "text"
+            },
+            {
+              "key": "versioned.available",
+              "title": "Available",
+              "widget": "text"
+            },
+            {
+              "key": "versioned.channel",
+              "title": "Channel",
+              "widget": "select"
+            },
+            {
+              "key": "versioned.pin",
+              "title": "Pin",
+              "widget": "text"
             }
           ]
         },
@@ -14138,56 +14072,49 @@
           "title": "Health",
           "fields": [
             {
-              "key": "health",
-              "title": "Health",
-              "widget": "object",
+              "key": "health.state",
+              "title": "State",
+              "widget": "select"
+            },
+            {
+              "key": "health.findings",
+              "title": "Findings",
+              "widget": "list",
               "fields": [
                 {
-                  "key": "state",
-                  "title": "State",
+                  "key": "source",
+                  "title": "Source",
+                  "widget": "text"
+                },
+                {
+                  "key": "kind",
+                  "title": "Kind",
+                  "widget": "text"
+                },
+                {
+                  "key": "subject",
+                  "title": "Subject",
+                  "widget": "text"
+                },
+                {
+                  "key": "severity",
+                  "title": "Severity",
                   "widget": "select"
                 },
                 {
-                  "key": "findings",
-                  "title": "Findings",
-                  "widget": "list",
-                  "fields": [
-                    {
-                      "key": "source",
-                      "title": "Source",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "kind",
-                      "title": "Kind",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "subject",
-                      "title": "Subject",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "severity",
-                      "title": "Severity",
-                      "widget": "select"
-                    },
-                    {
-                      "key": "cause",
-                      "title": "Cause",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "detail",
-                      "title": "Detail",
-                      "widget": "text"
-                    },
-                    {
-                      "key": "remediation",
-                      "title": "Remediation",
-                      "widget": "list"
-                    }
-                  ]
+                  "key": "cause",
+                  "title": "Cause",
+                  "widget": "text"
+                },
+                {
+                  "key": "detail",
+                  "title": "Detail",
+                  "widget": "text"
+                },
+                {
+                  "key": "remediation",
+                  "title": "Remediation",
+                  "widget": "list"
                 }
               ]
             }
@@ -14301,7 +14228,7 @@
                 {
                   "key": "sizeBytes",
                   "title": "Size Bytes",
-                  "widget": "number"
+                  "widget": "bytes"
                 }
               ]
             }
@@ -14312,21 +14239,14 @@
           "title": "Hardware",
           "fields": [
             {
-              "key": "hardware",
-              "title": "Hardware",
-              "widget": "object",
-              "fields": [
-                {
-                  "key": "cpus",
-                  "title": "Cpus",
-                  "widget": "number"
-                },
-                {
-                  "key": "memoryBytes",
-                  "title": "Memory Bytes",
-                  "widget": "number"
-                }
-              ]
+              "key": "hardware.cpus",
+              "title": "Cpus",
+              "widget": "number"
+            },
+            {
+              "key": "hardware.memoryBytes",
+              "title": "Memory Bytes",
+              "widget": "bytes"
             }
           ]
         },
@@ -14656,31 +14576,36 @@
               "key": "source",
               "title": "Source",
               "widget": "select",
-              "priority": 0
+              "priority": 0,
+              "sortable": false
             },
             {
               "key": "level",
               "title": "Level",
               "widget": "text",
-              "priority": 1
+              "priority": 1,
+              "sortable": false
             },
             {
               "key": "unit",
               "title": "Unit",
               "widget": "text",
-              "priority": 2
+              "priority": 2,
+              "sortable": false
             },
             {
               "key": "text",
               "title": "Text",
               "widget": "text",
-              "priority": 3
+              "priority": 3,
+              "sortable": false
             },
             {
               "key": "at",
               "title": "At",
               "widget": "timestamp",
-              "priority": 4
+              "priority": 4,
+              "sortable": false
             }
           ],
           "sections": []

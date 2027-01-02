@@ -105,7 +105,6 @@ Read sessions.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string` | yes | Always `current`. |
 
 #### Response 200 (`OrcaSession`)
 
@@ -116,7 +115,7 @@ Read sessions.
 | `challenge` | `PasskeyChallenge or null` | no | A `passkey` sign-in's `begin`: the ceremony to finish; the user fields are empty. |
 | `client` | `string or null` | no | The client a `client` or `code` session is bound to. |
 | `clientVerified` | `boolean` | no | The client was named by a native sign-in, not by the caller. |
-| `expiresAt` | `string or null` | no |  |
+| `expiresAt` | `Timestamp or null` | no |  |
 | `fresh` | `SessionFreshness` | no | Which fresh factors this session holds now; an operation marked `stepUp` or `secondFactor` needs the matching one. |
 | `groups` | `string[]` | no | The profiles the caller belongs to, by name. |
 | `insecure` | `boolean` | no | Signed in over plain http: a short session. |
@@ -188,7 +187,6 @@ Delete sessions; `dryRun` returns the plan.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
-| `id` | query | `string` | yes | Always `current`. |
 | `dryRun` | query | `boolean` | no |  |
 
 #### Response 200 (`Mutation_for_OrcaSession`)
@@ -369,7 +367,7 @@ A sign-in waiting for approval: open `url` in a signed-in browser and approve it
 |---|---|---|---|
 | `client` | `LoginClient` | yes | The client asking for a sign-in by approval. One of: `cli`, `mcp`, `rest`. |
 | `code` | `string` | yes | Pass it back as `code` to wait for the answer. |
-| `expiresAt` | `string` | yes |  |
+| `expiresAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `pollSecret` | `string` | yes | Pass it back as `pollSecret` with `code`; only its holder receives the session. |
 | `url` | `string` | yes |  |
 
