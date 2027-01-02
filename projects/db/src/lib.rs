@@ -2534,6 +2534,27 @@ mod registry_tests {
     }
 
     #[test]
+    fn device_tables_made_at_startup_by_an_older_build_keep_their_rows() {
+        let conn = test_conn().unwrap();
+        conn.execute_batch(
+            "DELETE FROM schema_migrations WHERE slug = 'device_tables';
+             INSERT INTO device_claims (id, user_id) VALUES ('lamp', 'u-1');
+             DROP TABLE device_ids;",
+        )
+        .unwrap();
+        run_pending_migrations(&conn).unwrap();
+        let claims: i64 = conn
+            .query_row("SELECT COUNT(*) FROM device_claims", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(claims, 1);
+        conn.execute(
+            "INSERT INTO device_ids (identity, id) VALUES ('mac:aa', 'lamp')",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn a_tolerant_migration_skips_only_the_statement_already_applied() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(

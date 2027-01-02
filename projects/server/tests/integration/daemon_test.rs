@@ -5,6 +5,7 @@ mod daemon_signal_tests {
         contract::bin_exe!(nextest_bin_exe_orca, "orca").expect("test environment")
     }
 
+    use db::ports::MeshSidePort;
     use std::path::Path;
     use std::time::{Duration, Instant};
     use tempfile::tempdir;
@@ -109,8 +110,8 @@ mod daemon_signal_tests {
         let free = |port: u16| std::net::TcpListener::bind(("0.0.0.0", port)).is_ok();
         let first = (start..32_000)
             .step_by(10)
-            .find(|first| (*first..first + 5).all(free))
-            .expect("five free ports in a row");
+            .find(|first| (*first..first + 6).all(free))
+            .expect("six free ports in a row");
         Ports {
             http: first,
             https: first + 1,
@@ -139,6 +140,7 @@ mod daemon_signal_tests {
         daemon: DaemonGuard,
         home: tempfile::TempDir,
         url: String,
+        mesh_port: u16,
     }
 
     impl FreshSystem {
@@ -148,6 +150,7 @@ mod daemon_signal_tests {
             let mut system = Self {
                 daemon: start_daemon(home.path(), ports),
                 url: format!("http://127.0.0.1:{}", ports.http),
+                mesh_port: ports.mesh,
                 home,
             };
             system.wait_until_serving().await;
@@ -245,6 +248,28 @@ mod daemon_signal_tests {
             page["items"].as_array().expect("a page").clone()
         }
 
+        async fn readable_paths(&self, bearer: &str) -> Vec<String> {
+            let (status, spec) = self
+                .call("GET", "/v1/openapi.json", Some(bearer), None)
+                .await
+                .expect("the daemon answers");
+            assert_eq!(status, 200, "{spec}");
+            let systems = self.listed("/v1/systems", bearer).await;
+            let own = systems[0]["id"].as_str().expect("a system has an id");
+            spec["paths"]
+                .as_object()
+                .expect("the spec lists its paths")
+                .iter()
+                .filter(|(path, methods)| path.starts_with("/v1/") && methods.get("get").is_some())
+                .map(|(path, _)| path.replace("/v1/systems/{id}", &format!("/v1/systems/{own}")))
+                .filter(|path| !path.contains('{'))
+                .collect()
+        }
+
+        fn is_bound(&self, side: MeshSidePort) -> bool {
+            std::net::TcpListener::bind(("127.0.0.1", side.beside(self.mesh_port))).is_err()
+        }
+
         fn has_founded_a_mesh(&self) -> bool {
             let ca = pki::mesh_ca_cert_path(&self.state().join("pki"));
             assert_eq!(ca.exists(), self.state().join("raft/log.db").exists());
@@ -253,6 +278,43 @@ mod daemon_signal_tests {
     }
 
     const PASSWORD: &str = "correct horse battery";
+    const NEEDS_A_QUERY: [(&str, u16); 1] = [("/v1/releases", 400)];
+
+    #[tokio::test]
+    async fn a_fresh_system_answers_every_list_and_every_page_about_itself() {
+        let system = FreshSystem::start().await;
+        let (status, body) = system.bootstrap(&system.token(), "root").await;
+        assert_eq!(status, 200, "{body}");
+        let bearer = system.sign_in("root").await;
+        let paths = system.readable_paths(&bearer).await;
+        for (path, _) in NEEDS_A_QUERY {
+            assert!(paths.iter().any(|p| p == path), "{path} is not in the spec");
+        }
+        let mut failures = Vec::new();
+        for path in paths {
+            let expected = NEEDS_A_QUERY
+                .iter()
+                .find(|(needy, _)| *needy == path)
+                .map_or(200, |(_, status)| *status);
+            match system.call("GET", &path, Some(&bearer), None).await {
+                Some((status, _)) if status == expected => {}
+                Some((status, body)) => failures.push(format!("{path}: {status} {body}")),
+                None => failures.push(format!("{path}: no answer")),
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        let meshes = system.listed("/v1/meshes", &bearer).await;
+        assert_eq!(meshes.len(), 1, "{meshes:?}");
+    }
+
+    #[tokio::test]
+    async fn raft_leaves_the_join_port_free() {
+        let system = FreshSystem::start().await;
+        let (status, body) = system.bootstrap(&system.token(), "root").await;
+        assert_eq!(status, 200, "{body}");
+        assert!(system.is_bound(MeshSidePort::Raft));
+        assert!(!system.is_bound(MeshSidePort::Join));
+    }
 
     #[tokio::test]
     async fn a_fresh_system_signs_up_its_first_user_over_http() {

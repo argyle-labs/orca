@@ -31,6 +31,7 @@ use views as _;
 
 mod bucket_links;
 mod db_latency_budget;
+mod declared_tables;
 mod id_refusal;
 mod invite_gate;
 mod mesh_tier_gate;

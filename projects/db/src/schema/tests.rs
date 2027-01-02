@@ -228,3 +228,10 @@ fn an_enum_column_keeps_its_check_through_a_rebuild() {
         rebuilt.up
     );
 }
+
+#[test]
+fn a_declared_table_without_a_migration_is_reported() {
+    let conn = crate::testing::test_conn().unwrap();
+    let missing = super::check_migrated(&conn).unwrap_err().to_string();
+    assert!(missing.contains("swatches."), "{missing}");
+}

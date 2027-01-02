@@ -6,7 +6,7 @@ Consistent tables: `sessions`, `user_passkeys`, `federation_links`, `federation_
 
 ## The daemon
 
-Every system runs one node on the mesh port + 1, on its own two-thread runtime, with its raft log in `<state dir>/raft`. The state machine applies commits to the consistent tables in the local orca database, so local reads, joins and triggers see them.
+Every system runs one node on the mesh port + 3 (12005 by default), on its own two-thread runtime, with its raft log in `<state dir>/raft`. The state machine applies commits to the consistent tables in the local orca database, so local reads, joins and triggers see them.
 
 A system in no mesh runs no node. Its [first user's sign-up](auth.md#first-user) founds a one-system mesh and starts the node in the running daemon.
 

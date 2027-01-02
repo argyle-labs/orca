@@ -65,7 +65,7 @@ fn read_policy(store: &MeshStore) -> ReadPolicy {
 }
 
 fn raft_port() -> u16 {
-    db::ports::mesh_port().saturating_add(1)
+    db::ports::MeshSidePort::Raft.beside(db::ports::mesh_port())
 }
 
 fn host_of(addr: &str) -> &str {

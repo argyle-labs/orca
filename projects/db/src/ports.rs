@@ -38,6 +38,30 @@ fn with_env_overrides(base: Ports, env: &OrcaEnv) -> Result<Ports> {
     Ok(base.apply_env_overrides(env))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeshSidePort {
+    Join,
+    FederationInvite,
+    Raft,
+}
+
+impl MeshSidePort {
+    pub const ALL: [Self; 3] = [Self::Join, Self::FederationInvite, Self::Raft];
+
+    const fn offset(self) -> u16 {
+        match self {
+            Self::Join => 1,
+            Self::FederationInvite => 2,
+            Self::Raft => 3,
+        }
+    }
+
+    #[must_use]
+    pub const fn beside(self, mesh_port: u16) -> u16 {
+        mesh_port.saturating_add(self.offset())
+    }
+}
+
 #[orca::object(omit_empty, no_schema, copy, default, verbatim)]
 pub struct PortsRow {
     pub http: Option<u16>,
@@ -157,6 +181,17 @@ mod tests {
         assert_eq!(p.http, APP_REST_HTTP_PORT);
         assert_eq!(p.https, APP_REST_HTTPS_PORT);
         assert_eq!(p.mesh, APP_PLUGIN_PORT);
+    }
+
+    #[test]
+    fn every_side_port_is_its_own() {
+        let mut ports = MeshSidePort::ALL
+            .map(|side| side.beside(APP_PLUGIN_PORT))
+            .to_vec();
+        assert_eq!(ports, [12003, 12004, 12005]);
+        ports.extend([APP_PLUGIN_PORT, APP_REST_HTTP_PORT, APP_REST_HTTPS_PORT]);
+        let distinct: std::collections::HashSet<u16> = ports.iter().copied().collect();
+        assert_eq!(distinct.len(), ports.len());
     }
 
     #[test]

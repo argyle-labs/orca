@@ -394,8 +394,10 @@ async fn fetch() -> anyhow::Result<Vec<TitleItem>> {
 }
 
 async fn titles() -> anyhow::Result<Arc<Vec<TitleItem>>> {
-    let cached = CACHE.read(KEY, fetch).await;
-    cached.value.clone().ok_or_else(|| cached.missing("titles"))
+    CACHE
+        .read(KEY, fetch)
+        .await
+        .listed(media::backends().is_empty(), KEY)
 }
 
 async fn title(id: &Id) -> anyhow::Result<TitleItem> {

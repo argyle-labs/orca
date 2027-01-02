@@ -470,6 +470,7 @@ pub fn found() -> Result<MeshFounding> {
         db::mesh::set_secure(conn, true)?;
         db::mesh::set_mesh_id(conn, &mesh_id)
     })?;
+    crate::discovery::membership_changed(&pki)?;
     Ok(MeshFounding {
         mesh_id,
         founder,

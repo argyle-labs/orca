@@ -208,5 +208,27 @@ pub fn check_drift(lock: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn check_migrated(conn: &rusqlite::Connection) -> anyhow::Result<()> {
+    let declared = declarations();
+    let stored = declared.iter().flat_map(|declared| {
+        let columns = declared.table.columns.iter().map(|c| c.name.as_str());
+        columns.map(|column| (declared.name.as_str(), column))
+    });
+    let consistent = inventory::iter::<crate::consistent::ConsistentTable>()
+        .flat_map(|table| table.columns.iter().map(|column| (table.table, *column)));
+    let mut missing = Vec::new();
+    for (table, column) in stored.chain(consistent) {
+        if !crate::schema_fragments::column_exists(conn, table, column)? {
+            missing.push(format!("{table}.{column}"));
+        }
+    }
+    anyhow::ensure!(
+        missing.is_empty(),
+        "no migration creates {}: drop the table from schema.lock, run `orca db migrate --name <change>` and commit the migration and schema.lock",
+        missing.join(", ")
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

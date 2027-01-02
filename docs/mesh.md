@@ -427,6 +427,9 @@ the holders. It is skipped while a previous CA is still in its overlap.
   `meshes/{id}/invite` window is outstanding, pinned to the invite's expected
   remote CA fingerprint; it takes only the first handshake and closes on redeem
   or expiry. Linked meshes then use the mesh port.
+- **Raft port** (mesh port + 3). The consistent store's mTLS transport
+  ([`raft-store.md`](raft-store.md)); the mesh firewall admits the same peers
+  to it as to the mesh port.
 - `mesh/exec` dispatches in-process through the shared `ToolCtx` the daemon
   installs at startup. There is no loopback HTTP hop and no token
   impersonation; authorization is the caller's role, not the relaying peer's.
@@ -464,10 +467,11 @@ limit. It lives in `wire::mesh_frame::json` and is deleted in N+2.
 - Sources from a linked mesh get a federation acceptor that trusts only the
   CA fingerprints `federation::admitted_peers()` admits; they may send only
   `mesh/federation` frames.
-- The reconcile loop keeps a firewall in step with the roster: an allow and a
-  deny rule through every registered `rules` provider (the router), and the
-  `inet orca_mesh` nftables table through the root helper
-  `orca admin mesh-firewall-apply`, which takes a `MeshFirewallIntent`. The
+- The reconcile loop keeps a firewall on the mesh and raft ports in step with
+  the roster: an allow and a deny rule through every registered `rules`
+  provider (the router), and the `inet orca_mesh` nftables table through the
+  root helper `orca admin mesh-firewall-apply`, which takes a
+  `MeshFirewallIntent`. The
   router rules rely on providers applying the allow before the deny; the
   OPNsense order is verified during its plugin cutover.
 - `GET /v1/systems/{id}` on the answering system carries `transport`: listener state,

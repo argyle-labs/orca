@@ -422,10 +422,14 @@ pub fn adopt_mesh_identity(pki_dir: &Path, theirs: &MeshIdentity) -> Result<bool
         }
         Ok(adopt_id || name.is_some())
     })?;
-    if changed && let Some(endpoints) = read_view().map(|v| v.endpoints) {
-        refresh(pki_dir, endpoints)?;
+    if changed {
+        membership_changed(pki_dir)?;
     }
     Ok(changed)
+}
+
+pub(crate) fn membership_changed(pki_dir: &Path) -> Result<()> {
+    read_view().map_or(Ok(()), |view| refresh(pki_dir, view.endpoints).map(drop))
 }
 
 fn valid_mesh_name(name: &str) -> bool {

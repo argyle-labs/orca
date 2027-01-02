@@ -244,7 +244,8 @@ curl -sS "http://$HOST:12000/api/health"             # {"ok":true}
 orca systems list                                        # the new host appears, healthy
 ```
 
-The daemon listens on HTTP `:12000`, HTTPS `:12443`, and mesh mTLS `:12002`
+The daemon listens on HTTP `:12000`, HTTPS `:12443`, mesh mTLS `:12002`, the
+join listener `:12003` and raft mTLS `:12005`
 (`projects/system-lifecycle/src/daemon.rs`).
 
 ---
