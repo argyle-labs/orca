@@ -51,7 +51,7 @@ fn add_aliases(fields: &mut Fields, case: Case) {
     }
 }
 
-fn camel_name(snake: &str) -> String {
+pub(crate) fn camel_name(snake: &str) -> String {
     let mut out = String::with_capacity(snake.len());
     let mut upper = false;
     for c in snake.chars() {

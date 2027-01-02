@@ -9174,7 +9174,8 @@
         "type": "object",
         "x-orca-view": {
           "group": "operations",
-          "order": 3
+          "order": 3,
+          "primary": "id"
         }
       },
       "ClaimEndpoint": {
@@ -25970,7 +25971,8 @@
         "type": "object",
         "x-orca-view": {
           "group": "overview",
-          "order": 2
+          "order": 2,
+          "status": "severity"
         }
       },
       "NotificationAudience": {
@@ -31856,7 +31858,8 @@
         "type": "object",
         "x-orca-view": {
           "group": "operations",
-          "order": 2
+          "order": 2,
+          "primary": "tag"
         }
       },
       "PluginSortKey": {
@@ -32049,6 +32052,7 @@
               "string",
               "null"
             ],
+            "x-orca-ref": "",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -65300,7 +65304,7 @@
               "constraints": {
                 "format": "uuid"
               },
-              "description": "The orca user this app login belongs to. Owning it is the authority to reveal or rotate it through `users/{id}/credentials`. Only an `app_user` account can have an owner.",
+              "description": "The orca user this app login belongs to. Owning it is the authority to reveal or rotate it through users/{id}/credentials. Only an app_user account can have an owner.",
               "key": "ownerUserId",
               "required": false,
               "title": "Owner User ID",
@@ -65632,7 +65636,7 @@
           "patch": [
             {
               "constraints": {},
-              "description": "Completing a plan: the phrase its `confirmation` asks for, when it is `typed`.",
+              "description": "Completing a plan: the phrase its confirmation asks for, when it is typed.",
               "key": "confirmation",
               "required": false,
               "title": "Confirmation",
@@ -65653,7 +65657,7 @@
             },
             {
               "constraints": {},
-              "description": "Completing an action: the plain values it asks for, as `name=value`.",
+              "description": "Completing an action: the plain values it asks for, as name=value.",
               "item": "text",
               "key": "values",
               "required": false,
@@ -65662,7 +65666,7 @@
             },
             {
               "constraints": {},
-              "description": "Completing an action: the secret values it asks for, as `name=value`. Never returned or stored in a plan.",
+              "description": "Completing an action: the secret values it asks for, as name=value. Never returned or stored in a plan.",
               "item": "text",
               "key": "secretValues",
               "required": false,
@@ -66016,21 +66020,21 @@
             "widget": "text"
           },
           {
-            "key": "state",
-            "priority": 1,
-            "title": "State",
-            "widget": "select"
-          },
-          {
             "key": "severity",
-            "priority": 2,
+            "priority": 1,
             "title": "Severity",
             "widget": "select"
           },
           {
             "key": "audience",
-            "priority": 3,
+            "priority": 2,
             "title": "Audience",
+            "widget": "select"
+          },
+          {
+            "key": "state",
+            "priority": 3,
+            "title": "State",
             "widget": "select"
           },
           {
@@ -66093,7 +66097,7 @@
                   "critical"
                 ]
               },
-              "description": "Severity ladder. Ordered so `>= Error` is meaningful for audience routing.",
+              "description": "Severity ladder. Ordered so >= Error is meaningful for audience routing.",
               "key": "severity",
               "required": true,
               "title": "Severity",
@@ -66177,7 +66181,7 @@
             },
             {
               "constraints": {},
-              "description": "Plan the alert's automatic remediation; apply the returned plan with `activities.patch`.",
+              "description": "Plan the alert's automatic remediation; apply the returned plan with activities.patch.",
               "key": "remediate",
               "required": false,
               "title": "Remediate",
@@ -66310,12 +66314,12 @@
         ],
         "singleton": false,
         "status": {
-          "field": "state",
+          "field": "severity",
           "severities": {
-            "active": "ok",
-            "dismissed": "unknown",
-            "resolved": "unknown",
-            "suppressed": "unknown"
+            "critical": "critical",
+            "error": "critical",
+            "info": "info",
+            "warn": "warning"
           }
         },
         "verbs": {
@@ -66470,9 +66474,9 @@
         "status": {
           "field": "state",
           "severities": {
-            "approved": "unknown",
-            "denied": "unknown",
-            "executed": "unknown",
+            "approved": "ok",
+            "denied": "warning",
+            "executed": "ok",
             "expired": "unknown",
             "pending": "warning"
           }
@@ -66536,7 +66540,7 @@
             "widget": "text"
           }
         ],
-        "description": "A home, a floor or a room, linked to the area it is in by `parentId`. Writing one applies it through every registered area provider.",
+        "description": "A home, a floor or a room, linked to the area it is in by parentId. Writing one applies it through every registered area provider.",
         "forms": {
           "create": [
             {
@@ -67034,9 +67038,8 @@
             "form": [
               {
                 "constraints": {},
-                "description": "The backup id from `runs`; the newest when omitted.",
+                "description": "The backup id from runs; the newest when omitted.",
                 "key": "backupId",
-                "reference": "backups",
                 "required": false,
                 "title": "Backup ID",
                 "widget": "text"
@@ -67417,7 +67420,7 @@
                   "plugin"
                 ]
               },
-              "description": "`ca` is the orca CA with its server certificate; `plugin` is a certificate issued to one plugin.",
+              "description": "ca is the orca CA with its server certificate; plugin is a certificate issued to one plugin.",
               "key": "kind",
               "required": false,
               "title": "Kind",
@@ -67425,7 +67428,7 @@
             },
             {
               "constraints": {},
-              "description": "The plugin to issue for; `plugin` needs it.",
+              "description": "The plugin to issue for; plugin needs it.",
               "key": "pluginId",
               "reference": "plugins",
               "required": false,
@@ -67434,7 +67437,7 @@
             },
             {
               "constraints": {},
-              "description": "`general` (the default) or `sensitive`.",
+              "description": "general (the default) or sensitive.",
               "key": "capability",
               "required": false,
               "title": "Capability",
@@ -67526,9 +67529,9 @@
         ],
         "columns": [
           {
-            "key": "host",
+            "key": "id",
             "priority": 0,
-            "title": "Host",
+            "title": "ID",
             "widget": "text"
           },
           {
@@ -67538,28 +67541,28 @@
             "widget": "toggle"
           },
           {
-            "key": "image",
+            "key": "host",
             "priority": 2,
+            "title": "Host",
+            "widget": "text"
+          },
+          {
+            "key": "image",
+            "priority": 3,
             "title": "Image",
             "widget": "text"
           },
           {
             "key": "runAs",
-            "priority": 3,
+            "priority": 4,
             "title": "Run As",
             "widget": "text"
           },
           {
             "key": "cacheRoot",
-            "priority": 4,
+            "priority": 5,
             "title": "Cache Root",
             "widget": "text"
-          },
-          {
-            "key": "cacheBudgetGb",
-            "priority": 5,
-            "title": "Cache Budget Gb",
-            "widget": "number"
           }
         ],
         "description": "An act_runner declared as a rootless Podman workload. Jobs run in a nested rootless Podman inside the container; the host socket is never mounted and the cache lives on one declared path under a budget that the disk guard prunes.",
@@ -67637,7 +67640,7 @@
             },
             {
               "constraints": {},
-              "description": "Required when `runAs` is root; names why root is unavoidable.",
+              "description": "Required when runAs is root; names why root is unavoidable.",
               "key": "rootJustification",
               "required": false,
               "title": "Root Justification",
@@ -67652,7 +67655,7 @@
         "order": 3,
         "path": "/v1/ci-runners",
         "plural": "CI Runners",
-        "primary": "host",
+        "primary": "id",
         "related": [],
         "resource": "ci-runners",
         "sections": [
@@ -67794,7 +67797,7 @@
           "patch": [
             {
               "constraints": {},
-              "description": "`true` brings the overlay up from `path`; `false` stops it.",
+              "description": "true brings the overlay up from path; false stops it.",
               "key": "enabled",
               "required": false,
               "title": "Enabled",
@@ -67810,7 +67813,7 @@
             },
             {
               "constraints": {},
-              "description": "With `enabled: false`, also remove the dev home.",
+              "description": "With enabled: false, also remove the dev home.",
               "key": "purge",
               "required": false,
               "title": "Purge",
@@ -67818,7 +67821,7 @@
             },
             {
               "constraints": {},
-              "description": "`git pull --ff-only` the cloned dev repo.",
+              "description": "git pull --ff-only the cloned dev repo.",
               "key": "sync",
               "required": false,
               "title": "Sync",
@@ -68106,7 +68109,7 @@
           "upsert": [
             {
               "constraints": {},
-              "description": "`fleet`, `class:<name>` or `member:<id>`; the most specific scope's row applies whole. Defaults to this member.",
+              "description": "fleet, class:<name> or member:<id>; the most specific scope's row applies whole. Defaults to this member.",
               "key": "scope",
               "required": false,
               "title": "Scope",
@@ -68160,7 +68163,7 @@
             },
             {
               "constraints": {},
-              "description": "Directories searched for Rust `target/` dirs and git worktrees. Default `~/code`. Each must lie strictly inside the home directory.",
+              "description": "Directories searched for Rust target/ dirs and git worktrees. Default ~/code. Each must lie strictly inside the home directory.",
               "item": "text",
               "key": "devRoots",
               "required": false,
@@ -68172,7 +68175,7 @@
                 "format": "uint64",
                 "minimum": 0.0
               },
-              "description": "A `target/` build untouched this many days is removable. Default 7.",
+              "description": "A target/ build untouched this many days is removable. Default 7.",
               "key": "idleDays",
               "required": false,
               "title": "Idle Days",
@@ -68180,7 +68183,7 @@
             },
             {
               "constraints": {},
-              "description": "CI slot cache root. Default `~/Library/Caches/orca-ci` on macOS, `~/.cache/orca-ci` elsewhere.",
+              "description": "CI slot cache root. Default ~/Library/Caches/orca-ci on macOS, ~/.cache/orca-ci elsewhere.",
               "key": "ciCache",
               "required": false,
               "title": "CI Cache",
@@ -68188,7 +68191,7 @@
             },
             {
               "constraints": {},
-              "description": "Extra CI slot cache roots, absolute paths that may lie outside the home directory (e.g. a runner's dedicated cache volume). Used by the `ci-cache` class only; system directories are refused.",
+              "description": "Extra CI slot cache roots, absolute paths that may lie outside the home directory (e.g. a runner's dedicated cache volume). Used by the ci-cache class only; system directories are refused.",
               "item": "text",
               "key": "ciCacheRoots",
               "required": false,
@@ -68235,7 +68238,7 @@
             },
             {
               "constraints": {},
-              "description": "Prune the `ci-cache` class to its budget every hour, skipping locked slots, and notify what it freed. Default false.",
+              "description": "Prune the ci-cache class to its budget every hour, skipping locked slots, and notify what it freed. Default false.",
               "key": "ciCacheAutoPrune",
               "required": false,
               "title": "CI Cache Auto Prune",
@@ -68290,7 +68293,7 @@
                 "format": "uint64",
                 "minimum": 0.0
               },
-              "description": "A `/var/log` file no logrotate rule covers is reported above this many MB. Default 100.",
+              "description": "A /var/log file no logrotate rule covers is reported above this many MB. Default 100.",
               "key": "unrotatedMinMb",
               "required": false,
               "title": "Unrotated Min Mb",
@@ -68545,7 +68548,7 @@
             },
             {
               "constraints": {},
-              "description": "The class or member name; absent for `fleet`.",
+              "description": "The class or member name; absent for fleet.",
               "key": "name",
               "required": false,
               "title": "Name",
@@ -68966,7 +68969,7 @@
               },
               {
                 "constraints": {},
-                "description": "The other mesh's CA fingerprint, from its `meshes` link code. The invite opens only to that CA.",
+                "description": "The other mesh's CA fingerprint, from its meshes link code. The invite opens only to that CA.",
                 "key": "expectedCaFp",
                 "required": false,
                 "title": "Expected CA FP",
@@ -69024,7 +69027,7 @@
           "create": [
             {
               "constraints": {},
-              "description": "A one-time token from the other mesh's `meshes/{id}/invite`.",
+              "description": "A one-time token from the other mesh's meshes/{id}/invite.",
               "key": "token",
               "required": true,
               "title": "Token",
@@ -69034,7 +69037,7 @@
           "patch": [
             {
               "constraints": {},
-              "description": "Repeatable `verb:resource`, e.g. `read:workloads`.",
+              "description": "Repeatable verb:resource, e.g. read:workloads.",
               "fields": [
                 {
                   "constraints": {
@@ -69044,7 +69047,7 @@
                       "call"
                     ]
                   },
-                  "description": "What a grant allows: `read` lists, gets and watches; `use` mounts or consumes; `call` runs writes on the home mesh.",
+                  "description": "What a grant allows: read lists, gets and watches; use mounts or consumes; call runs writes on the home mesh.",
                   "key": "verb",
                   "required": true,
                   "title": "Verb",
@@ -69074,7 +69077,7 @@
             },
             {
               "constraints": {},
-              "description": "`true` approves the link and signs this mesh's grant; read-only scopes when `granted` is absent.",
+              "description": "true approves the link and signs this mesh's grant; read-only scopes when granted is absent.",
               "key": "approve",
               "required": false,
               "title": "Approve",
@@ -69213,10 +69216,10 @@
           "field": "state",
           "severities": {
             "active": "ok",
-            "awaiting_local": "unknown",
-            "awaiting_remote": "unknown",
-            "local": "unknown",
-            "revoked": "unknown"
+            "awaiting_local": "warning",
+            "awaiting_remote": "warning",
+            "local": "ok",
+            "revoked": "warning"
           }
         },
         "verbs": {
@@ -69320,7 +69323,7 @@
             },
             {
               "constraints": {},
-              "description": "Required for `lmstudio`, `ollama` and `backend`, refused for `agent-host`.",
+              "description": "Required for lmstudio, ollama and backend, refused for agent-host.",
               "key": "endpoint",
               "required": false,
               "title": "Endpoint",
@@ -69677,7 +69680,7 @@
                       "force"
                     ]
                   },
-                  "description": "How aggressively a re-election is allowed to disrupt an *actively-held* mount when failing (back) to the elected source.\n\nRemounting under live container I/O can interrupt Plex/Jellyfin mid-stream, so the aggressiveness is a policy, and the default is [`Safe`](Self::Safe).",
+                  "description": "How aggressively a re-election is allowed to disrupt an *actively-held* mount when failing (back) to the elected source.\n\nRemounting under live container I/O can interrupt Plex/Jellyfin mid-stream, so the aggressiveness is a policy, and the default is Safe.",
                   "key": "aggression",
                   "required": false,
                   "title": "Aggression",
@@ -69689,7 +69692,7 @@
                   "fields": [
                     {
                       "constraints": {},
-                      "description": "Whether ordered-source fail-over is performed at all. When `false` the mount stays pinned to its primary source and is never re-elected.",
+                      "description": "Whether ordered-source fail-over is performed at all. When false the mount stays pinned to its primary source and is never re-elected.",
                       "key": "enabled",
                       "required": false,
                       "title": "Enabled",
@@ -69697,7 +69700,7 @@
                     },
                     {
                       "constraints": {},
-                      "description": "Whether to fail *back* to a higher-priority source once it is live again (index 0 = primary wins the next election). When `false`, a mount that degraded to a secondary stays there until it too fails.",
+                      "description": "Whether to fail *back* to a higher-priority source once it is live again (index 0 = primary wins the next election). When false, a mount that degraded to a secondary stays there until it too fails.",
                       "key": "return_to_primary",
                       "required": false,
                       "title": "Return To Primary",
@@ -69722,7 +69725,7 @@
                           "auto"
                         ]
                       },
-                      "description": "Which transport-liveness probe a source election runs against a candidate source. [`Auto`](Self::Auto) resolves to [`Nfs`](Self::Nfs) for NFS filesystem types (an RPC NULL that a *hung* nfsd will not answer even when TCP is up) and [`Tcp`](Self::Tcp) otherwise (a bare TCP connect).",
+                      "description": "Which transport-liveness probe a source election runs against a candidate source. Auto resolves to Nfs for NFS filesystem types (an RPC NULL that a *hung* nfsd will not answer even when TCP is up) and Tcp otherwise (a bare TCP connect).",
                       "key": "probe",
                       "required": false,
                       "title": "Probe",
@@ -69803,7 +69806,7 @@
                       "force"
                     ]
                   },
-                  "description": "How aggressively a re-election is allowed to disrupt an *actively-held* mount when failing (back) to the elected source.\n\nRemounting under live container I/O can interrupt Plex/Jellyfin mid-stream, so the aggressiveness is a policy, and the default is [`Safe`](Self::Safe).",
+                  "description": "How aggressively a re-election is allowed to disrupt an *actively-held* mount when failing (back) to the elected source.\n\nRemounting under live container I/O can interrupt Plex/Jellyfin mid-stream, so the aggressiveness is a policy, and the default is Safe.",
                   "key": "aggression",
                   "required": false,
                   "title": "Aggression",
@@ -69815,7 +69818,7 @@
                   "fields": [
                     {
                       "constraints": {},
-                      "description": "Whether ordered-source fail-over is performed at all. When `false` the mount stays pinned to its primary source and is never re-elected.",
+                      "description": "Whether ordered-source fail-over is performed at all. When false the mount stays pinned to its primary source and is never re-elected.",
                       "key": "enabled",
                       "required": false,
                       "title": "Enabled",
@@ -69823,7 +69826,7 @@
                     },
                     {
                       "constraints": {},
-                      "description": "Whether to fail *back* to a higher-priority source once it is live again (index 0 = primary wins the next election). When `false`, a mount that degraded to a secondary stays there until it too fails.",
+                      "description": "Whether to fail *back* to a higher-priority source once it is live again (index 0 = primary wins the next election). When false, a mount that degraded to a secondary stays there until it too fails.",
                       "key": "return_to_primary",
                       "required": false,
                       "title": "Return To Primary",
@@ -69848,7 +69851,7 @@
                           "auto"
                         ]
                       },
-                      "description": "Which transport-liveness probe a source election runs against a candidate source. [`Auto`](Self::Auto) resolves to [`Nfs`](Self::Nfs) for NFS filesystem types (an RPC NULL that a *hung* nfsd will not answer even when TCP is up) and [`Tcp`](Self::Tcp) otherwise (a bare TCP connect).",
+                      "description": "Which transport-liveness probe a source election runs against a candidate source. Auto resolves to Nfs for NFS filesystem types (an RPC NULL that a *hung* nfsd will not answer even when TCP is up) and Tcp otherwise (a bare TCP connect).",
                       "key": "probe",
                       "required": false,
                       "title": "Probe",
@@ -70491,7 +70494,7 @@
               },
               {
                 "constraints": {},
-                "description": "Explicit version/tag to move to (e.g. `0.1.1-rc.2`). Omit for the newest release on the resolved channel (same semantics as an install).",
+                "description": "Explicit version/tag to move to (e.g. 0.1.1-rc.2). Omit for the newest release on the resolved channel (same semantics as an install).",
                 "key": "version",
                 "required": false,
                 "title": "Version",
@@ -70504,7 +70507,7 @@
                     "include"
                   ]
                 },
-                "description": "Include pre-release (`-rc`) tags when resolving the newest version. Off by default (stable only).",
+                "description": "Include pre-release (-rc) tags when resolving the newest version. Off by default (stable only).",
                 "key": "prereleases",
                 "required": false,
                 "title": "Prereleases",
@@ -70517,7 +70520,7 @@
                     "allow"
                   ]
                 },
-                "description": "Accept a release published without a `.minisig` signature. Development builds only.",
+                "description": "Accept a release published without a .minisig signature. Development builds only.",
                 "key": "unsigned",
                 "required": false,
                 "title": "Unsigned",
@@ -70525,7 +70528,7 @@
               },
               {
                 "constraints": {},
-                "description": "The sha256 digests `version` was verified with on the rollout controller. When set, the downloaded plugin must match one of them.",
+                "description": "The sha256 digests version was verified with on the rollout controller. When set, the downloaded plugin must match one of them.",
                 "fields": [
                   {
                     "constraints": {},
@@ -70610,7 +70613,7 @@
             },
             {
               "constraints": {},
-              "description": "`catalog`: the entry name. `manifest`: the manifest's path, or its TOML text.",
+              "description": "catalog: the entry name. manifest: the manifest's path, or its TOML text.",
               "key": "from",
               "required": true,
               "title": "From",
@@ -70620,7 +70623,7 @@
           "patch": [
             {
               "constraints": {},
-              "description": "Opaque JSON passthrough wrapper for genuinely free-form upstream payloads (e.g. Home Assistant entity dumps, Proxmox cluster listings, MCP structuredContent). Using `Value` here is intentional — the upstream schema is not owned by orca.",
+              "description": "Opaque JSON passthrough wrapper for genuinely free-form upstream payloads (e.g. Home Assistant entity dumps, Proxmox cluster listings, MCP structuredContent). Using Value here is intentional — the upstream schema is not owned by orca.",
               "key": "settings",
               "required": false,
               "title": "Settings",
@@ -70837,8 +70840,8 @@
         "status": {
           "field": "status",
           "severities": {
-            "installedNotLoaded": "unknown",
-            "loaded": "unknown",
+            "installedNotLoaded": "warning",
+            "loaded": "ok",
             "manifest": "unknown",
             "notInstalled": "unknown"
           }
@@ -70900,7 +70903,7 @@
             "widget": "text"
           }
         ],
-        "description": "A profile you own or were given access to: its name and your access. The active one is set with `PATCH /v1/sessions/current`.",
+        "description": "A profile you own or were given access to: its name and your access. The active one is set with PATCH /v1/sessions/current.",
         "forms": {
           "create": [
             {
@@ -71017,9 +71020,9 @@
         "actions": [],
         "columns": [
           {
-            "key": "host",
+            "key": "tag",
             "priority": 0,
-            "title": "Host",
+            "title": "Tag",
             "widget": "text"
           },
           {
@@ -71029,15 +71032,15 @@
             "widget": "select"
           },
           {
-            "key": "repoUrl",
+            "key": "host",
             "priority": 2,
-            "title": "Repo URL",
+            "title": "Host",
             "widget": "text"
           },
           {
-            "key": "tag",
+            "key": "repoUrl",
             "priority": 3,
-            "title": "Tag",
+            "title": "Repo URL",
             "widget": "text"
           },
           {
@@ -71086,7 +71089,7 @@
             },
             {
               "constraints": {},
-              "description": "The granted approval for this host, repository and tag; `stable` is refused without one.",
+              "description": "The granted approval for this host, repository and tag; stable is refused without one.",
               "key": "approvalId",
               "reference": "approvals",
               "required": false,
@@ -71102,7 +71105,7 @@
         "order": 2,
         "path": "/v1/releases",
         "plural": "Releases",
-        "primary": "host",
+        "primary": "tag",
         "related": [],
         "resource": "releases",
         "sections": [
@@ -72019,7 +72022,7 @@
             },
             {
               "constraints": {},
-              "description": "The secrets source serving the vault, e.g. `onepassword`.",
+              "description": "The secrets source serving the vault, e.g. onepassword.",
               "key": "backend",
               "required": true,
               "title": "Backend",
@@ -72176,7 +72179,7 @@
             },
             {
               "constraints": {},
-              "description": "The source holding the value; `inline` when omitted.",
+              "description": "The source holding the value; inline when omitted.",
               "key": "source",
               "required": false,
               "title": "Source",
@@ -72184,7 +72187,7 @@
             },
             {
               "constraints": {},
-              "description": "The value's path in its source; required for every source but `inline`.",
+              "description": "The value's path in its source; required for every source but inline.",
               "key": "path",
               "required": false,
               "title": "Path",
@@ -72192,7 +72195,7 @@
             },
             {
               "constraints": {},
-              "description": "The value of an `inline` secret. Write-only: it is never returned.",
+              "description": "The value of an inline secret. Write-only: it is never returned.",
               "key": "value",
               "required": false,
               "title": "Value",
@@ -72353,7 +72356,7 @@
             },
             {
               "constraints": {},
-              "description": "The source holding the value; `inline` when omitted.",
+              "description": "The source holding the value; inline when omitted.",
               "key": "source",
               "required": false,
               "title": "Source",
@@ -72361,7 +72364,7 @@
             },
             {
               "constraints": {},
-              "description": "The value's path in its source; required for every source but `inline`.",
+              "description": "The value's path in its source; required for every source but inline.",
               "key": "path",
               "required": false,
               "title": "Path",
@@ -72369,7 +72372,7 @@
             },
             {
               "constraints": {},
-              "description": "The value of an `inline` secret. Write-only: it is never returned.",
+              "description": "The value of an inline secret. Write-only: it is never returned.",
               "key": "value",
               "required": false,
               "title": "Value",
@@ -72594,7 +72597,7 @@
             "access": {
               "role": "any"
             },
-            "description": "A second-factor proof by `method`: a `code` for `totp` and `recovery_code`, or a passkey `phase` with, on `finish`, `ceremony` and `credential`.",
+            "description": "A second-factor proof by method: a code for totp and recovery_code, or a passkey phase with, on finish, ceremony and credential.",
             "form": [
               {
                 "constraints": {
@@ -72604,7 +72607,7 @@
                     "passkey"
                   ]
                 },
-                "description": "How a second factor is proven. `totp` takes an authenticator code; `recovery_code` spends one recovery code; `passkey` runs a passkey ceremony, which also counts as a step-up.",
+                "description": "How a second factor is proven. totp takes an authenticator code; recovery_code spends one recovery code; passkey runs a passkey ceremony, which also counts as a step-up.",
                 "key": "method",
                 "required": true,
                 "title": "Method",
@@ -72625,7 +72628,7 @@
                     "finish"
                   ]
                 },
-                "description": "`begin` returns the options for the browser; `finish` takes its reply.",
+                "description": "begin returns the options for the browser; finish takes its reply.",
                 "key": "phase",
                 "required": false,
                 "title": "Phase",
@@ -72640,7 +72643,7 @@
               },
               {
                 "constraints": {},
-                "description": "The browser's reply to `navigator.credentials.create` or `get`, as `PublicKeyCredential.toJSON()`.",
+                "description": "The browser's reply to navigator.credentials.create or get, as PublicKeyCredential.toJSON().",
                 "fields": [
                   {
                     "constraints": {},
@@ -72651,7 +72654,7 @@
                   },
                   {
                     "constraints": {},
-                    "description": "The browser's `AuthenticatorResponse`, base64url fields as in `PublicKeyCredential.toJSON()`.",
+                    "description": "The browser's AuthenticatorResponse, base64url fields as in PublicKeyCredential.toJSON().",
                     "fields": [
                       {
                         "constraints": {},
@@ -72769,7 +72772,7 @@
             "widget": "toggle"
           }
         ],
-        "description": "A signed-in session: who it is, how it was signed in and when it expires. It is addressed as `current`.",
+        "description": "A signed-in session: who it is, how it was signed in and when it expires. It is addressed as current.",
         "forms": {
           "create": [
             {
@@ -72783,7 +72786,7 @@
                   "passkey"
                 ]
               },
-              "description": "How a session is signed in: `web` sets the browser cookie, `client` returns a Bearer token for a named client, `native` returns the one-time-code redirect of a native sign-in, `code` redeems that code with the PKCE verifier, `host` writes this host's CLI session, and `passkey` signs in with a passkey and sets the browser cookie.",
+              "description": "How a session is signed in: web sets the browser cookie, client returns a Bearer token for a named client, native returns the one-time-code redirect of a native sign-in, code redeems that code with the PKCE verifier, host writes this host's CLI session, and passkey signs in with a passkey and sets the browser cookie.",
               "key": "kind",
               "required": true,
               "title": "Kind",
@@ -72806,7 +72809,7 @@
             },
             {
               "constraints": {},
-              "description": "The client a `client` session or `native` sign-in is for.",
+              "description": "The client a client session or native sign-in is for.",
               "key": "client",
               "required": false,
               "title": "Client",
@@ -72814,7 +72817,7 @@
             },
             {
               "constraints": {},
-              "description": "A native redirect on the allowlist (`auth.native_redirect_uris`).",
+              "description": "A native redirect on the allowlist (auth.native_redirect_uris).",
               "key": "redirectUri",
               "required": false,
               "title": "Redirect URI",
@@ -72838,7 +72841,7 @@
             },
             {
               "constraints": {},
-              "description": "`S256`, the only method.",
+              "description": "S256, the only method.",
               "key": "codeChallengeMethod",
               "required": false,
               "title": "Code Challenge Method",
@@ -72875,7 +72878,7 @@
                   "finish"
                 ]
               },
-              "description": "`begin` returns the options for the browser; `finish` takes its reply.",
+              "description": "begin returns the options for the browser; finish takes its reply.",
               "key": "phase",
               "required": false,
               "title": "Phase",
@@ -72883,7 +72886,7 @@
             },
             {
               "constraints": {},
-              "description": "The ceremony `begin` returned.",
+              "description": "The ceremony begin returned.",
               "key": "ceremony",
               "required": false,
               "title": "Ceremony",
@@ -72891,7 +72894,7 @@
             },
             {
               "constraints": {},
-              "description": "The browser's reply to `navigator.credentials.create` or `get`, as `PublicKeyCredential.toJSON()`.",
+              "description": "The browser's reply to navigator.credentials.create or get, as PublicKeyCredential.toJSON().",
               "fields": [
                 {
                   "constraints": {},
@@ -72902,7 +72905,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "The browser's `AuthenticatorResponse`, base64url fields as in `PublicKeyCredential.toJSON()`.",
+                  "description": "The browser's AuthenticatorResponse, base64url fields as in PublicKeyCredential.toJSON().",
                   "fields": [
                     {
                       "constraints": {},
@@ -72971,7 +72974,7 @@
             },
             {
               "constraints": {},
-              "description": "The `pollSecret` an approval start returned; waiting on its `code` needs it.",
+              "description": "The pollSecret an approval start returned; waiting on its code needs it.",
               "key": "pollSecret",
               "required": false,
               "title": "Poll Secret",
@@ -72987,7 +72990,7 @@
                   "dark"
                 ]
               },
-              "description": "The caller's colour scheme: `system` follows the device.",
+              "description": "The caller's colour scheme: system follows the device.",
               "key": "theme",
               "required": false,
               "title": "Theme",
@@ -73360,12 +73363,12 @@
             "widget": "text"
           }
         ],
-        "description": "The global settings of this mesh, one document. A system or workload can override `timezone` or `channel` on its own record.",
+        "description": "The global settings of this mesh, one document. A system or workload can override timezone or channel on its own record.",
         "forms": {
           "patch": [
             {
               "constraints": {},
-              "description": "IANA timezone, e.g. `America/Chicago`.",
+              "description": "IANA timezone, e.g. America/Chicago.",
               "key": "timezone",
               "required": false,
               "title": "Timezone",
@@ -73385,7 +73388,7 @@
             },
             {
               "constraints": {},
-              "description": "The full ordered list of release sources, each `gitea[=URL]` or `github[=URL]`; replaces the current list.",
+              "description": "The full ordered list of release sources, each gitea[=URL] or github[=URL]; replaces the current list.",
               "fields": [
                 {
                   "constraints": {},
@@ -73409,11 +73412,11 @@
             },
             {
               "constraints": {},
-              "description": "The config repo to reconcile to. Setting it needs `super-admin` and a caller on this system.",
+              "description": "The config repo to reconcile to. Setting it needs super-admin and a caller on this system.",
               "fields": [
                 {
                   "constraints": {},
-                  "description": "Clone URL: `https://`, `ssh://`, `git@host:path` or `file://`, without a password or token.",
+                  "description": "Clone URL: https://, ssh://, git@host:path or file://, without a password or token.",
                   "key": "url",
                   "required": true,
                   "title": "URL",
@@ -73421,7 +73424,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "The branch orca applies. Default `main`.",
+                  "description": "The branch orca applies. Default main.",
                   "key": "branch",
                   "required": false,
                   "title": "Branch",
@@ -73437,7 +73440,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "Name of the secret holding an `https://` access token.",
+                  "description": "Name of the secret holding an https:// access token.",
                   "key": "credential",
                   "required": false,
                   "title": "Credential",
@@ -73445,7 +73448,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "Username sent with the access token. Default `git`.",
+                  "description": "Username sent with the access token. Default git.",
                   "key": "credentialUsername",
                   "required": false,
                   "title": "Credential Username",
@@ -73472,7 +73475,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "Absolute path, outside the checkout, of the git `allowedSignersFile` for SSH-signed commits.",
+                  "description": "Absolute path, outside the checkout, of the git allowedSignersFile for SSH-signed commits.",
                   "key": "allowedSigners",
                   "required": true,
                   "title": "Allowed Signers",
@@ -73480,7 +73483,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "Absolute path, outside the checkout, of the git `gpg.ssh.revocationFile`.",
+                  "description": "Absolute path, outside the checkout, of the git gpg.ssh.revocationFile.",
                   "key": "revocationFile",
                   "required": false,
                   "title": "Revocation File",
@@ -73496,7 +73499,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "Let an unsigned commit authorize `admin` changes. Elevated and billable changes always need a signed commit or an approver. Default false.",
+                  "description": "Let an unsigned commit authorize admin changes. Elevated and billable changes always need a signed commit or an approver. Default false.",
                   "key": "allowUnsigned",
                   "required": false,
                   "title": "Allow Unsigned",
@@ -73510,7 +73513,7 @@
             },
             {
               "constraints": {},
-              "description": "Allowed ref prefixes per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system.",
+              "description": "Allowed ref prefixes per secrets source; each source given has its list replaced. Setting it needs super-admin and a caller on this system.",
               "key": "allowedRefs",
               "required": false,
               "title": "Allowed Refs",
@@ -73518,7 +73521,7 @@
             },
             {
               "constraints": {},
-              "description": "Vault policies per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system.",
+              "description": "Vault policies per secrets source; each source given has its list replaced. Setting it needs super-admin and a caller on this system.",
               "key": "vaultPolicies",
               "required": false,
               "title": "Vault Policies",
@@ -73526,7 +73529,7 @@
             },
             {
               "constraints": {},
-              "description": "Proxy addresses or CIDR ranges, comma-separated, each no wider than /8 (IPv4) or /32 (IPv6); replaces the list. Needs `admin`.",
+              "description": "Proxy addresses or CIDR ranges, comma-separated, each no wider than /8 (IPv4) or /32 (IPv6); replaces the list. Needs admin.",
               "key": "trustedProxies",
               "required": false,
               "title": "Trusted Proxies",
@@ -73556,7 +73559,7 @@
             },
             {
               "constraints": {},
-              "description": "The WebAuthn relying party id; empty clears it. Needs `super-admin`.",
+              "description": "The WebAuthn relying party id; empty clears it. Needs super-admin.",
               "key": "webauthnRpId",
               "required": false,
               "title": "Webauthn Rp ID",
@@ -73564,7 +73567,7 @@
             },
             {
               "constraints": {},
-              "description": "Comma-separated WebAuthn origins, each https (or http on loopback) under the relying party id; empty clears it. Needs `super-admin`.",
+              "description": "Comma-separated WebAuthn origins, each https (or http on loopback) under the relying party id; empty clears it. Needs super-admin.",
               "key": "webauthnOrigin",
               "required": false,
               "title": "Webauthn Origin",
@@ -73920,11 +73923,11 @@
             },
             {
               "constraints": {},
-              "description": "Repeatable: `--route kind=url` or a JSON object.",
+              "description": "Repeatable: --route kind=url or a JSON object.",
               "fields": [
                 {
                   "constraints": {},
-                  "description": "Network-path label driving priority + operator intent: `lan_v4` | `lan_v6` | `tailscale_v4` | `tailscale_v6` | `fqdn` | `unix`.",
+                  "description": "Network-path label driving priority + operator intent: lan_v4 | lan_v6 | tailscale_v4 | tailscale_v6 | fqdn | unix.",
                   "key": "kind",
                   "required": true,
                   "title": "Kind",
@@ -73932,7 +73935,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "Transport scheme: `http` | `https` | `ws` | `wss` | `unix` | … . `None` for mesh peers (dialed by `value:port`, no URL scheme).",
+                  "description": "Transport scheme: http | https | ws | wss | unix | … . None for mesh peers (dialed by value:port, no URL scheme).",
                   "key": "scheme",
                   "required": false,
                   "title": "Scheme",
@@ -73940,7 +73943,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "The BARE host / IP (or filesystem path when `kind`/`scheme` = `unix`). Never a full URL — no scheme, no port.",
+                  "description": "The BARE host / IP (or filesystem path when kind/scheme = unix). Never a full URL — no scheme, no port.",
                   "key": "value",
                   "required": true,
                   "title": "Value",
@@ -73952,7 +73955,7 @@
                     "maximum": 65535.0,
                     "minimum": 0.0
                   },
-                  "description": "Port, when applicable. `None` for schemeless mesh entries that carry the port elsewhere, or for unix sockets.",
+                  "description": "Port, when applicable. None for schemeless mesh entries that carry the port elsewhere, or for unix sockets.",
                   "key": "port",
                   "required": false,
                   "title": "Port",
@@ -73960,7 +73963,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "Export / share path on the server, for a route that addresses a mount source rather than an HTTP endpoint. An NFS `host:/export` source folds to `value = host`, `path = \"/export\"`; an SMB `//server/share` to `value = server`, `path = \"/share\"`. `None` for endpoint/mesh routes, which have no export path.",
+                  "description": "Export / share path on the server, for a route that addresses a mount source rather than an HTTP endpoint. An NFS host:/export source folds to value = host, path = \"/export\"; an SMB //server/share to value = server, path = \"/share\". None for endpoint/mesh routes, which have no export path.",
                   "key": "path",
                   "required": false,
                   "title": "Path",
@@ -73968,7 +73971,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "When `false`, resolvers skip this entry without probing.",
+                  "description": "When false, resolvers skip this entry without probing.",
                   "key": "enabled",
                   "required": false,
                   "title": "Enabled",
@@ -73976,7 +73979,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "Desired-state intent: when `true`, orca should *realize* this route in the world via the route-realization capability — fanning it out to every registered realizer that handles its kind (an `fqdn` to Caddy + AdGuard + Tailscale DNS; an ip/address to an OPNsense static route). A descriptive route (a learned peer/topology address) leaves this `false` and is never registered; only a route a consumer explicitly asks to register sets it.",
+                  "description": "Desired-state intent: when true, orca should *realize* this route in the world via the route-realization capability — fanning it out to every registered realizer that handles its kind (an fqdn to Caddy + AdGuard + Tailscale DNS; an ip/address to an OPNsense static route). A descriptive route (a learned peer/topology address) leaves this false and is never registered; only a route a consumer explicitly asks to register sets it.",
                   "key": "register",
                   "required": false,
                   "title": "Register",
@@ -73984,7 +73987,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "How this route was learned (`mdns`, `proxmox`, `autodetect`, …).",
+                  "description": "How this route was learned (mdns, proxmox, autodetect, …).",
                   "key": "source",
                   "required": false,
                   "title": "Source",
@@ -74113,7 +74116,7 @@
               "fields": [
                 {
                   "constraints": {},
-                  "description": "Network-path label driving priority + operator intent: `lan_v4` | `lan_v6` | `tailscale_v4` | `tailscale_v6` | `fqdn` | `unix`.",
+                  "description": "Network-path label driving priority + operator intent: lan_v4 | lan_v6 | tailscale_v4 | tailscale_v6 | fqdn | unix.",
                   "key": "kind",
                   "required": true,
                   "title": "Kind",
@@ -74121,7 +74124,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "Transport scheme: `http` | `https` | `ws` | `wss` | `unix` | … . `None` for mesh peers (dialed by `value:port`, no URL scheme).",
+                  "description": "Transport scheme: http | https | ws | wss | unix | … . None for mesh peers (dialed by value:port, no URL scheme).",
                   "key": "scheme",
                   "required": false,
                   "title": "Scheme",
@@ -74129,7 +74132,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "The BARE host / IP (or filesystem path when `kind`/`scheme` = `unix`). Never a full URL — no scheme, no port.",
+                  "description": "The BARE host / IP (or filesystem path when kind/scheme = unix). Never a full URL — no scheme, no port.",
                   "key": "value",
                   "required": true,
                   "title": "Value",
@@ -74141,7 +74144,7 @@
                     "maximum": 65535.0,
                     "minimum": 0.0
                   },
-                  "description": "Port, when applicable. `None` for schemeless mesh entries that carry the port elsewhere, or for unix sockets.",
+                  "description": "Port, when applicable. None for schemeless mesh entries that carry the port elsewhere, or for unix sockets.",
                   "key": "port",
                   "required": false,
                   "title": "Port",
@@ -74149,7 +74152,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "Export / share path on the server, for a route that addresses a mount source rather than an HTTP endpoint. An NFS `host:/export` source folds to `value = host`, `path = \"/export\"`; an SMB `//server/share` to `value = server`, `path = \"/share\"`. `None` for endpoint/mesh routes, which have no export path.",
+                  "description": "Export / share path on the server, for a route that addresses a mount source rather than an HTTP endpoint. An NFS host:/export source folds to value = host, path = \"/export\"; an SMB //server/share to value = server, path = \"/share\". None for endpoint/mesh routes, which have no export path.",
                   "key": "path",
                   "required": false,
                   "title": "Path",
@@ -74157,7 +74160,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "When `false`, resolvers skip this entry without probing.",
+                  "description": "When false, resolvers skip this entry without probing.",
                   "key": "enabled",
                   "required": false,
                   "title": "Enabled",
@@ -74165,7 +74168,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "Desired-state intent: when `true`, orca should *realize* this route in the world via the route-realization capability — fanning it out to every registered realizer that handles its kind (an `fqdn` to Caddy + AdGuard + Tailscale DNS; an ip/address to an OPNsense static route). A descriptive route (a learned peer/topology address) leaves this `false` and is never registered; only a route a consumer explicitly asks to register sets it.",
+                  "description": "Desired-state intent: when true, orca should *realize* this route in the world via the route-realization capability — fanning it out to every registered realizer that handles its kind (an fqdn to Caddy + AdGuard + Tailscale DNS; an ip/address to an OPNsense static route). A descriptive route (a learned peer/topology address) leaves this false and is never registered; only a route a consumer explicitly asks to register sets it.",
                   "key": "register",
                   "required": false,
                   "title": "Register",
@@ -74173,7 +74176,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "How this route was learned (`mdns`, `proxmox`, `autodetect`, …).",
+                  "description": "How this route was learned (mdns, proxmox, autodetect, …).",
                   "key": "source",
                   "required": false,
                   "title": "Source",
@@ -74891,7 +74894,7 @@
                     "remove"
                   ]
                 },
-                "description": "Edit to make: `enable`, `disable`, `add` or `remove`.",
+                "description": "Edit to make: enable, disable, add or remove.",
                 "key": "action",
                 "required": false,
                 "title": "Action",
@@ -74902,7 +74905,7 @@
                   "format": "uint",
                   "minimum": 0.0
                 },
-                "description": "`enable`/`disable`/`remove`: select the job on this 1-based line.",
+                "description": "enable/disable/remove: select the job on this 1-based line.",
                 "key": "line",
                 "required": false,
                 "title": "Line",
@@ -74910,7 +74913,7 @@
               },
               {
                 "constraints": {},
-                "description": "`enable`/`disable`/`remove`: select the job whose command is exactly this. `add`: the command to run.",
+                "description": "enable/disable/remove: select the job whose command is exactly this. add: the command to run.",
                 "key": "command",
                 "required": false,
                 "title": "Command",
@@ -74918,7 +74921,7 @@
               },
               {
                 "constraints": {},
-                "description": "`add`: five time fields or an `@keyword`.",
+                "description": "add: five time fields or an @keyword.",
                 "key": "schedule",
                 "required": false,
                 "title": "Schedule",
@@ -74926,7 +74929,7 @@
               },
               {
                 "constraints": {},
-                "description": "`disable`: comment line written above the disabled job.",
+                "description": "disable: comment line written above the disabled job.",
                 "key": "marker",
                 "required": false,
                 "title": "Marker",
@@ -74934,7 +74937,7 @@
               },
               {
                 "constraints": {},
-                "description": "hash from `systems/{id}/crontab` or a `dryRun` edit; the edit is refused if the live crontab no longer matches it.",
+                "description": "hash from systems/{id}/crontab or a dryRun edit; the edit is refused if the live crontab no longer matches it.",
                 "key": "expectedCurrent",
                 "required": false,
                 "title": "Expected Current",
@@ -74994,7 +74997,7 @@
             "form": [
               {
                 "constraints": {},
-                "description": "Single-use promotion grant signed by the mesh CA over `<target>:<issued_at>:<expires_at>:<nonce>`.",
+                "description": "Single-use promotion grant signed by the mesh CA over <target>:<issued_at>:<expires_at>:<nonce>.",
                 "fields": [
                   {
                     "constraints": {},
@@ -75067,7 +75070,7 @@
               "role": "super-admin",
               "stepUp": true
             },
-            "description": "The rootful engine to migrate off; planned with `dryRun: true`, applied per host only on approval.",
+            "description": "The rootful engine to migrate off; planned with dryRun: true, applied per host only on approval.",
             "form": [
               {
                 "constraints": {
@@ -75078,7 +75081,7 @@
                     "nspawn"
                   ]
                 },
-                "description": "Which container runtime backs an adapter / container row.\n\n`RuntimeKind` is the single discriminator the reconciler keys on when it picks a remediation primitive (e.g. `docker start` vs `pct start` vs `machinectl start`). Adding a new runtime in the future means adding a variant here, implementing [`RuntimeAdapter`] for it, and teaching [`detect_available_runtimes`] to probe for it.",
+                "description": "Which container runtime backs an adapter / container row.\n\nRuntimeKind is the single discriminator the reconciler keys on when it picks a remediation primitive (e.g. docker start vs pct start vs machinectl start). Adding a new runtime in the future means adding a variant here, implementing RuntimeAdapter for it, and teaching detect_available_runtimes to probe for it.",
                 "key": "runtime",
                 "required": true,
                 "title": "Runtime",
@@ -75128,7 +75131,7 @@
             "form": [
               {
                 "constraints": {},
-                "description": "The CA holder that issued `token`.",
+                "description": "The CA holder that issued token.",
                 "key": "addr",
                 "required": true,
                 "title": "Addr",
@@ -75155,7 +75158,7 @@
             "form": [
               {
                 "constraints": {},
-                "description": "Release tag to fetch, with or without `v` prefix (e.g. `0.0.6-rc.15` or `v0.0.6-rc.15`). Optional — when omitted the holder resolves the channel's latest tag using its own GitHub token.",
+                "description": "Release tag to fetch, with or without v prefix (e.g. 0.0.6-rc.15 or v0.0.6-rc.15). Optional — when omitted the holder resolves the channel's latest tag using its own GitHub token.",
                 "key": "version",
                 "required": false,
                 "title": "Version",
@@ -75163,7 +75166,7 @@
               },
               {
                 "constraints": {},
-                "description": "Rust target triple of the requester (e.g. `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`). The holder may be on a different arch, so the caller MUST specify the asset they need.",
+                "description": "Rust target triple of the requester (e.g. x86_64-unknown-linux-gnu, aarch64-apple-darwin). The holder may be on a different arch, so the caller MUST specify the asset they need.",
                 "key": "target",
                 "required": true,
                 "title": "Target",
@@ -75171,7 +75174,7 @@
               },
               {
                 "constraints": {},
-                "description": "Channel the requester wants the latest of (`stable` | `rc`). Required when `version` is omitted; ignored when `version` is present.",
+                "description": "Channel the requester wants the latest of (stable | rc). Required when version is omitted; ignored when version is present.",
                 "key": "channel",
                 "required": false,
                 "title": "Channel",
@@ -75187,7 +75190,7 @@
             "access": {
               "role": "admin"
             },
-            "description": "Repair one thing on a system; `dryRun` returns the plan.",
+            "description": "Repair one thing on a system; dryRun returns the plan.",
             "form": [
               {
                 "constraints": {},
@@ -75213,7 +75216,7 @@
               },
               {
                 "constraints": {},
-                "description": "`privilege`: the service user; defaults to the one the sudoers drop-in names.",
+                "description": "privilege: the service user; defaults to the one the sudoers drop-in names.",
                 "key": "serviceUser",
                 "required": false,
                 "title": "Service User",
@@ -75230,7 +75233,7 @@
                     "worktrees"
                   ]
                 },
-                "description": "Which classes to plan; repeatable. Empty means every class except `worktrees`, which is planned only when named.",
+                "description": "Which classes to plan; repeatable. Empty means every class except worktrees, which is planned only when named.",
                 "item": "select",
                 "key": "classes",
                 "required": false,
@@ -75239,7 +75242,7 @@
               },
               {
                 "constraints": {},
-                "description": "The exact items a dry run pinned. The plan fills these in and `activities.patch` replays them; without items the verb only plans.",
+                "description": "The exact items a dry run pinned. The plan fills these in and activities.patch replays them; without items the verb only plans.",
                 "fields": [
                   {
                     "constraints": {
@@ -75336,7 +75339,7 @@
               },
               {
                 "constraints": {},
-                "description": "The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; `activities.patch` replays them.",
+                "description": "The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; activities.patch replays them.",
                 "fields": [
                   {
                     "constraints": {
@@ -75347,7 +75350,7 @@
                         "nspawn"
                       ]
                     },
-                    "description": "Which container runtime backs an adapter / container row.\n\n`RuntimeKind` is the single discriminator the reconciler keys on when it picks a remediation primitive (e.g. `docker start` vs `pct start` vs `machinectl start`). Adding a new runtime in the future means adding a variant here, implementing [`RuntimeAdapter`] for it, and teaching [`detect_available_runtimes`] to probe for it.",
+                    "description": "Which container runtime backs an adapter / container row.\n\nRuntimeKind is the single discriminator the reconciler keys on when it picks a remediation primitive (e.g. docker start vs pct start vs machinectl start). Adding a new runtime in the future means adding a variant here, implementing RuntimeAdapter for it, and teaching detect_available_runtimes to probe for it.",
                     "key": "runtime",
                     "required": true,
                     "title": "Runtime",
@@ -75400,7 +75403,7 @@
             "access": {
               "role": "super-admin"
             },
-            "description": "Move the identity pin of `subject` to a new key; only `subject` itself may call it.",
+            "description": "Move the identity pin of subject to a new key; only subject itself may call it.",
             "form": [
               {
                 "constraints": {
@@ -75443,7 +75446,7 @@
             "form": [
               {
                 "constraints": {},
-                "description": "The service as the init system spells it, e.g. `act_runner`.",
+                "description": "The service as the init system spells it, e.g. act_runner.",
                 "key": "service",
                 "required": true,
                 "title": "Service",
@@ -75459,7 +75462,7 @@
             "access": {
               "role": "super-admin"
             },
-            "description": "Revoke every mesh certificate issued to `subject`; runs on a CA holder.",
+            "description": "Revoke every mesh certificate issued to subject; runs on a CA holder.",
             "form": [
               {
                 "constraints": {
@@ -75493,7 +75496,7 @@
               },
               {
                 "constraints": {},
-                "description": "Transitional: `--scope` is gone. It was a caller-chosen mode standing in for addressing — omit `--id` for every system, pass one for a single system (#647). Rejected rather than ignored, because these args carry no `deny_unknown_fields`: a stale client sending `{\"scope\":\"host\"}` would otherwise be silently promoted from \"just me\" to \"the whole fleet\".",
+                "description": "Transitional: --scope is gone. It was a caller-chosen mode standing in for addressing — omit --id for every system, pass one for a single system (#647). Rejected rather than ignored, because these args carry no deny_unknown_fields: a stale client sending {\"scope\":\"host\"} would otherwise be silently promoted from \"just me\" to \"the whole fleet\".",
                 "key": "scope",
                 "required": false,
                 "title": "Scope",
@@ -75516,7 +75519,7 @@
               },
               {
                 "constraints": {},
-                "description": "Switch update channel: stable | beta. On change, applies latest on the new channel. (For local hot-reload dev builds use `orca dev enable` — that is a separate mechanism, not an update channel.)",
+                "description": "Switch update channel: stable | beta. On change, applies latest on the new channel. (For local hot-reload dev builds use orca dev enable — that is a separate mechanism, not an update channel.)",
                 "key": "channel",
                 "required": false,
                 "title": "Channel",
@@ -75524,7 +75527,7 @@
               },
               {
                 "constraints": {},
-                "description": "Apply a specific version (semver, leading `v` optional) as a one-shot — it does not pin, and never blocks a later update to latest. Omit to update to the channel latest. A daemon never updates itself; updates come from an operator, or from the rollout controller under the meerkat policy.",
+                "description": "Apply a specific version (semver, leading v optional) as a one-shot — it does not pin, and never blocks a later update to latest. Omit to update to the channel latest. A daemon never updates itself; updates come from an operator, or from the rollout controller under the meerkat policy.",
                 "key": "version",
                 "required": false,
                 "title": "Version",
@@ -75532,7 +75535,7 @@
               },
               {
                 "constraints": {},
-                "description": "The sha256 digests `version` was verified with on the rollout controller. When set, the downloaded binary must match one of them, on the direct and the delegated fetch alike, and `version` is required.",
+                "description": "The sha256 digests version was verified with on the rollout controller. When set, the downloaded binary must match one of them, on the direct and the delegated fetch alike, and version is required.",
                 "fields": [
                   {
                     "constraints": {},
@@ -75556,7 +75559,7 @@
               },
               {
                 "constraints": {},
-                "description": "Set by a controller that previews its legs with `dryRun`. A direct call (`self_only` unset) applies unless `dryRun`; a `self_only` leg applies only when this (or `version`) is set and `dryRun` is not, so a bare `self_only` probe never applies.",
+                "description": "Set by a controller that previews its legs with dryRun. A direct call (self_only unset) applies unless dryRun; a self_only leg applies only when this (or version) is set and dryRun is not, so a bare self_only probe never applies.",
                 "key": "dry_run_leg",
                 "required": false,
                 "title": "Dry Run Leg",
@@ -75572,7 +75575,7 @@
               },
               {
                 "constraints": {},
-                "description": "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `systems.update.create` to roll.",
+                "description": "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub https://api.github.com/repos/<org>/<repo> or a Gitea http(s)://<host>/api/v1/repos/<org>/<repo> — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). http:// is allowed for an internal Gitea over the trusted LAN/mesh. The literal github (or default) clears the override back to the compiled-in GitHub default. Distinct from dev_source (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate systems.update.create to roll.",
                 "key": "release_source",
                 "required": false,
                 "title": "Release Source",
@@ -75580,7 +75583,7 @@
               },
               {
                 "constraints": {},
-                "description": "Set the fleet plugin signature policy: `enforce` refuses a plugin release published without a `.minisig`; `warn` (the default) installs it with a warning, untrusted for privileged ops. A signature that does not verify is refused under both.",
+                "description": "Set the fleet plugin signature policy: enforce refuses a plugin release published without a .minisig; warn (the default) installs it with a warning, untrusted for privileged ops. A signature that does not verify is refused under both.",
                 "key": "plugin_signatures",
                 "required": false,
                 "title": "Plugin Signatures",
@@ -75591,7 +75594,7 @@
                   "format": "uint",
                   "minimum": 0.0
                 },
-                "description": "Zero-based page of the version list to return in `available_versions`. The list is channel-scoped and ordered most-recent-first; page 0 is the newest `versions_per_page` releases. `versions_total` reports the full count so callers can drive a pager. Omit → page 0.",
+                "description": "Zero-based page of the version list to return in available_versions. The list is channel-scoped and ordered most-recent-first; page 0 is the newest versions_per_page releases. versions_total reports the full count so callers can drive a pager. Omit → page 0.",
                 "key": "versions_page",
                 "required": false,
                 "title": "Versions Page",
@@ -75614,7 +75617,7 @@
                     "channels"
                   ]
                 },
-                "description": "Narrowed response views for `systems.update.create`.",
+                "description": "Narrowed response views for systems.update.create.",
                 "key": "view",
                 "required": false,
                 "title": "View",
@@ -75622,7 +75625,7 @@
               },
               {
                 "constraints": {},
-                "description": "Change this host's OS hostname. Also updates `host.display_name` setting.",
+                "description": "Change this host's OS hostname. Also updates host.display_name setting.",
                 "key": "hostname",
                 "required": false,
                 "title": "Hostname",
@@ -75638,7 +75641,7 @@
               },
               {
                 "constraints": {},
-                "description": "Toggle local (loopback) operator login on THIS host. `true` (default when unset) accepts `orca sessions create`/MCP/REST login over loopback; `false` refuses it so only browser/remote signin remains. Per-instance security control — disabling it on a host with no browser signin path can lock you out, so re-enable requires an existing session.",
+                "description": "Toggle local (loopback) operator login on THIS host. true (default when unset) accepts orca sessions create/MCP/REST login over loopback; false refuses it so only browser/remote signin remains. Per-instance security control — disabling it on a host with no browser signin path can lock you out, so re-enable requires an existing session.",
                 "key": "local_login",
                 "required": false,
                 "title": "Local Login",
@@ -75714,7 +75717,7 @@
               },
               {
                 "constraints": {},
-                "description": "`component=web`: the exact route path to give an owner, e.g. `/`.",
+                "description": "component=web: the exact route path to give an owner, e.g. /.",
                 "key": "web_path",
                 "required": false,
                 "title": "Web Path",
@@ -75722,7 +75725,7 @@
               },
               {
                 "constraints": {},
-                "description": "`component=web`: the provider to serve `webPath`.",
+                "description": "component=web: the provider to serve webPath.",
                 "key": "web_owner",
                 "required": false,
                 "title": "Web Owner",
@@ -75737,7 +75740,7 @@
                     "set_retention"
                   ]
                 },
-                "description": "Discrete `systems.update.create` actions. `None` (the default) runs the binary/host update flow.",
+                "description": "Discrete systems.update.create actions. None (the default) runs the binary/host update flow.",
                 "key": "action",
                 "required": false,
                 "title": "Action",
@@ -75745,7 +75748,7 @@
               },
               {
                 "constraints": {},
-                "description": "Capability provider name for `enable_cap` / `disable_cap` / `recheck_cap` (e.g. `docker`, `proxmox`).",
+                "description": "Capability provider name for enable_cap / disable_cap / recheck_cap (e.g. docker, proxmox).",
                 "key": "name",
                 "required": false,
                 "title": "Name",
@@ -75753,7 +75756,7 @@
               },
               {
                 "constraints": {},
-                "description": "Operator-visible reason for `disable_cap`.",
+                "description": "Operator-visible reason for disable_cap.",
                 "key": "reason",
                 "required": false,
                 "title": "Reason",
@@ -75761,7 +75764,7 @@
               },
               {
                 "constraints": {},
-                "description": "Peer id to scope this knob to. Omit to write the global default. The CLI long is `--retention-peer` to avoid colliding with the global `--peer` mesh-dispatch flag (#455); the serde/MCP field stays `peer`.",
+                "description": "Peer id to scope this knob to. Omit to write the global default. The CLI long is --retention-peer to avoid colliding with the global --peer mesh-dispatch flag (#455); the serde/MCP field stays peer.",
                 "key": "peer",
                 "required": false,
                 "title": "Peer",
@@ -75801,7 +75804,7 @@
                 "constraints": {
                   "format": "int64"
                 },
-                "description": "Instance-global: rows kept per job in `scheduler_runs`. Only valid on the global view (omit `peer`); must be positive. Omit to leave unchanged.",
+                "description": "Instance-global: rows kept per job in scheduler_runs. Only valid on the global view (omit peer); must be positive. Omit to leave unchanged.",
                 "key": "schedulerRunsPerJob",
                 "required": false,
                 "title": "Scheduler Runs Per Job",
@@ -75811,7 +75814,7 @@
                 "constraints": {
                   "format": "int64"
                 },
-                "description": "Instance-global: `session_events` retention window in days. Only valid on the global view (omit `peer`). Omit to leave unchanged.",
+                "description": "Instance-global: session_events retention window in days. Only valid on the global view (omit peer). Omit to leave unchanged.",
                 "key": "sessionEventsDays",
                 "required": false,
                 "title": "Session Events Days",
@@ -75895,7 +75898,7 @@
             "form": [
               {
                 "constraints": {},
-                "description": "The schedule's name, from `systems/{id}/schedules`.",
+                "description": "The schedule's name, from systems/{id}/schedules.",
                 "key": "name",
                 "required": true,
                 "title": "Name",
@@ -75953,7 +75956,7 @@
               },
               {
                 "constraints": {},
-                "description": "Transitional: `--scope` is gone. It was a caller-chosen mode standing in for addressing — omit `--id` for every system, pass one for a single system (#647). Rejected rather than ignored, because these args carry no `deny_unknown_fields`: a stale client sending `{\"scope\":\"host\"}` would otherwise be silently promoted from \"just me\" to \"the whole fleet\".",
+                "description": "Transitional: --scope is gone. It was a caller-chosen mode standing in for addressing — omit --id for every system, pass one for a single system (#647). Rejected rather than ignored, because these args carry no deny_unknown_fields: a stale client sending {\"scope\":\"host\"} would otherwise be silently promoted from \"just me\" to \"the whole fleet\".",
                 "key": "scope",
                 "required": false,
                 "title": "Scope",
@@ -75976,7 +75979,7 @@
               },
               {
                 "constraints": {},
-                "description": "Switch update channel: stable | beta. On change, applies latest on the new channel. (For local hot-reload dev builds use `orca dev enable` — that is a separate mechanism, not an update channel.)",
+                "description": "Switch update channel: stable | beta. On change, applies latest on the new channel. (For local hot-reload dev builds use orca dev enable — that is a separate mechanism, not an update channel.)",
                 "key": "channel",
                 "required": false,
                 "title": "Channel",
@@ -75984,7 +75987,7 @@
               },
               {
                 "constraints": {},
-                "description": "Apply a specific version (semver, leading `v` optional) as a one-shot — it does not pin, and never blocks a later update to latest. Omit to update to the channel latest. A daemon never updates itself; updates come from an operator, or from the rollout controller under the meerkat policy.",
+                "description": "Apply a specific version (semver, leading v optional) as a one-shot — it does not pin, and never blocks a later update to latest. Omit to update to the channel latest. A daemon never updates itself; updates come from an operator, or from the rollout controller under the meerkat policy.",
                 "key": "version",
                 "required": false,
                 "title": "Version",
@@ -75992,7 +75995,7 @@
               },
               {
                 "constraints": {},
-                "description": "The sha256 digests `version` was verified with on the rollout controller. When set, the downloaded binary must match one of them, on the direct and the delegated fetch alike, and `version` is required.",
+                "description": "The sha256 digests version was verified with on the rollout controller. When set, the downloaded binary must match one of them, on the direct and the delegated fetch alike, and version is required.",
                 "fields": [
                   {
                     "constraints": {},
@@ -76016,7 +76019,7 @@
               },
               {
                 "constraints": {},
-                "description": "Set by a controller that previews its legs with `dryRun`. A direct call (`self_only` unset) applies unless `dryRun`; a `self_only` leg applies only when this (or `version`) is set and `dryRun` is not, so a bare `self_only` probe never applies.",
+                "description": "Set by a controller that previews its legs with dryRun. A direct call (self_only unset) applies unless dryRun; a self_only leg applies only when this (or version) is set and dryRun is not, so a bare self_only probe never applies.",
                 "key": "dry_run_leg",
                 "required": false,
                 "title": "Dry Run Leg",
@@ -76032,7 +76035,7 @@
               },
               {
                 "constraints": {},
-                "description": "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `systems.update.create` to roll.",
+                "description": "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub https://api.github.com/repos/<org>/<repo> or a Gitea http(s)://<host>/api/v1/repos/<org>/<repo> — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). http:// is allowed for an internal Gitea over the trusted LAN/mesh. The literal github (or default) clears the override back to the compiled-in GitHub default. Distinct from dev_source (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate systems.update.create to roll.",
                 "key": "release_source",
                 "required": false,
                 "title": "Release Source",
@@ -76040,7 +76043,7 @@
               },
               {
                 "constraints": {},
-                "description": "Set the fleet plugin signature policy: `enforce` refuses a plugin release published without a `.minisig`; `warn` (the default) installs it with a warning, untrusted for privileged ops. A signature that does not verify is refused under both.",
+                "description": "Set the fleet plugin signature policy: enforce refuses a plugin release published without a .minisig; warn (the default) installs it with a warning, untrusted for privileged ops. A signature that does not verify is refused under both.",
                 "key": "plugin_signatures",
                 "required": false,
                 "title": "Plugin Signatures",
@@ -76051,7 +76054,7 @@
                   "format": "uint",
                   "minimum": 0.0
                 },
-                "description": "Zero-based page of the version list to return in `available_versions`. The list is channel-scoped and ordered most-recent-first; page 0 is the newest `versions_per_page` releases. `versions_total` reports the full count so callers can drive a pager. Omit → page 0.",
+                "description": "Zero-based page of the version list to return in available_versions. The list is channel-scoped and ordered most-recent-first; page 0 is the newest versions_per_page releases. versions_total reports the full count so callers can drive a pager. Omit → page 0.",
                 "key": "versions_page",
                 "required": false,
                 "title": "Versions Page",
@@ -76074,7 +76077,7 @@
                     "channels"
                   ]
                 },
-                "description": "Narrowed response views for `systems.update.create`.",
+                "description": "Narrowed response views for systems.update.create.",
                 "key": "view",
                 "required": false,
                 "title": "View",
@@ -76082,7 +76085,7 @@
               },
               {
                 "constraints": {},
-                "description": "Change this host's OS hostname. Also updates `host.display_name` setting.",
+                "description": "Change this host's OS hostname. Also updates host.display_name setting.",
                 "key": "hostname",
                 "required": false,
                 "title": "Hostname",
@@ -76098,7 +76101,7 @@
               },
               {
                 "constraints": {},
-                "description": "Toggle local (loopback) operator login on THIS host. `true` (default when unset) accepts `orca sessions create`/MCP/REST login over loopback; `false` refuses it so only browser/remote signin remains. Per-instance security control — disabling it on a host with no browser signin path can lock you out, so re-enable requires an existing session.",
+                "description": "Toggle local (loopback) operator login on THIS host. true (default when unset) accepts orca sessions create/MCP/REST login over loopback; false refuses it so only browser/remote signin remains. Per-instance security control — disabling it on a host with no browser signin path can lock you out, so re-enable requires an existing session.",
                 "key": "local_login",
                 "required": false,
                 "title": "Local Login",
@@ -76174,7 +76177,7 @@
               },
               {
                 "constraints": {},
-                "description": "`component=web`: the exact route path to give an owner, e.g. `/`.",
+                "description": "component=web: the exact route path to give an owner, e.g. /.",
                 "key": "web_path",
                 "required": false,
                 "title": "Web Path",
@@ -76182,7 +76185,7 @@
               },
               {
                 "constraints": {},
-                "description": "`component=web`: the provider to serve `webPath`.",
+                "description": "component=web: the provider to serve webPath.",
                 "key": "web_owner",
                 "required": false,
                 "title": "Web Owner",
@@ -76197,7 +76200,7 @@
                     "set_retention"
                   ]
                 },
-                "description": "Discrete `systems.update.create` actions. `None` (the default) runs the binary/host update flow.",
+                "description": "Discrete systems.update.create actions. None (the default) runs the binary/host update flow.",
                 "key": "action",
                 "required": false,
                 "title": "Action",
@@ -76205,7 +76208,7 @@
               },
               {
                 "constraints": {},
-                "description": "Capability provider name for `enable_cap` / `disable_cap` / `recheck_cap` (e.g. `docker`, `proxmox`).",
+                "description": "Capability provider name for enable_cap / disable_cap / recheck_cap (e.g. docker, proxmox).",
                 "key": "name",
                 "required": false,
                 "title": "Name",
@@ -76213,7 +76216,7 @@
               },
               {
                 "constraints": {},
-                "description": "Operator-visible reason for `disable_cap`.",
+                "description": "Operator-visible reason for disable_cap.",
                 "key": "reason",
                 "required": false,
                 "title": "Reason",
@@ -76221,7 +76224,7 @@
               },
               {
                 "constraints": {},
-                "description": "Peer id to scope this knob to. Omit to write the global default. The CLI long is `--retention-peer` to avoid colliding with the global `--peer` mesh-dispatch flag (#455); the serde/MCP field stays `peer`.",
+                "description": "Peer id to scope this knob to. Omit to write the global default. The CLI long is --retention-peer to avoid colliding with the global --peer mesh-dispatch flag (#455); the serde/MCP field stays peer.",
                 "key": "peer",
                 "required": false,
                 "title": "Peer",
@@ -76261,7 +76264,7 @@
                 "constraints": {
                   "format": "int64"
                 },
-                "description": "Instance-global: rows kept per job in `scheduler_runs`. Only valid on the global view (omit `peer`); must be positive. Omit to leave unchanged.",
+                "description": "Instance-global: rows kept per job in scheduler_runs. Only valid on the global view (omit peer); must be positive. Omit to leave unchanged.",
                 "key": "schedulerRunsPerJob",
                 "required": false,
                 "title": "Scheduler Runs Per Job",
@@ -76271,7 +76274,7 @@
                 "constraints": {
                   "format": "int64"
                 },
-                "description": "Instance-global: `session_events` retention window in days. Only valid on the global view (omit `peer`). Omit to leave unchanged.",
+                "description": "Instance-global: session_events retention window in days. Only valid on the global view (omit peer). Omit to leave unchanged.",
                 "key": "sessionEventsDays",
                 "required": false,
                 "title": "Session Events Days",
@@ -76345,7 +76348,7 @@
           "create": [
             {
               "constraints": {},
-              "description": "The inviter to dial: host or `host:port`.",
+              "description": "The inviter to dial: host or host:port.",
               "key": "addr",
               "required": true,
               "title": "Addr",
@@ -76353,7 +76356,7 @@
             },
             {
               "constraints": {},
-              "description": "A single-use token from the inviter's `systems/{id}/join_token`.",
+              "description": "A single-use token from the inviter's systems/{id}/join_token.",
               "key": "token",
               "required": true,
               "title": "Token",
@@ -76395,7 +76398,7 @@
                   "insecure"
                 ]
               },
-              "description": "Whether a system holds mesh trust: a `secure` member signs grants and rotates the mesh CA.",
+              "description": "Whether a system holds mesh trust: a secure member signs grants and rotates the mesh CA.",
               "key": "tier",
               "required": false,
               "title": "Tier",
@@ -76410,7 +76413,7 @@
                   "disabled"
                 ]
               },
-              "description": "Whether orca's self-healing controllers may act automatically on this host.\n\nVariants order from most to least autonomous. `Default` is `Notify` (via `#[default]`, so the derived impl satisfies the workspace `derivable_impls` lint rather than a hand-written `impl Default`).",
+              "description": "Whether orca's self-healing controllers may act automatically on this host.\n\nVariants order from most to least autonomous. Default is Notify (via #[default], so the derived impl satisfies the workspace derivable_impls lint rather than a hand-written impl Default).",
               "key": "remediation",
               "required": false,
               "title": "Remediation",
@@ -76433,7 +76436,7 @@
                 },
                 {
                   "constraints": {},
-                  "description": "Work another member may wake this system for while it sleeps, e.g. `model`. Absent inherits the broader scope; empty wakes for nothing. Default: nothing.",
+                  "description": "Work another member may wake this system for while it sleeps, e.g. model. Absent inherits the broader scope; empty wakes for nothing. Default: nothing.",
                   "item": "text",
                   "key": "wakeFor",
                   "required": false,
@@ -76476,7 +76479,7 @@
             },
             {
               "constraints": {},
-              "description": "The ids of the routes the mesh port binds, from `transport.dialable_routes`, e.g. `tailscale_v4:100.64.0.9`.",
+              "description": "The ids of the routes the mesh port binds, from transport.dialable_routes, e.g. tailscale_v4:100.64.0.9.",
               "item": "text",
               "key": "meshRoutes",
               "required": false,
@@ -76680,7 +76683,7 @@
                 "widget": "text"
               }
             ],
-            "description": "A joined member as the answering system holds it. The answering system's own row carries its `mesh` identity.",
+            "description": "A joined member as the answering system holds it. The answering system's own row carries its mesh identity.",
             "many": true,
             "name": "roster",
             "path": "/v1/systems/{id}/roster",
@@ -77524,7 +77527,7 @@
                   "comics"
                 ]
               },
-              "description": "The media *type* axis — carried on `BackendDef::kind`. This is the primary axis the aggregation surface groups by (`media.detail --media-type audiobooks`).",
+              "description": "The media *type* axis — carried on BackendDef::kind. This is the primary axis the aggregation surface groups by (media.detail --media-type audiobooks).",
               "key": "mediaType",
               "required": true,
               "title": "Media Type",
@@ -77532,11 +77535,11 @@
             },
             {
               "constraints": {},
-              "description": "Repeatable: `--external-id <source>:<id>`, e.g. `tvdb:121361`.",
+              "description": "Repeatable: --external-id <source>:<id>, e.g. tvdb:121361.",
               "fields": [
                 {
                   "constraints": {},
-                  "description": "Id namespace (`tmdb` / `imdb` / `tvdb` / `musicbrainz` / `isbn` / `comicvine` / `audible_asin` / …).",
+                  "description": "Id namespace (tmdb / imdb / tvdb / musicbrainz / isbn / comicvine / audible_asin / …).",
                   "key": "source",
                   "required": true,
                   "title": "Source",
@@ -77608,7 +77611,7 @@
             },
             {
               "constraints": {},
-              "description": "`true` asks every acquirer to want the title, `false` stops wanting it; held copies are kept.",
+              "description": "true asks every acquirer to want the title, false stops wanting it; held copies are kept.",
               "key": "wanted",
               "required": false,
               "title": "Wanted",
@@ -77616,7 +77619,7 @@
             },
             {
               "constraints": {},
-              "description": "With `wanted: true`: preferred quality or format.",
+              "description": "With wanted: true: preferred quality or format.",
               "item": "text",
               "key": "prefer",
               "required": false,
@@ -77625,7 +77628,7 @@
             },
             {
               "constraints": {},
-              "description": "With `wanted: true`: a quality or format never to grab.",
+              "description": "With wanted: true: a quality or format never to grab.",
               "item": "text",
               "key": "reject",
               "required": false,
@@ -77672,7 +77675,7 @@
             },
             {
               "constraints": {},
-              "description": "Metadata to set, e.g. `--field series_index=2`; each server maps the keys onto its own fields.",
+              "description": "Metadata to set, e.g. --field series_index=2; each server maps the keys onto its own fields.",
               "fields": [
                 {
                   "constraints": {},
@@ -78214,7 +78217,7 @@
             "form": [
               {
                 "constraints": {},
-                "description": "The token from `<state>/bootstrap-token`; required while no user exists.",
+                "description": "The token from <state>/bootstrap-token; required while no user exists.",
                 "key": "token",
                 "required": false,
                 "title": "Token",
@@ -78280,7 +78283,7 @@
                     "rotate"
                   ]
                 },
-                "description": "`reveal` returns the value; `rotate` stores, applies and verifies a new one and returns it once.",
+                "description": "reveal returns the value; rotate stores, applies and verifies a new one and returns it once.",
                 "key": "action",
                 "required": true,
                 "title": "Action",
@@ -78297,7 +78300,7 @@
               "role": "any",
               "stepUp": true
             },
-            "description": "Register a passkey (`begin`, then `finish` with the browser's reply) or delete one.",
+            "description": "Register a passkey (begin, then finish with the browser's reply) or delete one.",
             "form": [
               {
                 "constraints": {
@@ -78306,7 +78309,7 @@
                     "delete"
                   ]
                 },
-                "description": "`register` adds a passkey in two phases; `delete` removes one; a `suspect` passkey is deleted and registered again.",
+                "description": "register adds a passkey in two phases; delete removes one; a suspect passkey is deleted and registered again.",
                 "key": "action",
                 "required": true,
                 "title": "Action",
@@ -78319,7 +78322,7 @@
                     "finish"
                   ]
                 },
-                "description": "`begin` returns the options for the browser; `finish` takes its reply.",
+                "description": "begin returns the options for the browser; finish takes its reply.",
                 "key": "phase",
                 "required": false,
                 "title": "Phase",
@@ -78327,7 +78330,7 @@
               },
               {
                 "constraints": {},
-                "description": "At most 64 characters; `register` `begin` only.",
+                "description": "At most 64 characters; register begin only.",
                 "key": "name",
                 "required": false,
                 "title": "Name",
@@ -78335,7 +78338,7 @@
               },
               {
                 "constraints": {},
-                "description": "The ceremony `begin` returned; `finish` only.",
+                "description": "The ceremony begin returned; finish only.",
                 "key": "ceremony",
                 "required": false,
                 "title": "Ceremony",
@@ -78343,7 +78346,7 @@
               },
               {
                 "constraints": {},
-                "description": "The browser's reply to `navigator.credentials.create` or `get`, as `PublicKeyCredential.toJSON()`.",
+                "description": "The browser's reply to navigator.credentials.create or get, as PublicKeyCredential.toJSON().",
                 "fields": [
                   {
                     "constraints": {},
@@ -78354,7 +78357,7 @@
                   },
                   {
                     "constraints": {},
-                    "description": "The browser's `AuthenticatorResponse`, base64url fields as in `PublicKeyCredential.toJSON()`.",
+                    "description": "The browser's AuthenticatorResponse, base64url fields as in PublicKeyCredential.toJSON().",
                     "fields": [
                       {
                         "constraints": {},
@@ -78477,7 +78480,7 @@
                     "delete"
                   ]
                 },
-                "description": "`enroll` starts a TOTP enrollment and returns its secret once; `confirm` finishes it with a code; `delete` removes it, with a code.",
+                "description": "enroll starts a TOTP enrollment and returns its secret once; confirm finishes it with a code; delete removes it, with a code.",
                 "key": "action",
                 "required": true,
                 "title": "Action",
@@ -78485,7 +78488,7 @@
               },
               {
                 "constraints": {},
-                "description": "A current code from the authenticator; `confirm` and `delete` need it.",
+                "description": "A current code from the authenticator; confirm and delete need it.",
                 "key": "code",
                 "required": false,
                 "title": "Code",
@@ -78507,7 +78510,7 @@
             "form": [
               {
                 "constraints": {},
-                "description": "A label unique on this host, e.g. `ci-runner`.",
+                "description": "A label unique on this host, e.g. ci-runner.",
                 "key": "name",
                 "required": true,
                 "title": "Name",
@@ -78525,7 +78528,7 @@
                     "super-admin"
                   ]
                 },
-                "description": "`super-admin`, `admin` or `read`; never above the user's role.",
+                "description": "super-admin, admin or read; never above the user's role.",
                 "key": "role",
                 "required": true,
                 "title": "Role",
@@ -78544,7 +78547,7 @@
               },
               {
                 "constraints": {},
-                "description": "Let a `read` token run data writes.",
+                "description": "Let a read token run data writes.",
                 "key": "canMutate",
                 "required": false,
                 "title": "Can Mutate",
@@ -78597,7 +78600,7 @@
             "widget": "text"
           }
         ],
-        "description": "A person who signs in to orca: their role, state, tokens and profiles. An invite is a user in the `invited` state.",
+        "description": "A person who signs in to orca: their role, state, tokens and profiles. An invite is a user in the invited state.",
         "forms": {
           "create": [
             {
@@ -78634,7 +78637,7 @@
             },
             {
               "constraints": {},
-              "description": "Required for an `active` user.",
+              "description": "Required for an active user.",
               "key": "username",
               "required": false,
               "title": "Username",
@@ -78642,7 +78645,7 @@
             },
             {
               "constraints": {},
-              "description": "Required for an `active` user. Write-only: it is never returned.",
+              "description": "Required for an active user. Write-only: it is never returned.",
               "key": "password",
               "required": false,
               "title": "Password",
@@ -78666,7 +78669,7 @@
             },
             {
               "constraints": {},
-              "description": "An invite's lifetime as `<n>h` or `<n>d`, at most 30d; 7d when omitted.",
+              "description": "An invite's lifetime as <n>h or <n>d, at most 30d; 7d when omitted.",
               "key": "expiresIn",
               "required": false,
               "title": "Expires In",
@@ -78685,7 +78688,7 @@
             },
             {
               "constraints": {},
-              "description": "Device access the invitee is meant to get through the `network.access` seam. Stored only: nothing is provisioned until that seam exists.",
+              "description": "Device access the invitee is meant to get through the network.access seam. Stored only: nothing is provisioned until that seam exists.",
               "fields": [
                 {
                   "constraints": {},
@@ -79078,7 +79081,7 @@
           "severities": {
             "active": "ok",
             "disabled": "info",
-            "invited": "unknown",
+            "invited": "warning",
             "unknown": "unknown"
           }
         },
@@ -79162,7 +79165,7 @@
               },
               {
                 "constraints": {},
-                "description": "Command and args; `argv[0]` must be on the lxc-exec allowlist.",
+                "description": "Command and args; argv[0] must be on the lxc-exec allowlist.",
                 "item": "text",
                 "key": "argv",
                 "required": true,
@@ -79233,7 +79236,7 @@
               },
               {
                 "constraints": {},
-                "description": "POSIX mode as octal, e.g. `0640`.",
+                "description": "POSIX mode as octal, e.g. 0640.",
                 "key": "mode",
                 "required": false,
                 "title": "Mode",
@@ -79241,7 +79244,7 @@
               },
               {
                 "constraints": {},
-                "description": "`user` or `user:group`.",
+                "description": "user or user:group.",
                 "key": "owner",
                 "required": false,
                 "title": "Owner",
@@ -79280,7 +79283,7 @@
               "role": "super-admin",
               "stepUp": true
             },
-            "description": "One hardening change to a workload; planned with `dryRun: true`, applied only on approval.",
+            "description": "One hardening change to a workload; planned with dryRun: true, applied only on approval.",
             "form": [
               {
                 "constraints": {
@@ -79367,7 +79370,7 @@
             "form": [
               {
                 "constraints": {},
-                "description": "Only this runtime: `docker`, `lxc`, `podman` or `nspawn`.",
+                "description": "Only this runtime: docker, lxc, podman or nspawn.",
                 "key": "runtime",
                 "required": false,
                 "title": "Runtime",
@@ -79418,7 +79421,7 @@
             "widget": "select"
           }
         ],
-        "description": "Anything orca runs or uses, in one tree linked by `parent`: machines, guests, containers, cloud and external services.",
+        "description": "Anything orca runs or uses, in one tree linked by parent: machines, guests, containers, cloud and external services.",
         "group": "systems",
         "icon": "workloads",
         "label": "Workload",
@@ -79825,7 +79828,7 @@
             "running": "ok",
             "stopped": "info",
             "unknown": "unknown",
-            "waking": "unknown"
+            "waking": "warning"
           }
         },
         "verbs": {

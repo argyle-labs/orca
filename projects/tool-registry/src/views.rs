@@ -569,6 +569,23 @@ fn status_mapping(field: String, values: Vec<String>) -> Option<StatusMapping> {
     })
 }
 
+fn status_at(schemas: &ComponentSchemas, item: &Object<'_>, field: &str) -> Option<StatusMapping> {
+    let find = |item: &Object<'_>, key: &str| {
+        item.properties
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, value)| options(schemas, value))
+    };
+    let values = match field.split_once('.') {
+        Some((holder, key)) => {
+            let (_, value) = item.properties.iter().find(|(k, _)| *k == holder)?;
+            find(&object(schemas, value), key)
+        }
+        None => find(item, field),
+    };
+    status_mapping(field.to_owned(), values?)
+}
+
 fn status(schemas: &ComponentSchemas, item: &Object<'_>) -> Option<StatusMapping> {
     let status_of = |item: &Object<'_>| {
         STATUS_CANDIDATES.iter().find_map(|candidate| {
@@ -703,11 +720,49 @@ struct SubRoute {
     description: Option<String>,
 }
 
+fn link_target_len(after_label: &str) -> usize {
+    let mut depth = 0_usize;
+    for (at, c) in after_label.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth == 0 {
+            return if at > 0 { at + 1 } else { 0 };
+        }
+    }
+    0
+}
+
+fn plain_text(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, opened)) = rest.split_once('[') {
+        plain.push_str(before);
+        let link = opened.split_once(']').and_then(|(label, after)| {
+            let target = link_target_len(after);
+            let is_link =
+                target > 0 || (label.len() > 1 && label.starts_with('`') && label.ends_with('`'));
+            is_link.then(|| (label, after.get(target..).unwrap_or_default()))
+        });
+        if let Some((label, after)) = link {
+            plain.push_str(label);
+            rest = after;
+        } else {
+            plain.push('[');
+            rest = opened;
+        }
+    }
+    plain.push_str(rest);
+    plain.replace('`', "").replace("Self::", "")
+}
+
 fn description(value: &JsonSchemaDoc) -> Option<String> {
     value
         .get("description")
         .and_then(JsonSchemaDoc::as_str)
-        .map(str::to_owned)
+        .map(plain_text)
 }
 
 fn sub_route(route: &RestRoute, described_by: Option<&JsonSchemaDoc>) -> SubRoute {
@@ -845,14 +900,21 @@ fn resource_view<'s>(
         .label
         .unwrap_or_else(|| title_case(&singular_of(last_segment)));
     let primary = hints.primary.unwrap_or_else(|| primary(schemas, &item));
-    let status = status(schemas, &item);
+    let status = hints
+        .status
+        .and_then(|field| status_at(schemas, &item, &field))
+        .or_else(|| status(schemas, &item));
     ResourceView {
         version: VIEWS_SCHEMA_VERSION,
         key: hints.key,
         resource: resource.to_owned(),
         path: format!("{V1_PREFIX}{resource}"),
         plural: hints.plural.unwrap_or_else(|| plural_of(&label)),
-        description: hints.description.or_else(|| description(item_value)),
+        description: hints
+            .description
+            .as_deref()
+            .map(plain_text)
+            .or_else(|| description(item_value)),
         icon: Some(hints.icon.unwrap_or_else(|| last_segment.to_owned())),
         nav: hints.nav.unwrap_or(true),
         group: hints.group.unwrap_or(NavGroupKey::Operations),
@@ -1285,6 +1347,44 @@ mod tests {
     }
 
     #[test]
+    fn a_declared_status_wins_and_leaves_the_default_as_a_column() {
+        let item = widget_item(&json!({
+            VIEW_EXTENSION: {"status": "level"},
+            "properties": {
+                "name": {"type": "string"},
+                "status": {"type": "string", "enum": ["running"]},
+                "level": {"type": "string", "enum": ["critical", "info"]}
+            }
+        }));
+        let view = view_of(item);
+        assert_eq!(
+            view.status.map(|status| status.field).as_deref(),
+            Some("level")
+        );
+        let columns: Vec<&str> = view.columns.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(columns, ["name", "level", "status"]);
+    }
+
+    #[test]
+    fn descriptions_lose_link_syntax_and_backticks() {
+        assert_eq!(plain_text("(see [`Auto`]) ([a])"), "(see Auto) ([a])");
+        assert_eq!(
+            plain_text(
+                "The default is [`Safe`](Self::Safe), see [`run`](Self::run()) or [`Force`]."
+            ),
+            "The default is Safe, see run or Force."
+        );
+        assert_eq!(
+            plain_text("Read [the guide](https://x.y)."),
+            "Read the guide."
+        );
+        assert_eq!(
+            plain_text("`host_actions: [os_packages]` or [a] (b) [open"),
+            "host_actions: [os_packages] or [a] (b) [open"
+        );
+    }
+
+    #[test]
     fn a_status_may_sit_one_level_inside_a_health_object() {
         let schemas = ComponentSchemas::new();
         let item = item_of(&json!({
@@ -1332,6 +1432,8 @@ mod tests {
             shapes.reference("target", &declared).as_deref(),
             Some("systems")
         );
+        let opted_out = json!({"type": "string", "x-orca-ref": ""});
+        assert_eq!(shapes.reference("shareId", &opted_out), None);
     }
 
     #[test]

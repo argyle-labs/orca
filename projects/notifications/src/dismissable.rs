@@ -62,7 +62,7 @@ pub use contract::notification_source::Fix;
     description = "An alert: something orca or an external source raised, until it is dismissed or suppressed.",
     filter(name = AlertFilter, description = "Which alerts a list returns."),
     sort(name = AlertSortKey, description = "What an alert list is ordered by."),
-    view(group = Overview, order = 2),
+    view(group = Overview, order = 2, status = "severity"),
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "dismissable_notifications", key = "key", resource)]

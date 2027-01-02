@@ -67,6 +67,7 @@ pub struct RestoreBody {
         optional,
         description = "The backup id from `runs`; the newest when omitted."
     )]
+    #[schemars(extend("x-orca-ref" = ""))]
     pub backup_id: Option<String>,
 }
 

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use contract::view::{UNORDERED, ViewVerb};
+use contract::view::{UNORDERED, ViewField, ViewVerb};
 use orca_server as _;
 use tool_registry::resource::{RestRoute, rest_routes};
 
@@ -105,4 +105,52 @@ fn every_nav_list_has_three_columns_or_says_why_not() {
         .collect();
     let explained: Vec<&str> = SHORT_LISTS.iter().map(|(resource, _)| *resource).collect();
     assert_eq!(short, explained, "each short list needs its reason");
+}
+
+fn field_descriptions(fields: &[ViewField]) -> Vec<&str> {
+    fields
+        .iter()
+        .flat_map(|field| {
+            field
+                .description
+                .as_deref()
+                .into_iter()
+                .chain(field_descriptions(&field.fields))
+        })
+        .collect()
+}
+
+#[test]
+fn no_description_carries_rustdoc_syntax() {
+    let document = tool_registry::views::views(&dispatch::v1::document());
+    let descriptions: Vec<&str> = document
+        .views
+        .values()
+        .flat_map(|view| {
+            let actions = view.actions.iter();
+            let forms = view
+                .forms
+                .values()
+                .chain(actions.clone().map(|action| &action.form));
+            view.description
+                .as_deref()
+                .into_iter()
+                .chain(actions.filter_map(|action| action.description.as_deref()))
+                .chain(view.related.iter().filter_map(|r| r.description.as_deref()))
+                .chain(forms.flat_map(|form| field_descriptions(form)))
+        })
+        .collect();
+    assert!(!descriptions.is_empty());
+    let marked: Vec<&&str> = descriptions
+        .iter()
+        .filter(|text| {
+            ["](", "Self::", "[`", "`"]
+                .iter()
+                .any(|mark| text.contains(mark))
+        })
+        .collect();
+    assert!(
+        marked.is_empty(),
+        "rustdoc syntax reaches clients: {marked:?}"
+    );
 }

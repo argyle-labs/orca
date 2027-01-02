@@ -655,8 +655,9 @@ fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
     }
     if let Some(view) = &attr.view {
         let contract = dependency_path(attr, "contract").path;
+        let wire_names = crate::view_hints::wire_names(attr, item)?;
         item.attrs
-            .push(crate::view_hints::extension(&contract, view)?);
+            .push(crate::view_hints::extension(&contract, view, &wire_names)?);
     }
     if let Some(case) = &attr.rename_all {
         item.attrs

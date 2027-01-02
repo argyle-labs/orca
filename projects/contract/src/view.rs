@@ -33,6 +33,7 @@ pub struct ViewHints {
     pub order: Option<u32>,
     pub nav: Option<bool>,
     pub primary: Option<String>,
+    pub status: Option<String>,
     pub key: Option<String>,
 }
 
@@ -89,9 +90,12 @@ impl Severity {
     pub fn of_status(value: &str) -> Self {
         match value.to_ascii_lowercase().as_str() {
             "ok" | "healthy" | "running" | "active" | "ready" | "online" | "up" | "enabled"
-            | "succeeded" | "success" | "done" | "complete" | "completed" | "applied" => Self::Ok,
+            | "succeeded" | "success" | "done" | "complete" | "completed" | "applied"
+            | "resolved" | "approved" | "executed" | "loaded" | "local" => Self::Ok,
             "degraded" | "warning" | "warn" | "pending" | "starting" | "stopping" | "paused"
-            | "updating" | "syncing" | "stale" | "draining" => Self::Warning,
+            | "updating" | "syncing" | "stale" | "draining" | "denied" | "revoked"
+            | "awaiting_local" | "awaiting_remote" | "installednotloaded" | "invited"
+            | "waking" => Self::Warning,
             "failed" | "error" | "critical" | "down" | "offline" | "unhealthy" | "dead"
             | "crashed" | "unreachable" => Self::Critical,
             "stopped" | "disabled" | "idle" | "asleep" | "busy" | "info" | "created" | "queued" => {
@@ -387,6 +391,33 @@ mod tests {
         assert_eq!(Severity::of_status("asleep"), Severity::Info);
         assert_eq!(Severity::of_status("busy"), Severity::Info);
         assert_eq!(Severity::of_status("failed"), Severity::Critical);
+    }
+
+    #[test]
+    fn decisions_and_lifecycle_states_have_severities() {
+        for value in ["resolved", "approved", "executed", "loaded", "local"] {
+            assert_eq!(Severity::of_status(value), Severity::Ok, "{value}");
+        }
+        for value in [
+            "denied",
+            "revoked",
+            "awaiting_local",
+            "awaiting_remote",
+            "installedNotLoaded",
+            "invited",
+            "waking",
+        ] {
+            assert_eq!(Severity::of_status(value), Severity::Warning, "{value}");
+        }
+        for value in [
+            "dismissed",
+            "suppressed",
+            "expired",
+            "manifest",
+            "notInstalled",
+        ] {
+            assert_eq!(Severity::of_status(value), Severity::Unknown, "{value}");
+        }
     }
 
     #[test]

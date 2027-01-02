@@ -78,7 +78,8 @@ sub-resource routes become actions and related entries:
 A sub-resource with both routes is in both lists.
 
 An action's `description` is the one its request body type declares, and a
-related entry's is its response item's. An action whose body has no fields,
+related entry's is its response item's. Every description is plain text:
+link syntax and backticks are removed. An action whose body has no fields,
 and an item type with no description, leave it out.
 
 ## Columns
@@ -112,7 +113,12 @@ A form field and a section's detail describe what they hold:
   singular name is `<x>`. It is absent when nothing matches. Columns carry it
   too.
 
-An object that is a tagged union shows its first variant's fields.
+An `x-orca-ref` of `""` says the field refers to no resource.
+
+**Limitation: tagged unions.** The document has no way to express
+alternatives. An object that is a tagged union carries only its first
+variant's `fields`, in forms and in details, so a client cannot draw or fill
+in the other variants from this document.
 
 ## Navigation groups
 
@@ -137,7 +143,9 @@ A resource's item type overrides any convention with `view(...)` on its
 ```
 
 The keys are the fields of `contract::view::ViewHints`: `label`, `plural`,
-`description`, `icon`, `group`, `order`, `nav`, `primary` and `key`. `order`
+`description`, `icon`, `group`, `order`, `nav`, `primary`, `status` and `key`.
+`primary` and `status` name a field as the API spells it, and `status` may be a
+dotted path; an unknown field does not compile. `order`
 needs `group`. The macro writes them to the type's schema as `x-orca-view`,
 which is where the view builder reads them.
 
