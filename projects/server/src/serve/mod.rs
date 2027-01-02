@@ -1798,6 +1798,34 @@ fn watch_upgrade(
     })
 }
 
+async fn close_signed_out<S>(socket: &mut S)
+where
+    S: futures_util::Sink<tokio_tungstenite::tungstenite::Message> + Unpin,
+{
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+    let frame = CloseFrame {
+        code: tool_registry::resource::SESSION_ENDED.into(),
+        reason: tool_registry::resource::SESSION_ENDED_REASON.into(),
+    };
+    drop(socket.send(Message::Close(Some(frame))).await);
+    drop(socket.close().await);
+}
+
+pub(crate) async fn refuse_watch(request: axum::extract::Request) -> axum::response::Response {
+    use axum::extract::FromRequestParts;
+    let (mut parts, _) = request.into_parts();
+    ws::WebSocketUpgrade::from_request_parts(&mut parts, &())
+        .await
+        .map_or_else(
+            |_| (StatusCode::UNAUTHORIZED, "auth required").into_response(),
+            |upgrade| {
+                upgrade.on_upgrade(|mut socket| async move { close_signed_out(&mut socket).await })
+            },
+        )
+}
+
 async fn watch_socket(socket: ws::WebSocket, call: dispatch::v1::WatchCall) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
@@ -1818,6 +1846,10 @@ async fn watch_socket(socket: ws::WebSocket, call: dispatch::v1::WatchCall) {
     };
     if let Some(error) = failed {
         let body = contract::api::ApiError::from(&error).for_role(role.as_deref());
+        if body.code == contract::ErrorKind::Unauthorized {
+            close_signed_out(&mut frames.0).await;
+            return;
+        }
         let frame = serde_json::to_vec(&body).unwrap_or_default();
         tool_registry::resource::FrameSink::send(&mut frames, frame).await;
     }

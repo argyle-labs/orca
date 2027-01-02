@@ -25,6 +25,7 @@ pub(crate) fn err(status: StatusCode, msg: &str) -> Response {
     let body = contract::api::ApiError {
         code: error_kind(status),
         message: msg.into(),
+        field: None,
         remediation: Vec::new(),
         detail: None,
     };

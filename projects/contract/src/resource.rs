@@ -341,13 +341,14 @@ impl<T> ResourceStore<T> for NoStore {
 #[orca_macros::object(
     copy,
     eq,
-    description = "What happened to a watched row: it changed, it was deleted, it stopped matching the query, or the watcher fell behind and every row follows again."
+    description = "What happened to a watched row: it changed, it was deleted, it stopped matching the query, the watcher fell behind and every row follows again, or every row that matches now has been sent."
 )]
 pub enum ChangeOp {
     Upsert,
     Delete,
     Leave,
     Resync,
+    Ready,
 }
 
 #[orca_macros::object(
@@ -357,7 +358,15 @@ pub enum ChangeOp {
 pub struct Change<T> {
     pub cursor: u64,
     pub op: ChangeOp,
-    #[orca(optional, description = "The row; `null` on `delete` and `resync`.")]
+    #[orca(
+        optional,
+        description = "The row's id; absent on `resync` and `ready`."
+    )]
+    pub id: Option<String>,
+    #[orca(
+        optional,
+        description = "The row; absent on `delete`, `resync` and `ready`."
+    )]
     pub value: Option<T>,
 }
 
@@ -385,7 +394,10 @@ impl<T: Clone + Send> ChangeFeed for BroadcastChanges<T> {
     fn next(&mut self) -> BoxFuture<'_, ChangeSignal> {
         Box::pin(async move {
             match self.0.recv().await {
-                Ok(_) => ChangeSignal::Changed,
+                Ok(_) => {
+                    while self.0.try_recv().is_ok() {}
+                    ChangeSignal::Changed
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => ChangeSignal::Lagged,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => ChangeSignal::Closed,
             }
@@ -402,6 +414,9 @@ pub trait Watchable: Resource {
 
 pub mod writes {
     use super::ChangeFeed;
+
+    pub const MERGED: &str = "*";
+    pub const SESSIONS: &str = "sessions";
 
     #[cfg(feature = "in-process")]
     const CAPACITY: usize = 256;
@@ -430,9 +445,64 @@ pub mod writes {
         Box::new(super::BroadcastChanges(subscribe()))
     }
 
+    #[cfg(feature = "in-process")]
+    #[derive(Debug)]
+    struct Named {
+        entities: &'static [&'static str],
+        rx: tokio::sync::broadcast::Receiver<&'static str>,
+    }
+
+    #[cfg(feature = "in-process")]
+    impl Named {
+        fn heard(
+            &self,
+            entity: &Result<&'static str, tokio::sync::broadcast::error::RecvError>,
+        ) -> Option<super::ChangeSignal> {
+            use tokio::sync::broadcast::error::RecvError;
+            match entity {
+                Ok(entity) => (*entity == MERGED || self.entities.contains(entity))
+                    .then_some(super::ChangeSignal::Changed),
+                Err(RecvError::Lagged(_)) => Some(super::ChangeSignal::Lagged),
+                Err(RecvError::Closed) => Some(super::ChangeSignal::Closed),
+            }
+        }
+    }
+
+    #[cfg(feature = "in-process")]
+    impl ChangeFeed for Named {
+        fn next(&mut self) -> utils::BoxFuture<'_, super::ChangeSignal> {
+            Box::pin(async move {
+                let mut signal = None;
+                while signal.is_none() {
+                    let entity = self.rx.recv().await;
+                    signal = self.heard(&entity);
+                }
+                signal.unwrap_or(super::ChangeSignal::Closed)
+            })
+        }
+    }
+
+    #[cfg(feature = "in-process")]
+    #[must_use]
+    pub fn of(entities: &'static [&'static str]) -> Box<dyn ChangeFeed> {
+        Box::new(Named {
+            entities,
+            rx: subscribe(),
+        })
+    }
+
     #[cfg(not(feature = "in-process"))]
     #[must_use]
     pub fn every_write() -> Box<dyn ChangeFeed> {
+        Box::new(Closed)
+    }
+
+    #[cfg(not(feature = "in-process"))]
+    pub const fn announce(_entity: &'static str) {}
+
+    #[cfg(not(feature = "in-process"))]
+    #[must_use]
+    pub fn of(_entities: &'static [&'static str]) -> Box<dyn ChangeFeed> {
         Box::new(Closed)
     }
 
@@ -451,22 +521,50 @@ pub trait WatchSnapshots<T>: Send {
     fn snapshot(&mut self) -> BoxFuture<'_, Result<Vec<T>>>;
 }
 
+struct ResourceFeed<R> {
+    declared: Box<dyn ChangeFeed>,
+    written: Box<dyn ChangeFeed>,
+    of: std::marker::PhantomData<fn() -> R>,
+}
+
+impl<R: Watchable> ResourceFeed<R> {
+    const WRITTEN: &'static [&'static str] = &[R::NAME, writes::SESSIONS];
+
+    fn open() -> Self {
+        Self {
+            declared: R::changes(),
+            written: writes::of(Self::WRITTEN),
+            of: std::marker::PhantomData,
+        }
+    }
+
+    async fn next(&mut self) -> ChangeSignal {
+        let mut declared = self.declared.next();
+        let mut written = self.written.next();
+        std::future::poll_fn(|cx| match declared.as_mut().poll(cx) {
+            std::task::Poll::Pending => written.as_mut().poll(cx),
+            ready @ std::task::Poll::Ready(_) => ready,
+        })
+        .await
+    }
+}
+
 pub async fn watch<R: Watchable>(
     query: Query<R>,
     snapshots: &mut dyn WatchSnapshots<R::Item>,
     sink: &mut dyn ChangeSink<R::Item>,
 ) -> Result<()> {
     R::require(Method::List)?;
-    let mut feed = R::changes();
+    let mut feed = ResourceFeed::<R>::open();
     let mut watched = Watched::default();
-    let mut open = watched.refresh::<R>(&query, snapshots, sink).await?;
+    let mut open = watched.send_all::<R>(&query, snapshots, sink).await?;
     while open {
         open = match feed.next().await {
             ChangeSignal::Changed => watched.refresh::<R>(&query, snapshots, sink).await?,
             ChangeSignal::Lagged => {
                 watched.rows.clear();
-                watched.emit(sink, ChangeOp::Resync, None).await
-                    && watched.refresh::<R>(&query, snapshots, sink).await?
+                watched.emit(sink, ChangeOp::Resync, None, None).await
+                    && watched.send_all::<R>(&query, snapshots, sink).await?
             }
             ChangeSignal::Closed => false,
         };
@@ -485,15 +583,27 @@ impl Watched {
         &mut self,
         sink: &mut dyn ChangeSink<T>,
         op: ChangeOp,
+        id: Option<String>,
         value: Option<T>,
     ) -> bool {
         self.cursor = self.cursor.saturating_add(1);
         sink.send(Change {
             cursor: self.cursor,
             op,
+            id,
             value,
         })
         .await
+    }
+
+    async fn send_all<R: Resource>(
+        &mut self,
+        query: &Query<R>,
+        snapshots: &mut dyn WatchSnapshots<R::Item>,
+        sink: &mut dyn ChangeSink<R::Item>,
+    ) -> Result<bool> {
+        Ok(self.refresh::<R>(query, snapshots, sink).await?
+            && self.emit(sink, ChangeOp::Ready, None, None).await)
     }
 
     async fn refresh<R: Resource>(
@@ -509,7 +619,7 @@ impl Watched {
             present.insert(id.clone());
             if !crate::paging::admits::<R>(query, &item) {
                 if self.rows.remove(&id).is_some()
-                    && !self.emit(sink, ChangeOp::Leave, Some(item)).await
+                    && !self.emit(sink, ChangeOp::Leave, Some(id), Some(item)).await
                 {
                     return Ok(false);
                 }
@@ -517,8 +627,11 @@ impl Watched {
             }
             let row = serde_json::to_string(&item)?;
             if self.rows.get(&id) != Some(&row) {
-                self.rows.insert(id, row);
-                if !self.emit(sink, ChangeOp::Upsert, Some(item)).await {
+                self.rows.insert(id.clone(), row);
+                if !self
+                    .emit(sink, ChangeOp::Upsert, Some(id), Some(item))
+                    .await
+                {
                     return Ok(false);
                 }
             }
@@ -531,7 +644,7 @@ impl Watched {
             .collect();
         for id in gone {
             self.rows.remove(&id);
-            if !self.emit(sink, ChangeOp::Delete, None).await {
+            if !self.emit(sink, ChangeOp::Delete, Some(id), None).await {
                 return Ok(false);
             }
         }
@@ -640,6 +753,11 @@ pub trait SubResource: SubResourceDecl {
     const REVEALS: bool = true;
 
     fn reason(_body: &Self::Body) -> Option<&str> {
+        None
+    }
+
+    #[must_use]
+    fn preview(_dry_run: &Self::Output) -> Option<crate::plan::ExecutionPlan> {
         None
     }
 
@@ -753,9 +871,19 @@ pub struct BulkPlanRecord {
     pub resource: String,
     pub owner: String,
     pub changes: String,
-    pub ids: Vec<String>,
+    pub rows: Vec<BulkPlanRow>,
     pub max_concurrent: Option<u32>,
     pub expires_at_ms: i64,
+}
+
+#[orca_macros::object(
+    eq,
+    description = "One row a bulk plan froze, and its settable fields' fingerprint then."
+)]
+pub struct BulkPlanRow {
+    pub id: String,
+    #[orca(optional)]
+    pub revision: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

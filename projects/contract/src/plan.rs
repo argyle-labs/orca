@@ -18,6 +18,57 @@ pub struct PlannedChange {
         description = "Optional specifics: old → new, sizes, counts."
     )]
     pub detail: Option<String>,
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "The fields an edit changes, with their values before and after."
+    )]
+    pub fields: Vec<FieldChange>,
+}
+
+#[orca_macros::object(
+    eq,
+    description = "One field an edit changes. A secret field says only that it changes."
+)]
+pub struct FieldChange {
+    #[orca(description = "Dotted path of the field, as the API spells it.")]
+    pub field: String,
+    #[orca(optional, description = "The value now; absent when unset or unknown.")]
+    pub before: Option<JsonAny>,
+    #[orca(
+        optional,
+        description = "The value after; absent when the edit clears it."
+    )]
+    pub after: Option<JsonAny>,
+    #[orca(
+        default,
+        skip_if = "std::ops::Not::not",
+        description = "The field holds a secret, so neither value is shown."
+    )]
+    pub secret: bool,
+}
+
+impl FieldChange {
+    #[must_use]
+    pub fn new(field: String, before: Option<JsonRpcValue>, after: Option<JsonRpcValue>) -> Self {
+        let shown = |value: JsonRpcValue| JsonAny(scrub::redact_json(value));
+        Self {
+            field,
+            before: before.map(shown),
+            after: after.map(shown),
+            secret: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn secret(field: String) -> Self {
+        Self {
+            field,
+            before: None,
+            after: None,
+            secret: true,
+        }
+    }
 }
 
 impl PlannedChange {
@@ -26,7 +77,14 @@ impl PlannedChange {
             target: target.into(),
             action: action.into(),
             detail: None,
+            fields: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_fields(mut self, fields: Vec<FieldChange>) -> Self {
+        self.fields = fields;
+        self
     }
 
     #[must_use]
@@ -114,6 +172,11 @@ pub struct ExecutionPlan {
         description = "The exact args `activities.patch` replays, for a verb that pins what it planned instead of deciding again. Absent means the call's own args."
     )]
     pub replay: Option<JsonAny>,
+    #[orca(
+        optional,
+        description = "Fingerprint of the target's settable fields when it was planned; applying the plan refuses if they changed since."
+    )]
+    pub revision: Option<String>,
 }
 
 impl ExecutionPlan {
@@ -136,6 +199,7 @@ impl ExecutionPlan {
             refusals: Vec::new(),
             reaches: Vec::new(),
             replay: None,
+            revision: None,
         }
     }
 

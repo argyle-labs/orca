@@ -1,5 +1,5 @@
 use contract::api::Mutation;
-use contract::resource::SubResource;
+use contract::resource::{SubResource, SubResourceDecl};
 use contract::step_up::{Factor, StepUp, StepUpRefusal};
 use contract::{CallerIdentity, OrcaError, ToolCtx};
 use rand::Rng;
@@ -67,6 +67,16 @@ fn totp(secret: Vec<u8>, digits: u8) -> Option<Totp> {
         .with_secret(secret)
         .build()
         .ok()
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn current_code(base32_secret: &str) -> Option<String> {
+    let secret = Secret::try_from_base32(base32_secret).ok()?;
+    Some(
+        totp(secret.as_bytes().to_vec(), DIGITS)?
+            .generate(now_secs())
+            .to_string(),
+    )
 }
 
 fn now_secs() -> u64 {
@@ -313,6 +323,21 @@ impl SubResource for UserSecondFactor {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
+            if ctx.dry_run() {
+                own_caller(&key, ctx)?;
+                let (summary, action) = match body.action {
+                    SecondFactorAction::Enroll => ("a TOTP factor would be started", "create"),
+                    SecondFactorAction::Confirm => ("the TOTP factor would be enrolled", "confirm"),
+                    SecondFactorAction::Delete => ("your TOTP factor would be removed", "delete"),
+                };
+                return Ok(Mutation::planned(
+                    Self::TOOL.name,
+                    "users",
+                    &format!("{}/second_factor", key.id),
+                    summary.to_owned(),
+                    action,
+                ));
+            }
             let action = body.action;
             let result = act(&key, &body, ctx);
             match &result {

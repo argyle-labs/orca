@@ -22,7 +22,7 @@ pub fn save(conn: &Connection, plan: &BulkPlanRecord, now_ms: i64) -> Result<()>
             plan.resource,
             plan.owner,
             plan.changes,
-            serde_json::to_string(&plan.ids)?,
+            serde_json::to_string(&plan.rows)?,
             plan.max_concurrent,
             plan.expires_at_ms,
         ],
@@ -89,18 +89,19 @@ fn one(
             ))
         })
         .optional()?;
-    row.map(|(changes, ids, max_concurrent, expires_at_ms)| {
-        Ok(BulkPlanRecord {
-            id: id.to_owned(),
-            resource: resource.to_owned(),
-            owner: owner.to_owned(),
-            changes,
-            ids: serde_json::from_str(&ids)?,
-            max_concurrent,
-            expires_at_ms,
-        })
-    })
-    .transpose()
+    Ok(
+        row.and_then(|(changes, rows, max_concurrent, expires_at_ms)| {
+            Some(BulkPlanRecord {
+                id: id.to_owned(),
+                resource: resource.to_owned(),
+                owner: owner.to_owned(),
+                changes,
+                rows: serde_json::from_str(&rows).ok()?,
+                max_concurrent,
+                expires_at_ms,
+            })
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -114,7 +115,12 @@ mod tests {
             resource: "workload".to_owned(),
             owner: "u1".to_owned(),
             changes: r#"{"state":"stopped"}"#.to_owned(),
-            ids: vec!["a".to_owned(), "b".to_owned()],
+            rows: ["a", "b"]
+                .map(|id| contract::resource::BulkPlanRow {
+                    id: id.to_owned(),
+                    revision: Some("r1".to_owned()),
+                })
+                .to_vec(),
             max_concurrent: Some(2),
             expires_at_ms,
         }

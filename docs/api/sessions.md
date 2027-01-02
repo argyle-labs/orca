@@ -355,6 +355,7 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 | `reaches` | `string[]` | no | The api-surface ops applying the plan may call. |
 | `refusals` | `PlanRefusal[]` | no |  |
 | `replay` | `JsonAny or null` | no | The exact args `activities.patch` replays, for a verb that pins what it planned instead of deciding again. Absent means the call's own args. |
+| `revision` | `string or null` | no | Fingerprint of the target's settable fields when it was planned; applying the plan refuses if they changed since. |
 | `risk` | `Risk` | no | Ordered `Low < Medium < High`. Only `High` is ever declared explicitly; derivation never produces it. One of: `low`, `medium`, `high`. |
 | `summary` | `string` | yes | One-line human summary of the intent. |
 | `tool` | `string` | yes | Canonical `<domain>.<verb>` name of the tool that was planned. |

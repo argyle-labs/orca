@@ -1,5 +1,4 @@
 use anyhow::{Result, anyhow, bail};
-use contract::ToolCtx;
 use contract::account::{AccountKind, CreateRequest, DeleteRequest, NonEmpty, UpdateRequest};
 use contract::api::{Mutation, Singleton};
 use contract::paging::{Page, PageParams};
@@ -7,6 +6,7 @@ use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
     Listed, Resource, ResourceDecl, ResourceStore, SubList, SubResource, SubResourceDecl,
 };
+use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;
 use utils::id::Id;
 
@@ -148,7 +148,10 @@ pub(crate) fn load(id: &Id) -> Result<Account> {
 fn insert_foreign_holder(holder: &AccountHolder) -> Result<()> {
     let account = store::require(&holder.account_id)?;
     if account.unit_id == holder.consumer_unit_id {
-        bail!("the owning unit cannot also hold its own account");
+        return Err(OrcaError::invalid_field(
+            "consumerUnitId",
+            "the owning unit cannot also hold its own account",
+        ));
     }
     store::insert_holder(holder)
 }
@@ -190,20 +193,29 @@ pub(crate) fn ensure_secret_exists(secret_ref: &str) -> Result<()> {
 async fn ensure_provider_serves(provider: &str, kind: AccountKind) -> Result<()> {
     let decl = rotate::provider_named(provider)?.decl().await?;
     if !decl.account_kinds.contains(&kind) {
-        bail!("account provider '{provider}' does not manage {kind:?} accounts");
+        return Err(OrcaError::invalid_field(
+            "kind",
+            format!("account provider '{provider}' does not manage {kind:?} accounts"),
+        ));
     }
     Ok(())
 }
 
 fn ensure_owner_allowed(kind: AccountKind, owner: &Id) -> Result<()> {
     if kind != AccountKind::AppUser {
-        bail!("only an app_user account can belong to a person");
+        return Err(OrcaError::invalid_field(
+            "ownerUserId",
+            "only an app_user account can belong to a person",
+        ));
     }
     if db::pool::Db::process()
         .read(|c| identities::users::find_by_id(c, owner.as_str()))?
         .is_none()
     {
-        bail!("no orca user has the id {owner}");
+        return Err(OrcaError::invalid_field(
+            "ownerUserId",
+            format!("no orca user has the id {owner}"),
+        ));
     }
     Ok(())
 }
@@ -298,7 +310,10 @@ async fn create(draft: AccountDraft) -> Result<Account> {
 async fn update(id: &Id, changes: AccountChanges, ctx: &ToolCtx) -> Result<Account> {
     let mut account = load(id)?;
     if changes.clear_owner && changes.owner_user_id.is_some() {
-        bail!("give an owner or clear it, not both");
+        return Err(OrcaError::invalid_field(
+            "clearOwner",
+            "give an owner or clear it, not both",
+        ));
     }
     if let Some(owner) = &changes.owner_user_id {
         ensure_owner_allowed(account.kind, owner)?;
@@ -493,6 +508,23 @@ impl SubResource for AccountRotate {
     type Output = AccountRotateReport;
     const REQUIRED_ROLE: &'static str = "super-admin";
 
+    fn preview(report: &AccountRotateReport) -> Option<ExecutionPlan> {
+        let mut changes = vec![PlannedChange::new(
+            format!("accounts/{}", report.account_id),
+            "rotate",
+        )];
+        changes.extend(report.targets.iter().map(|target| {
+            PlannedChange::new(format!("units/{}", target.unit_id), "update credential")
+                .with_detail(target.provider.clone())
+        }));
+        Some(
+            ExecutionPlan::generic(Self::TOOL.name, contract::JsonAny::default()).detailed(
+                format!("the credential of `{}` would be replaced", report.name),
+                changes,
+            ),
+        )
+    }
+
     fn post(
         key: AccountKey,
         _body: Singleton,
@@ -557,6 +589,15 @@ impl SubResource for AccountVerify {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<AccountVerifyReport>>> {
         Box::pin(async move {
+            if ctx.dry_run() {
+                let account = load(&key.id)?;
+                return Ok(plan(
+                    Self::TOOL.name,
+                    key.id.as_str(),
+                    format!("the credential of `{}` would be checked", account.name),
+                    vec![PlannedChange::new(format!("accounts/{}", key.id), "verify")],
+                ));
+            }
             let verified = async {
                 let account = load(&key.id)?;
                 ensure_secret_exists(&account.secret_ref)?;

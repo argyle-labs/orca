@@ -27,7 +27,7 @@ Create areas; `dryRun` returns the plan.
 | `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--name` | `NAME` | yes |  | The area's unique name. |
 | `--kind` | `home \| floor \| room \| unknown` | no |  |  |
-| `--parent` | `PARENT` | no |  | The parent's name; an empty value removes it. |
+| `--parent` | `PARENT` | no |  | The id or name of the parent; an empty value removes it. |
 
 ## `orca areas delete`
 
@@ -72,7 +72,7 @@ Set fields of areas; `dryRun` returns the plan.
 | `--id` | `ID` | yes |  |  |
 | `--name` | `NAME` | no |  | A new name; areas inside it follow it. |
 | `--kind` | `home \| floor \| room \| unknown` | no |  |  |
-| `--parent` | `PARENT` | no |  | The parent's name; an empty value removes it. |
+| `--parent` | `PARENT` | no |  | The id or name of the parent; an empty value removes it. |
 
 ## `orca areas watch`
 

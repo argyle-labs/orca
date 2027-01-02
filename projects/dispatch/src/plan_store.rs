@@ -27,7 +27,8 @@ struct RecordedPlan {
     owner: String,
     peer: Option<String>,
     summary: String,
-    inputs: Value,
+    inputs: Option<Value>,
+    revision: Option<String>,
     changes: Vec<PlannedChange>,
     confirmation: Confirmation,
     refusals: Vec<PlanRefusal>,
@@ -115,10 +116,29 @@ fn holds_plaintext_secret(tool: &str, args: &Value) -> bool {
         .any(|field| args.get(field).is_some_and(Value::is_string))
 }
 
-pub(crate) fn record(tool: &str, args: &Value, ctx: &ToolCtx, result: Value) -> Value {
-    let Ok(mut plan) = serde_json::from_value::<ExecutionPlan>(result.clone()) else {
+const PLAN_FIELD: &str = "plan";
+
+fn plan_in(result: &Value) -> serde_json::Result<ExecutionPlan> {
+    serde_json::from_value(result.get(PLAN_FIELD).unwrap_or(result).clone())
+}
+
+pub(crate) fn record(tool: &str, args: &Value, ctx: &ToolCtx, mut result: Value) -> Value {
+    let Ok(plan) = plan_in(&result) else {
         return result;
     };
+    let Ok(recorded) = serde_json::to_value(record_plan(tool, args, ctx, plan)) else {
+        return result;
+    };
+    match result.get_mut(PLAN_FIELD) {
+        Some(slot) => {
+            *slot = recorded;
+            result
+        }
+        None => recorded,
+    }
+}
+
+fn record_plan(tool: &str, args: &Value, ctx: &ToolCtx, mut plan: ExecutionPlan) -> ExecutionPlan {
     let private = crate::registry::sensitive(tool);
     if private {
         redact_all(&mut plan.inputs.0);
@@ -127,7 +147,13 @@ pub(crate) fn record(tool: &str, args: &Value, ctx: &ToolCtx, result: Value) -> 
     let verb_risk = VerbMeta::lookup(tool).map_or(Risk::Medium, |m| m.risk);
     plan.risk = plan.risk.max(verb_risk);
     plan.confirmation = confirmation_for(&plan, args, ctx);
-    let mut replay = plan.replay.take().map_or_else(|| args.clone(), |r| r.0);
+    let frozen = plan
+        .plan_id
+        .as_ref()
+        .map(|id| serde_json::json!({ "planId": id }));
+    let pinned = plan.replay.take().map(|r| r.0).or(frozen);
+    let inputs = pinned.is_none().then(|| plan.inputs.0.clone());
+    let mut replay = pinned.unwrap_or_else(|| args.clone());
     if let Some(obj) = replay.as_object_mut() {
         obj.remove(DRY_RUN_FIELD);
     }
@@ -137,7 +163,7 @@ pub(crate) fn record(tool: &str, args: &Value, ctx: &ToolCtx, result: Value) -> 
             && serde_json::to_vec(&replay).is_ok_and(|b| b.len() <= MAX_PLAN_ARGS_BYTES)
     });
     let plan_id = recordable.and_then(|owner| {
-        let plan_id = Id::mint();
+        let plan_id = plan.plan_id.clone().unwrap_or_else(Id::mint);
         let expires_at_ms = utils::time::now_millis_since_epoch().saturating_add(ttl_ms());
         let recorded = RecordedPlan {
             tool: tool.to_owned(),
@@ -145,7 +171,8 @@ pub(crate) fn record(tool: &str, args: &Value, ctx: &ToolCtx, result: Value) -> 
             owner,
             peer: ctx.peer().map(str::to_owned),
             summary: plan.summary.clone(),
-            inputs: plan.inputs.0.clone(),
+            inputs,
+            revision: plan.revision.clone(),
             changes: plan.changes.clone(),
             confirmation: plan.confirmation.clone(),
             refusals: plan.refusals.clone(),
@@ -157,7 +184,7 @@ pub(crate) fn record(tool: &str, args: &Value, ctx: &ToolCtx, result: Value) -> 
         plan.plan_id = Some(id);
         plan.expires_at = Some(utils::time::Timestamp::at_unix_millis(expires_at_ms));
     }
-    serde_json::to_value(&plan).unwrap_or(result)
+    plan
 }
 
 fn ttl_ms() -> i64 {
@@ -282,8 +309,8 @@ pub async fn apply(plan_id: &Id, confirmation: Option<&str>, ctx: &ToolCtx) -> R
     if let Some(obj) = probe.as_object_mut() {
         obj.insert(DRY_RUN_FIELD.to_owned(), Value::Bool(true));
     }
-    let fresh = crate::registry::dispatch_unrecorded(&plan.tool, probe, &routed).await?;
-    let mut fresh: ExecutionPlan = serde_json::from_value(fresh).map_err(|e| {
+    let fresh = crate::registry::dispatch_preview(&plan.tool, probe, &routed).await?;
+    let mut fresh = plan_in(&fresh).map_err(|e| {
         OrcaError::internal(format!(
             "{}: a fresh dry run did not return a plan: {e}",
             plan.tool
@@ -292,7 +319,8 @@ pub async fn apply(plan_id: &Id, confirmation: Option<&str>, ctx: &ToolCtx) -> R
     redact_secret_args(&plan.tool, &mut fresh.inputs.0);
     if fresh.changes != plan.changes
         || fresh.summary != plan.summary
-        || fresh.inputs.0 != plan.inputs
+        || fresh.revision != plan.revision
+        || plan.inputs.is_some_and(|inputs| fresh.inputs.0 != inputs)
         || !fresh.refusals.is_empty()
     {
         return Err(stale(plan_id, &plan.tool));
@@ -350,7 +378,8 @@ mod tests {
                 owner: owner.into(),
                 peer: None,
                 summary: String::new(),
-                inputs: json!({}),
+                inputs: Some(json!({})),
+                revision: None,
                 changes: Vec::new(),
                 confirmation,
                 refusals,

@@ -18,12 +18,12 @@ enum QueryType {
     Many(Scalar),
 }
 
-struct QuerySchema {
-    root: JsonSchemaDoc,
+pub(super) struct QuerySchema {
+    pub(super) root: JsonSchemaDoc,
 }
 
 impl QuerySchema {
-    fn of<T: JsonSchema>() -> Self {
+    pub(super) fn of<T: JsonSchema>() -> Self {
         Self {
             root: schemars::SchemaGenerator::default()
                 .into_root_schema_for::<T>()
@@ -31,7 +31,7 @@ impl QuerySchema {
         }
     }
 
-    fn resolve<'s>(&'s self, mut schema: &'s JsonSchemaDoc) -> &'s JsonSchemaDoc {
+    pub(super) fn resolve<'s>(&'s self, mut schema: &'s JsonSchemaDoc) -> &'s JsonSchemaDoc {
         loop {
             let referenced = schema
                 .get("$ref")
@@ -249,6 +249,7 @@ pub(super) fn merge<T: JsonSchema>(
             "the query parameter `{key}` collides with the path or the body"
         ))
         .with_code(contract::ErrorCode::ArgsConflict)
+        .with_field(key)
         .into());
     }
     let schema = QuerySchema::of::<T>();

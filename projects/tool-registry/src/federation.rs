@@ -379,6 +379,12 @@ where
         let Some(home) = args.mesh.filter(|m| *m != local_mesh()) else {
             return T::run(args.args, ctx).await;
         };
+        if ctx.dry_run() {
+            return Err(OrcaError::invalid_field(
+                "mesh",
+                format!("orca cannot plan a change on mesh `{home}`; nothing was changed"),
+            ));
+        }
         let forward = SOURCE.get().map(|s| s.forward).ok_or_else(|| {
             OrcaError::unavailable("this mesh has no federation").with_code("federation.not_linked")
         })?;

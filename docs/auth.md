@@ -24,8 +24,10 @@ person signing in with their password.
 Each client gets its own session row. Signing out (`DELETE
 /v1/sessions/current`, with the cookie or the Bearer session) revokes only
 that row and clears the cookie. The CLI's session lives in
-`$ORCA_HOME/session`; a `host` sign-in writes it, and so does a `web` sign-in
-from loopback.
+`$ORCA_HOME/session`. Only a `host` sign-in writes it, and it revokes the
+`host` session it replaces. A `web` sign-in, from loopback too, touches neither,
+so browsers and the CLI on one machine stay signed in side by side. Signing up
+the first user does not sign in the CLI.
 
 Every request and reply shape is in the generated reference, [`api/`](api/).
 

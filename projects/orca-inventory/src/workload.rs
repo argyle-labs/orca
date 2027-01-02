@@ -152,6 +152,7 @@ pub struct Workload {
             description = "Only the direct children of this workload id."
         )
     )]
+    #[schemars(extend("x-orca-ref" = "workload"))]
     pub parent: Option<WorkloadId>,
     #[orca(filter, sort)]
     pub kind: WorkloadKind,

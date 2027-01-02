@@ -371,7 +371,7 @@ fn is_service_data_dir(root: &Path) -> bool {
 pub fn validate_ci_roots(cfg: &DiskGuardConfig, home: Option<&Path>) -> anyhow::Result<()> {
     for raw in &cfg.ci_cache_roots {
         check_ci_root(Path::new(raw), home).map_err(|why| {
-            contract::OrcaError::invalid_field("ciCacheRoots", format!("`{raw}` {why}"))
+            contract::OrcaError::invalid_field("config.ciCacheRoots", format!("`{raw}` {why}"))
         })?;
     }
     Ok(())
@@ -386,7 +386,7 @@ pub struct DiskGuardConfigUpsertArgs {
     )]
     pub scope: Option<String>,
     #[command(flatten)]
-    #[orca(flatten)]
+    #[orca(description = "The settings to store; an omitted one goes back to its default.")]
     pub config: DiskGuardConfig,
 }
 

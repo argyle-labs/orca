@@ -1,12 +1,13 @@
 use anyhow::Result;
 use contract::api::{Health, HealthState, Mutation};
-use contract::area::{AREAS, Area, AreaChanges, AreaDraft, AreaKind};
+use contract::area::{AREAS, Area, AreaChanges, AreaDraft, AreaKind, AreaSettings};
 use contract::network::ItemProvider;
 use contract::provider_registry::ProviderRegistry;
 use contract::resource::{Listed, Resource, ResourceStore};
 use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;
 use utils::id::Id;
+use utils::json::JsonSchemaDoc;
 
 use crate::provided::{self, Provided, ProvidedCache, json};
 
@@ -20,6 +21,7 @@ static CACHE: ProvidedCache<Area> = ProvidedCache::empty();
     view(group = Home, order = 2),
     verbs(list, get, create, patch, delete),
 )]
+#[schemars(transform = parent_id_is_the_link)]
 pub struct AreaItem {
     pub id: Id,
     #[orca(
@@ -36,6 +38,7 @@ pub struct AreaItem {
         description = "The id of the area this one is in; `null` for a home.",
         filter(ty = Id, with = inside, description = "Only the areas directly inside this one.")
     )]
+    #[schemars(extend("x-orca-ref" = "area"))]
     pub parent_id: Option<Id>,
     #[orca(filter(on = state, name = health, ty = HealthState))]
     pub health: Health,
@@ -43,6 +46,24 @@ pub struct AreaItem {
 
 fn inside(item: &AreaItem, parent: &Id) -> bool {
     item.parent_id.as_ref() == Some(parent)
+}
+
+fn named_parent(parent: Option<String>) -> Result<Option<String>> {
+    let Some(id) = parent.as_deref().and_then(|p| p.trim().parse::<Id>().ok()) else {
+        return Ok(parent);
+    };
+    provided::name_of::<AreaItem>(&id)
+        .map(Some)
+        .map_err(|_| OrcaError::invalid_field("parent", format!("no area has the id `{id}`")))
+}
+
+fn parent_id_is_the_link(item: &mut utils::schemars::Schema) {
+    if let Some(parent) = item
+        .pointer_mut("/properties/parent")
+        .and_then(JsonSchemaDoc::as_object_mut)
+    {
+        parent.remove(utils::extension::REF_EXTENSION);
+    }
 }
 
 #[orca::object(args, no_default, description = "Address an area by its id.")]
@@ -67,7 +88,9 @@ impl Resource for AreaItem {
     fn create(draft: AreaDraft, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             let args = json(&draft);
-            provided::create::<Self>(draft.into_spec(), args, ctx).await
+            let mut spec = draft.into_spec();
+            spec.parent = named_parent(spec.parent)?;
+            provided::create::<Self>(spec, args, ctx).await
         })
     }
 
@@ -156,6 +179,16 @@ impl Provided for AreaItem {
         }
     }
 
+    fn before_patch(changes: AreaChanges) -> Result<AreaChanges> {
+        Ok(AreaChanges {
+            settings: AreaSettings {
+                parent: named_parent(changes.settings.parent)?,
+                ..changes.settings
+            },
+            ..changes
+        })
+    }
+
     fn resolve(spec: &Area) -> BoxFuture<'_, Result<Area>> {
         Box::pin(async move { Ok(spec.clone()) })
     }
@@ -163,8 +196,6 @@ impl Provided for AreaItem {
 
 #[cfg(test)]
 mod tests {
-    use contract::area::AreaSettings;
-
     use super::*;
     use crate::provided::test_support::{ctx, in_db};
 

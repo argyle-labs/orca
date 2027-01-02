@@ -187,7 +187,8 @@ pub fn get(id: &Id) -> Result<Option<Account>> {
 }
 
 pub fn require(id: &Id) -> Result<Account> {
-    get(id)?.ok_or_else(|| anyhow::anyhow!("no account with id {id}"))
+    get(id)?
+        .ok_or_else(|| contract::OrcaError::not_found(format!("no account with id {id}")).into())
 }
 
 pub fn conflict(unit_id: &Id, name: &str, secret_ref: &str) -> Result<Option<String>> {

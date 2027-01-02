@@ -3,9 +3,10 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::Result;
 use contract::api::Mutation;
+use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
     BroadcastChanges, ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, SubGet,
-    SubResource, Watchable,
+    SubResource, SubResourceDecl, Watchable,
 };
 use contract::{OrcaError, ToolCtx};
 use system::fleet::PluginFleetUpdateHook;
@@ -432,6 +433,46 @@ impl SubResource for PluginUpdates {
     type Body = PluginUpdateArgs;
     type Output = PluginUpdateOutput;
 
+    fn preview(out: &PluginUpdateOutput) -> Option<ExecutionPlan> {
+        let here = (out.update_available && out.rows.is_empty()).then(|| {
+            PlannedChange::new(format!("plugins/{}", out.name), "update").with_detail(format!(
+                "{} → {}",
+                out.installed_version.as_deref().unwrap_or("not installed"),
+                out.target_version
+            ))
+        });
+        let elsewhere = out
+            .rows
+            .iter()
+            .filter(|row| row.status == system::fleet::UpdateRowStatus::UpdateAvailable)
+            .map(|row| {
+                PlannedChange::new(
+                    format!("systems/{}/plugins/{}", row.host, row.name),
+                    "update",
+                )
+                .with_detail(format!(
+                    "{} → {}",
+                    row.installed.as_deref().unwrap_or("not installed"),
+                    row.target.as_deref().unwrap_or("latest")
+                ))
+            });
+        let skipped = out
+            .errors
+            .iter()
+            .map(|error| PlannedChange::new("systems", "skip").with_detail(error.clone()));
+        let changes: Vec<PlannedChange> =
+            here.into_iter().chain(elsewhere).chain(skipped).collect();
+        let summary = if changes.is_empty() {
+            format!("`{}` has no update to install", out.name)
+        } else {
+            format!("`{}` would be updated as listed", out.name)
+        };
+        Some(
+            ExecutionPlan::generic(Self::TOOL.name, contract::JsonAny::default())
+                .detailed(summary, changes),
+        )
+    }
+
     fn post(
         key: PluginKey,
         body: PluginUpdateArgs,
@@ -439,7 +480,9 @@ impl SubResource for PluginUpdates {
     ) -> BoxFuture<'_, Result<Mutation<PluginUpdateOutput>>> {
         Box::pin(async move {
             let value = plugin_update(&name_of(&key.id)?, body, ctx).await?;
-            changed();
+            if !ctx.dry_run() {
+                changed();
+            }
             Ok(Mutation::Applied { value })
         })
     }

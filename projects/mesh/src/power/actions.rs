@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use contract::ToolCtx;
 use contract::api::{Mutation, Singleton};
 use contract::paging::{Page, PageParams};
 use contract::resource::{SubList, SubResource, SubResourceDecl};
+use contract::{ManualSteps, OrcaError, ToolCtx};
+use db::reachability::ReachState;
 use utils::BoxFuture;
 
 use super::provider::{self, ArmReport, NicWol, PowerProvider};
@@ -33,14 +34,20 @@ impl SubResource for Wake {
     ) -> BoxFuture<'_, Result<Mutation<magic_packet::WakeSent>>> {
         Box::pin(async move {
             let id = key.id.to_string();
-            anyhow::ensure!(
-                !is_local(&key.id),
-                "{id} is this system; it is already awake"
-            );
+            let awake = is_local(&key.id)
+                || db::reachability::reachability(&id)
+                    .is_some_and(|seen| seen.state == ReachState::Reachable);
+            if awake {
+                return Err(OrcaError::conflict(format!("`{id}` is already awake")).into());
+            }
             let target = power_state::wake_target(&id)?.ok_or_else(|| {
-                anyhow::anyhow!(
-                    "no wake MAC is recorded for {id}; it records one when it sleeps with wake-on-LAN armed (systems/{{id}}/arm)"
-                )
+                OrcaError::conflict(format!("orca knows no wake-on-LAN address for `{id}`"))
+                    .with_remediation(
+                        ManualSteps::new("The system never told orca how to wake it").step(
+                            "Arm wake-on-LAN on it",
+                            "While it is awake, run its Arm action; it records its address the next time it sleeps.",
+                        ),
+                    )
             })?;
             let summary = format!("a magic packet would be sent to wake {id}");
             applied(Self::TOOL.name, &key.id, summary, ctx, async move {

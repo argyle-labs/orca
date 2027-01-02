@@ -28,13 +28,28 @@ pub struct WebRouteReport {
     pub notes: Vec<String>,
 }
 
-pub(crate) fn apply(path: Option<&str>, owner: Option<&str>) -> Result<WebRouteReport> {
+pub(crate) fn apply(
+    path: Option<&str>,
+    owner: Option<&str>,
+    dry_run: bool,
+) -> Result<WebRouteReport> {
     let mut notes: Vec<String> = Vec::new();
     let mut selected: Option<WebRouteStatus> = None;
     if let Some(path) = path.map(str::trim).filter(|s| !s.is_empty()) {
         match owner.map(str::trim).filter(|s| !s.is_empty()) {
             None => notes.push("`webOwner` is required alongside `webPath`".into()),
             Some(owner) => match contract::web::set_owner(path, owner) {
+                Ok(()) if dry_run => {
+                    selected =
+                        web_route_table()
+                            .into_iter()
+                            .find(|r| r.path == path)
+                            .map(|route| WebRouteStatus {
+                                active_owner: owner.to_owned(),
+                                ..route
+                            });
+                    notes.push(format!("path '{path}' would be served by '{owner}'"));
+                }
                 Ok(()) => {
                     db::pool::Db::process().write(|_| {
                         settings::set(

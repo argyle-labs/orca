@@ -10,7 +10,8 @@ use crate::sysadmin::{SystemKillOutput, kill_stale};
 use backup::retention_tools::{RetentionSetArgs, RetentionSetOutput, apply_retention_set};
 use contract::RemoteExec;
 use contract::api::Mutation;
-use contract::resource::SubResource;
+use contract::plan::{ExecutionPlan, PlannedChange};
+use contract::resource::{SubResource, SubResourceDecl};
 use mesh::systems::SystemKey;
 use orca::tool_registry::cli::{CliOp, CliRunFuture};
 use orca::tool_registry::resource::SubPostTool;
@@ -251,11 +252,20 @@ impl SubResource for SystemsRelease {
     type Output = FetchReleaseAssetOutput;
 
     fn post(
-        _key: SystemKey,
+        key: SystemKey,
         body: FetchReleaseAssetArgs,
         ctx: &contract::ToolCtx,
     ) -> utils::BoxFuture<'_, Result<Mutation<FetchReleaseAssetOutput>>> {
         Box::pin(async move {
+            if ctx.dry_run() {
+                return Ok(Mutation::planned(
+                    Self::TOOL.name,
+                    "systems",
+                    key.id.as_str(),
+                    "a release binary would be downloaded".to_owned(),
+                    "read",
+                ));
+            }
             Ok(Mutation::Applied {
                 value: system_serve_release(body, ctx).await?,
             })
@@ -603,10 +613,6 @@ impl SystemUpdateArgs {
     }
 }
 
-fn neutralize_system_update(args: &mut SystemUpdateArgs) {
-    args.version = None;
-}
-
 const fn forwarded_leg(mut args: SystemUpdateArgs) -> SystemUpdateArgs {
     args.self_only = true;
     args.dry_run_leg = true;
@@ -726,19 +732,24 @@ impl SubResource for SystemsUpdate {
     type Output = SystemUpdateResult;
     const REQUIRED_ROLE: &'static str = "super-admin";
 
+    fn preview(result: &SystemUpdateResult) -> Option<ExecutionPlan> {
+        preview_update(Self::TOOL.name, result)
+    }
+
     fn post(
         key: SystemKey,
         mut body: SystemUpdateArgs,
         ctx: &contract::ToolCtx,
     ) -> utils::BoxFuture<'_, Result<Mutation<SystemUpdateResult>>> {
         Box::pin(async move {
-            if ctx.dry_run() {
-                neutralize_system_update(&mut body);
-            }
+            let wanted = body.version.clone().filter(|_| ctx.dry_run());
             body.id = Some(key.id);
-            Ok(Mutation::Applied {
-                value: system_update(body, ctx).await?,
-            })
+            let mut value = system_update(body, ctx).await?;
+            if let (SystemUpdateResult::Update(out), Some(wanted)) = (&mut value, wanted) {
+                out.update_available = Some(!same_version(&wanted, &out.current_version));
+                out.latest = Some(wanted);
+            }
+            Ok(Mutation::Applied { value })
         })
     }
 }
@@ -753,21 +764,148 @@ impl SubResource for SystemsRoll {
     type Output = SystemUpdateResult;
     const REQUIRED_ROLE: &'static str = "super-admin";
 
+    fn preview(result: &SystemUpdateResult) -> Option<ExecutionPlan> {
+        preview_update(Self::TOOL.name, result)
+    }
+
     fn post(
         _key: SystemKey,
         mut body: SystemUpdateArgs,
         ctx: &contract::ToolCtx,
     ) -> utils::BoxFuture<'_, Result<Mutation<SystemUpdateResult>>> {
         Box::pin(async move {
-            if ctx.dry_run() {
-                neutralize_system_update(&mut body);
-            }
             body.id = None;
             body.self_only = false;
             Ok(Mutation::Applied {
                 value: system_update(body, ctx).await?,
             })
         })
+    }
+}
+
+fn same_version(a: &str, b: &str) -> bool {
+    a.trim_start_matches('v') == b.trim_start_matches('v')
+}
+
+fn preview_plan(tool: &str, summary: String, changes: Vec<PlannedChange>) -> ExecutionPlan {
+    ExecutionPlan::generic(tool, contract::JsonAny::default()).detailed(summary, changes)
+}
+
+fn version_change(
+    target: String,
+    from: Option<&str>,
+    to: Option<&str>,
+    status: system::fleet::UpdateRowStatus,
+    reason: Option<&str>,
+) -> Option<PlannedChange> {
+    use system::fleet::UpdateRowStatus;
+    match status {
+        UpdateRowStatus::UpdateAvailable => {
+            Some(PlannedChange::new(target, "update").with_detail(format!(
+                "{} → {}",
+                from.unwrap_or("not installed"),
+                to.unwrap_or("latest")
+            )))
+        }
+        UpdateRowStatus::UpToDate | UpdateRowStatus::Updated => None,
+        UpdateRowStatus::Blocked
+        | UpdateRowStatus::Failed
+        | UpdateRowStatus::Asleep
+        | UpdateRowStatus::Pinned
+        | UpdateRowStatus::Unknown => Some(
+            PlannedChange::new(target, "skip")
+                .with_detail(reason.unwrap_or("its version is unknown").to_owned()),
+        ),
+    }
+}
+
+fn preview_fleet(tool: &str, out: &system::fleet::FleetUpdateOutput) -> ExecutionPlan {
+    let systems = out.systems.iter().filter_map(|row| {
+        version_change(
+            format!(
+                "systems/{}",
+                if row.id.is_empty() {
+                    &row.host
+                } else {
+                    &row.id
+                }
+            ),
+            row.current.as_deref(),
+            row.target.as_deref(),
+            row.status,
+            row.reason.as_deref(),
+        )
+    });
+    let plugins = out.plugins.iter().filter_map(|row| {
+        version_change(
+            format!("systems/{}/plugins/{}", row.host, row.name),
+            row.installed.as_deref(),
+            row.target.as_deref(),
+            row.status,
+            row.reason.as_deref(),
+        )
+    });
+    let mut changes: Vec<PlannedChange> = systems.chain(plugins).collect();
+    let updates = changes.iter().filter(|c| c.action == "update").count();
+    if !out.systems.is_empty() {
+        changes.extend(
+            out.errors
+                .iter()
+                .map(|error| PlannedChange::new("systems", "skip").with_detail(error.clone())),
+        );
+    }
+    let skips = changes.len() - updates;
+    let plan = preview_plan(
+        tool,
+        format!("{updates} updates would be installed across the systems; {skips} are skipped"),
+        changes,
+    );
+    if out.systems.is_empty() {
+        return out
+            .errors
+            .iter()
+            .fold(plan, |plan, error| plan.refuse("systems", error.clone()));
+    }
+    plan
+}
+
+fn preview_update(tool: &str, result: &SystemUpdateResult) -> Option<ExecutionPlan> {
+    match result {
+        SystemUpdateResult::Fleet(out) => Some(preview_fleet(tool, out)),
+        SystemUpdateResult::Web(report) => {
+            let changes = report
+                .selected
+                .iter()
+                .map(|route| {
+                    PlannedChange::new(route.path.clone(), "set owner")
+                        .with_detail(route.active_owner.clone())
+                })
+                .collect();
+            Some(preview_plan(tool, report.notes.join("; "), changes))
+        }
+        SystemUpdateResult::Update(out) => {
+            let plan = match out.latest.as_deref() {
+                Some(latest) if out.update_available == Some(true) => preview_plan(
+                    tool,
+                    format!("orca would move from {} to {latest}", out.current_version),
+                    vec![
+                        PlannedChange::new("orca", "update")
+                            .with_detail(format!("{} → {latest}", out.current_version)),
+                    ],
+                ),
+                _ => preview_plan(
+                    tool,
+                    format!("orca {} has no update to install", out.current_version),
+                    Vec::new(),
+                ),
+            };
+            Some(
+                out.errors
+                    .iter()
+                    .fold(plan, |plan, error| plan.refuse("orca", error.clone())),
+            )
+        }
+        SystemUpdateResult::Capability(_) | SystemUpdateResult::Retention(_) => None,
     }
 }
 
@@ -818,25 +956,32 @@ pub(crate) async fn system_update(
     ctx: &contract::ToolCtx,
 ) -> Result<SystemUpdateResult> {
     if args.scope.is_some() {
-        anyhow::bail!(
+        return Err(contract::OrcaError::invalid_field(
+            "scope",
             "`scope` is gone: it chose a mode where an address belongs. Omit `--id` to \
-             update every system, or pass `--id <system>` to update one (#647)."
-        );
+             update every system, or pass `--id <system>` to update one (#647).",
+        ));
     }
 
     if ctx.dry_run()
         && let Some(arg) = dry_run_unpreviewable_arg(&args)
     {
-        return Err(invalid_args(format!(
-            "system.update cannot preview `{arg}`; dryRun covers the daemon and plugin update only"
-        )));
+        return Err(contract::OrcaError::invalid_field(
+            orca::tool_registry::camel_case(arg),
+            format!(
+                "system.update cannot preview `{arg}`; dryRun covers the daemon and plugin update only"
+            ),
+        ));
     }
 
     if let Some(arg) = release_source_conflict(&args) {
-        return Err(invalid_args(format!(
-            "`release_source` only records the release source and applies no update; drop \
-             `{arg}` and run it as a separate `system.update`"
-        )));
+        return Err(contract::OrcaError::invalid_field(
+            orca::tool_registry::camel_case(arg),
+            format!(
+                "`release_source` only records the release source and applies no update; drop \
+                 `{arg}` and run it as a separate `system.update`"
+            ),
+        ));
     }
 
     if ctx.relayed() && !args.self_only {
@@ -863,6 +1008,7 @@ pub(crate) async fn system_update(
         return Ok(SystemUpdateResult::Web(crate::web_routes::apply(
             args.web_path.as_deref(),
             args.web_owner.as_deref(),
+            ctx.dry_run(),
         )?));
     }
     if !this_system && fleet_incompatible_arg(&args).is_none() {
@@ -2786,6 +2932,59 @@ mod tests {
         .expect_err("empty peer set must bail before any network call");
         let msg = err.to_string();
         assert!(msg.contains("no paired mesh member"), "{msg}");
+    }
+
+    #[derive(Default)]
+    struct RecordingFleet(std::sync::Mutex<Vec<bool>>);
+
+    #[async_trait::async_trait]
+    impl system::fleet::FleetUpdateHook for RecordingFleet {
+        async fn fleet_update(
+            &self,
+            req: system::fleet::FleetUpdateRequest,
+            _ctx: &contract::ToolCtx,
+        ) -> Result<system::fleet::FleetUpdateOutput> {
+            self.0.lock().unwrap().push(req.execute);
+            Ok(system::fleet::FleetUpdateOutput {
+                dry_run: !req.execute,
+                systems: vec![system::fleet::FleetSystemResult {
+                    host: "node-1".to_owned(),
+                    current: Some("0.2.28".to_owned()),
+                    target: Some("0.2.29".to_owned()),
+                    status: system::fleet::UpdateRowStatus::UpdateAvailable,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_roll_asks_for_no_update_and_answers_a_plan() {
+        in_scratch_db(async {
+            let fleet = Arc::new(RecordingFleet::default());
+            let hook: Arc<dyn system::fleet::FleetUpdateHook + Send + Sync> =
+                Arc::<RecordingFleet>::clone(&fleet);
+            let mut ctx = serve_ctx();
+            ctx.register_service(hook);
+            ctx.set_dry_run(true);
+            let key = SystemKey {
+                id: utils::id::new().parse().unwrap(),
+            };
+            let Mutation::Applied { value } =
+                SystemsRoll::post(key, SystemUpdateArgs::default(), &ctx)
+                    .await
+                    .unwrap()
+            else {
+                panic!("the roll reports what it found");
+            };
+            assert_eq!(*fleet.0.lock().unwrap(), [false]);
+            let plan = SystemsRoll::preview(&value).unwrap();
+            assert_eq!(plan.changes[0].target, "systems/node-1");
+            assert_eq!(plan.changes[0].action, "update");
+            assert_eq!(plan.changes[0].detail.as_deref(), Some("0.2.28 → 0.2.29"));
+        })
+        .await;
     }
 
     #[tokio::test]

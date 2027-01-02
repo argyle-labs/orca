@@ -735,8 +735,15 @@ pub async fn require_auth(mut req: Request, next: Next) -> Response {
     match authenticate(&mut req, &path).await {
         Err(e) => session_store_unreadable(&e),
         Ok(authenticated) if authenticated || optional => next.run(req).await,
+        Ok(_) if opens_watch(&req) => super::refuse_watch(req).await,
         Ok(_) => (StatusCode::UNAUTHORIZED, "auth required").into_response(),
     }
+}
+
+fn opens_watch(req: &Request) -> bool {
+    req.uri().path().starts_with("/v1/")
+        && axum::extract::Query::<Vec<(String, String)>>::try_from_uri(req.uri())
+            .is_ok_and(|query| dispatch::v1::watching(&query))
 }
 
 pub async fn require_tool_role(req: Request, next: Next) -> Response {

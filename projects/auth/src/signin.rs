@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use contract::api::{Mutation, NoFilter, NoSortKey};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    Carry, FollowUp, NoStore, Resource, ResourceDecl, StdinField, SubResource,
+    Carry, FollowUp, NoStore, Resource, ResourceDecl, StdinField, SubResource, SubResourceDecl,
 };
 use contract::roles::RoleName;
 use contract::transport::{CallerTransport, FreshFactors};
@@ -553,7 +553,10 @@ fn credentials(draft: &SessionDraft) -> anyhow::Result<(&str, &str)> {
         (Some(username), Some(password)) if !username.trim().is_empty() && !password.is_empty() => {
             Ok((username, password))
         }
-        _ => Err(OrcaError::invalid("give a username and a password").into()),
+        (username, password) => Err(OrcaError::invalid_field(
+            first_missing(&[("username", username), ("password", password)]),
+            "give a username and a password",
+        )),
     }
 }
 
@@ -601,12 +604,6 @@ pub(crate) fn start_web_session(
         now: &now.to_rfc3339(),
         expires_at: &expires_at,
     })?;
-    if LoginTransport::of(ctx.transport().as_ref()) == LoginTransport::Loopback {
-        match write_host_session(ctx, &sid) {
-            Ok(()) => tracing::info!("mirrored session to $ORCA_HOME/session (loopback signin)"),
-            Err(e) => tracing::warn!(error = %e, "cli session mirror failed (continuing)"),
-        }
-    }
     let cookie = session_cookie_value(&sid, ttl);
     tracing::info!(set_cookie = %cookie.replacen(&sid, "<sid>", 1), "issuing session cookie");
     ctx.reply_header("set-cookie", cookie);
@@ -716,16 +713,27 @@ fn start_host_session(ctx: &ToolCtx, user: SessionUser<'_>) -> anyhow::Result<Or
     Ok(session)
 }
 
+fn first_missing(fields: &[(&'static str, Option<&str>)]) -> &'static str {
+    fields
+        .iter()
+        .find(|(_, value)| value.is_none_or(|v| v.trim().is_empty()))
+        .map_or("kind", |(field, _)| field)
+}
+
 fn native_authorize(draft: &SessionDraft) -> anyhow::Result<crate::native_signin::NativeAuthorize> {
     let (Some(redirect_uri), Some(state), Some(code_challenge)) = (
         draft.redirect_uri.as_deref(),
         draft.state.as_deref(),
         draft.code_challenge.as_deref(),
     ) else {
-        return Err(OrcaError::invalid(
+        return Err(OrcaError::invalid_field(
+            first_missing(&[
+                ("redirectUri", draft.redirect_uri.as_deref()),
+                ("state", draft.state.as_deref()),
+                ("codeChallenge", draft.code_challenge.as_deref()),
+            ]),
             "a `native` sign-in needs `redirectUri`, `state` and `codeChallenge`",
-        )
-        .into());
+        ));
     };
     crate::native_signin::NativeAuthorize::validate(
         &crate::native_signin::allowed_redirect_uris(),
@@ -750,10 +758,14 @@ fn redeem_code(
         draft.code_verifier.as_deref(),
         draft.redirect_uri.as_deref(),
     ) else {
-        return Err(OrcaError::invalid(
+        return Err(OrcaError::invalid_field(
+            first_missing(&[
+                ("code", draft.code.as_deref()),
+                ("codeVerifier", draft.code_verifier.as_deref()),
+                ("redirectUri", draft.redirect_uri.as_deref()),
+            ]),
             "a `code` session needs `code`, `codeVerifier` and `redirectUri`",
-        )
-        .into());
+        ));
     };
     let grant = match crate::native_signin::redeem(code, verifier, redirect_uri) {
         Ok(grant) => grant,
@@ -1282,6 +1294,16 @@ impl SubResource for SessionStepUp {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
+            if ctx.dry_run() {
+                session_for_action(ctx, &key)?;
+                return Ok(Mutation::planned(
+                    Self::TOOL.name,
+                    "sessions",
+                    "current/step_up",
+                    "your password would be checked and the session stepped up".to_owned(),
+                    "create",
+                ));
+            }
             let (sid, caller) = session_for_action(ctx, &key)?;
             password_matches(ctx, &caller.username, &body.password)?;
             let needs_second_factor = crate::second_factor::SecondFactorPolicy::load()
@@ -1371,6 +1393,16 @@ impl SubResource for SessionSecondFactor {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
+            if ctx.dry_run() {
+                session_for_action(ctx, &key)?;
+                return Ok(Mutation::planned(
+                    Self::TOOL.name,
+                    "sessions",
+                    "current/second_factor",
+                    "your second factor would be checked for this session".to_owned(),
+                    "create",
+                ));
+            }
             let (sid, caller) = session_for_action(ctx, &key)?;
             if body.method == SecondFactorMethod::Passkey {
                 return passkey_second_factor(&sid, &caller, &body, ctx);
@@ -1482,12 +1514,18 @@ impl SubResource for SessionPassword {
             if !crate::password::verify_password(&body.current_password, &auth.password_hash)
                 .unwrap_or(false)
             {
-                return Err(OrcaError::unauthorized("current password incorrect").into());
+                return Err(OrcaError::unauthorized("current password incorrect")
+                    .with_field("currentPassword")
+                    .into());
             }
             if ctx.dry_run() {
-                return Ok(Mutation::Applied {
-                    value: Self { changed: false },
-                });
+                return Ok(Mutation::planned(
+                    Self::TOOL.name,
+                    "sessions",
+                    "current/password",
+                    "your password would change".to_owned(),
+                    "replace",
+                ));
             }
             let hash = crate::password::hash_password(&body.new_password)?;
             db::pool::Db::process().write(|c| {

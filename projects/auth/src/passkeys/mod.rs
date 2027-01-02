@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use contract::api::Mutation;
 use contract::paging::{Page, PageParams};
-use contract::resource::{SubList, SubResource};
+use contract::resource::{SubList, SubResource, SubResourceDecl};
 use contract::{OrcaError, ToolCtx};
 use rand::Rng;
 use utils::BoxFuture;
@@ -39,7 +39,7 @@ pub(crate) fn ceremony_member(args: &utils::json::JsonRpcValue) -> Option<String
 
 inventory::submit! {
     tool_registry::ownership::MemberRoute {
-        tool: <UserPasskeys as contract::resource::SubResourceDecl>::TOOL.name,
+        tool: <UserPasskeys as SubResourceDecl>::TOOL.name,
         member_of: ceremony_member,
     }
 }
@@ -542,13 +542,8 @@ fn second_factor_once_enrolled(user_id: &str, ctx: &ToolCtx) -> anyhow::Result<(
         step_up: false,
         second_factor: true,
     };
-    tool_registry::missing_factor(needs, ctx).map_or(Ok(()), |needed| {
-        Err(
-            contract::refusal::denied(PASSKEYS_TOOL, &format!("this needs {needed}"))
-                .with_code(contract::ErrorCode::AuthForbidden)
-                .into(),
-        )
-    })
+    tool_registry::missing_factor(needs, ctx)
+        .map_or(Ok(()), |needed| Err(needed.refusal(PASSKEYS_TOOL).into()))
 }
 
 fn set_enrolled(user_id: &str) -> anyhow::Result<()> {
@@ -799,6 +794,21 @@ impl SubResource for UserPasskeys {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, anyhow::Result<Mutation<PasskeyChange>>> {
         Box::pin(async move {
+            if ctx.dry_run() {
+                let caller = owner(&key, ctx)?;
+                second_factor_once_enrolled(&caller.user_id, ctx)?;
+                let (summary, action) = match body.action {
+                    PasskeyAction::Register => ("a passkey would be registered", "create"),
+                    PasskeyAction::Delete => ("a passkey would be deleted", "delete"),
+                };
+                return Ok(Mutation::planned(
+                    Self::TOOL.name,
+                    "users",
+                    &format!("{}/passkeys", key.id),
+                    summary.to_owned(),
+                    action,
+                ));
+            }
             let result = act(&key, &body, ctx);
             match &result {
                 Ok(_) => {

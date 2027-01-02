@@ -5,6 +5,7 @@ use container_runtime::RuntimeKind;
 use contract::ToolCtx;
 use contract::api::Mutation;
 use contract::guest_exec::{ExecOutput, ExecRequest, GuestRef, WriteFileRequest};
+use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{SubResource, SubResourceAudit, SubResourceDecl};
 use orca::tool_registry::resource::{PostArgs, SubPostTool, SubResourceAuditStore};
 use orca_inventory::workload::{ExecTarget, Workload, WorkloadKey, WorkloadKind};
@@ -348,6 +349,15 @@ impl SubResource for WorkloadPackages {
                 };
                 return on_node::<Self>(&host, key, body, ctx).await;
             }
+            if ctx.dry_run() {
+                return Ok(Mutation::planned(
+                    Self::TOOL.name,
+                    "workloads",
+                    &id,
+                    format!("the packages installed in `{id}` would be listed"),
+                    "read",
+                ));
+            }
             let mut found = Vec::with_capacity(PACKAGE_SOURCES.len());
             let mut truncated = false;
             for argv in PACKAGE_SOURCES {
@@ -521,9 +531,12 @@ impl SubResource for WorkloadDevices {
     ) -> BoxFuture<'_, Result<Mutation<contract::api::Singleton>>> {
         Box::pin(async move {
             let id = key.id.to_string();
-            let vmid: u32 = id
-                .parse()
-                .map_err(|_| anyhow::anyhow!("workload `{id}` is not an LXC vmid"))?;
+            let vmid: u32 = id.parse().map_err(|_| {
+                contract::OrcaError::invalid_field(
+                    "id",
+                    format!("workload `{id}` is not an LXC vmid"),
+                )
+            })?;
             if ctx.dry_run() {
                 return Ok(Mutation::planned(
                     Self::TOOL.name,
@@ -568,6 +581,21 @@ impl SubResource for WorkloadReconcile {
     type Of = Workload;
     type Body = ReconcileBody;
     type Output = containers::reconciler::ReconcileOutput;
+
+    fn preview(report: &containers::reconciler::ReconcileOutput) -> Option<ExecutionPlan> {
+        let changes: Vec<PlannedChange> = report
+            .rows
+            .iter()
+            .filter(|row| row.action == containers::reconciler::ReconcileAction::Started)
+            .map(|row| PlannedChange::new(format!("workloads/{}/{}", row.host, row.name), "start"))
+            .collect();
+        Some(
+            ExecutionPlan::generic(Self::TOOL.name, contract::JsonAny::default()).detailed(
+                format!("{} containers would be started", changes.len()),
+                changes,
+            ),
+        )
+    }
 
     fn post(
         _key: WorkloadKey,

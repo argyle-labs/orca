@@ -157,7 +157,14 @@ pub fn parse_named_args<A: serde::de::DeserializeOwned>(tool: &str, args: Value)
     serde_path_to_error::deserialize(args).map_err(|e| {
         let field =
             utils::field_path::join(&e.path().to_string(), utils::field_path::take_flattened());
-        let hint = camel_case_hint(&e.inner().to_string()).unwrap_or_default();
+        let problem = e.inner().to_string();
+        let field = match missing_field(&problem) {
+            Some(missing) => {
+                utils::field_path::join(field.as_deref().unwrap_or("."), Some(missing.to_owned()))
+            }
+            None => field,
+        };
+        let hint = camel_case_hint(&problem).unwrap_or_default();
         let err = contract::OrcaError::invalid(format!("invalid args for {tool}: {e}{hint}"))
             .with_code(contract::ErrorCode::ArgsInvalid);
         match field {
@@ -165,6 +172,10 @@ pub fn parse_named_args<A: serde::de::DeserializeOwned>(tool: &str, args: Value)
             None => err.into(),
         }
     })
+}
+
+fn missing_field(problem: &str) -> Option<&str> {
+    problem.strip_prefix("missing field `")?.split('`').next()
 }
 
 fn camel_case_hint(message: &str) -> Option<String> {
@@ -228,6 +239,7 @@ pub trait ErasedTool: Send + Sync {
     fn core_planned(&self) -> bool;
     fn risk(&self) -> contract::Risk;
     fn dry_run_aware(&self) -> bool;
+    fn preview(&self, dry_run: Value) -> Option<contract::plan::ExecutionPlan>;
     fn dry_run_neutralizes(&self) -> bool;
     fn reaches(&self) -> &'static [&'static str];
     fn tool_calls(&self) -> &'static [&'static str];
@@ -356,6 +368,12 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
 
     fn dry_run_aware(&self) -> bool {
         T::DRY_RUN_AWARE
+    }
+
+    fn preview(&self, dry_run: Value) -> Option<contract::plan::ExecutionPlan> {
+        serde_json::from_value(without_dry_run_field(dry_run))
+            .ok()
+            .and_then(T::preview)
     }
 
     fn reaches(&self) -> &'static [&'static str] {

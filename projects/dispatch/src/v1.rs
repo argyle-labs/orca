@@ -15,7 +15,7 @@ use schemars::Schema;
 use tool_registry::resource::{
     ERROR_COMPONENT, FrameSink, OpenApiDocument, OpenApiOperation, OpenApiResponse, OpenApiTag,
     RestRequest, RestRoute, RestWatch, WATCH_FIELD, WatchCaller, error_responses, openapi,
-    reference, rest_routes, security, watch_route,
+    reference, rest_routes, security,
 };
 
 use crate::registry::{HttpCaller, UnboundCaller, http_caller_ctx};
@@ -37,10 +37,14 @@ pub struct WatchCall {
     watch: RestWatch,
     caller: HttpWatchCaller,
     request: RestRequest,
+    signed_in: bool,
 }
 
 impl WatchCall {
     pub async fn run(self, frames: &mut dyn FrameSink) -> anyhow::Result<()> {
+        if !self.signed_in {
+            return Err(session_ended());
+        }
         (self.watch)(self.request, &self.caller, &crate::DISPATCHER, frames).await
     }
 
@@ -48,6 +52,12 @@ impl WatchCall {
     pub fn role(&self) -> Option<String> {
         self.caller.ctx.caller().map(|caller| caller.role)
     }
+}
+
+fn session_ended() -> anyhow::Error {
+    contract::OrcaError::unauthorized("the watching session is no longer valid")
+        .with_code(contract::ErrorCode::AuthRequired)
+        .into()
 }
 
 #[derive(Debug)]
@@ -62,10 +72,7 @@ impl WatchCaller for HttpWatchCaller {
         Box::pin(async move {
             let caller = (self.reauthenticate)(self.headers.clone())
                 .await
-                .ok_or_else(|| {
-                    contract::OrcaError::unauthorized("the watching session is no longer valid")
-                        .with_code(contract::ErrorCode::AuthRequired)
-                })?;
+                .ok_or_else(session_ended)?;
             let mut ctx = self.ctx.clone();
             ctx.set_verified_caller(Some(caller.clone()));
             ctx.set_caller(Some(caller));
@@ -223,7 +230,8 @@ async fn serve(
     reply
 }
 
-fn watching(query: &[(String, String)]) -> bool {
+#[must_use]
+pub fn watching(query: &[(String, String)]) -> bool {
     query
         .iter()
         .any(|(key, value)| key == WATCH_FIELD && value == "true")
@@ -232,6 +240,7 @@ fn watching(query: &[(String, String)]) -> bool {
 async fn serve_or_watch(
     route: &'static RestRoute,
     watch: RestWatch,
+    id: Option<String>,
     state: V1State,
     request: axum::extract::Request,
 ) -> Response {
@@ -250,17 +259,21 @@ async fn serve_or_watch(
             Ok(body) => body,
             Err(rejection) => return rejection.into_response(),
         };
-        return serve(route, state, None, v1, body).await;
+        return serve(route, state, id, v1, body).await;
     }
     let headers = v1.headers.clone();
     let (ctx, mut query, _) = request_ctx(&state, v1);
     query.retain(|(key, _)| key != WATCH_FIELD);
     let request = RestRequest {
-        id: None,
+        id,
         query,
         body: Vec::new(),
     };
-    if let Err(e) = authorize_watch(route, &request, &ctx).await {
+    let signed_in = ctx.caller().is_some();
+    let can_be_told = headers.contains_key(header::UPGRADE);
+    if (signed_in || !can_be_told)
+        && let Err(e) = authorize_watch(route, &request, &ctx).await
+    {
         return error_reply(&e, &ctx);
     }
     let call = WatchCall {
@@ -271,18 +284,28 @@ async fn serve_or_watch(
             reauthenticate: state.reauthenticate,
         },
         request,
+        signed_in,
     };
     (state.upgrade)(parts, call).await
 }
 
 fn method_router(route: &'static RestRoute) -> MethodRouter<V1State> {
-    if let Some(watched) = watch_route(route.path).filter(|_| matches!(route.method, Method::List))
-    {
+    if let Some(watched) = route.watched() {
         let watch = watched.watch;
+        if route.item {
+            return on(
+                filter(route.method),
+                move |State(state): State<V1State>,
+                      Path(id): Path<String>,
+                      request: axum::extract::Request| {
+                    serve_or_watch(route, watch, Some(id), state, request)
+                },
+            );
+        }
         return on(
             filter(route.method),
             move |State(state): State<V1State>, request: axum::extract::Request| {
-                serve_or_watch(route, watch, state, request)
+                serve_or_watch(route, watch, None, state, request)
             },
         );
     }

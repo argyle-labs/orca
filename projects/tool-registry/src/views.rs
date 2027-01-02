@@ -889,6 +889,41 @@ fn plannable(route: &RestRoute, doc: &OpenApiDocument) -> bool {
     })
 }
 
+fn applied_value<'s>(
+    schemas: &'s ComponentSchemas,
+    response: &'s JsonSchemaDoc,
+) -> &'s JsonSchemaDoc {
+    alternatives(response)
+        .find_map(|variant| deref(schemas, variant).get("properties")?.get("value"))
+        .unwrap_or(response)
+}
+
+fn every_field<'s>(
+    schemas: &'s ComponentSchemas,
+    value: &'s JsonSchemaDoc,
+) -> Vec<(&'s str, &'s JsonSchemaDoc)> {
+    let mut seen = BTreeSet::new();
+    std::iter::once(value)
+        .chain(alternatives(value))
+        .flat_map(|shape| object(schemas, shape).properties)
+        .filter(|(key, _)| seen.insert(*key))
+        .collect()
+}
+
+fn result<'s>(shapes: &Shapes<'s>, route: &RestRoute, doc: &'s OpenApiDocument) -> Vec<ViewDetail> {
+    let schemas = shapes.schemas;
+    response_item(schemas, route, doc)
+        .map(|response| non_null(schemas, applied_value(schemas, response)))
+        .map(|value| shapes.items(value).unwrap_or(value))
+        .map(|value| {
+            every_field(schemas, value)
+                .into_iter()
+                .map(|(key, field)| shapes.detail(key, field, &[deref(schemas, value)]))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn actions<'s>(
     shapes: &Shapes<'s>,
     subs: &[&RestRoute],
@@ -910,6 +945,7 @@ fn actions<'s>(
                 path: r.path.to_owned(),
                 access: access(r),
                 form: form(shapes, r, doc),
+                result: result(shapes, r, doc),
                 plannable: plannable(r, doc),
             }
         })
