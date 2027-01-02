@@ -301,6 +301,25 @@ mod daemon_signal_tests {
     }
 
     #[tokio::test]
+    async fn many_requests_at_once_are_all_answered() {
+        let system = FreshSystem::start().await;
+        let (status, body) = system.bootstrap(&system.token(), "root").await;
+        assert_eq!(status, 200, "{body}");
+        let bearer = system.sign_in("root").await;
+        for _ in 0..4 {
+            let answers = futures_util::future::join_all(
+                (0..32).map(|_| system.call("GET", "/v1/users", Some(&bearer), None)),
+            )
+            .await;
+            let refused: Vec<_> = answers
+                .into_iter()
+                .filter(|answer| !matches!(answer, Some((200, _))))
+                .collect();
+            assert!(refused.is_empty(), "{refused:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn raft_leaves_the_join_port_free() {
         let system = FreshSystem::start().await;
         let (status, body) = system.bootstrap(&system.token(), "root").await;
