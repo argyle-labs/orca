@@ -20,6 +20,7 @@ orca/
   CLAUDE.md              Project-specific rules
   docs/                  This directory (see below)
   hooks/                 Event hooks (safety guards, format/lint)
+  images/                Published container images, one directory each
   scripts/               Build + install + release scripts
   tests/                 Workspace-level integration tests
   projects/              All member crates (see architecture.md for the list)
@@ -109,6 +110,7 @@ never gets `sudo`. See [`install-runbook.md`](install-runbook.md).
 | `deploy-host.sh` | Push install — controller ships bytes over SSH |
 | `build-host.sh` | Per-OS/arch release build |
 | `release-lib.sh` | Shared release logic (single source of truth) |
+| `images.sh` | List, build and check the images under `images/` ([`images.md`](images.md)) |
 | `release-local.sh` | Local release: Gitea draft, publish, promote |
 | `dev.sh` | Dev-mode launcher |
 | `setup.sh` | Repo bootstrap (`make init` / `make doctor`) |
