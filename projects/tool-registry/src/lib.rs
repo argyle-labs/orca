@@ -71,7 +71,7 @@ impl Needs {
 }
 
 #[must_use]
-pub fn missing_factor(needs: Needs, ctx: &contract::ToolCtx) -> Option<&'static str> {
+pub fn missing_factor(needs: Needs, ctx: &contract::ToolCtx) -> Option<MissingFactor> {
     CallerView::of(ctx).missing_factor(needs)
 }
 
@@ -110,16 +110,53 @@ impl CallerView {
         }
     }
 
-    const fn missing_factor(&self, needs: Needs) -> Option<&'static str> {
+    const fn missing_factor(&self, needs: Needs) -> Option<MissingFactor> {
         if self.owner_cli {
             None
         } else if needs.step_up && !self.fresh.step_up {
-            Some("a fresh step-up: `POST /v1/sessions/current/step_up`")
+            Some(MissingFactor::StepUp)
         } else if needs.second_factor && !self.fresh.second_factor {
-            Some("a fresh second factor: `POST /v1/sessions/current/second_factor`")
+            Some(MissingFactor::SecondFactor)
         } else {
             None
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingFactor {
+    StepUp,
+    SecondFactor,
+}
+
+impl MissingFactor {
+    const fn detail(self) -> &'static str {
+        match self {
+            Self::StepUp => "this needs a fresh step-up: `POST /v1/sessions/current/step_up`",
+            Self::SecondFactor => {
+                "this needs a fresh second factor: `POST /v1/sessions/current/second_factor`"
+            }
+        }
+    }
+
+    fn remediation(self) -> contract::ManualSteps {
+        match self {
+            Self::StepUp => contract::ManualSteps::new("This needs you to confirm it is you").step(
+                "Enter your password again",
+                "Send it to `POST /v1/sessions/current/step_up`, then repeat what you did.",
+            ),
+            Self::SecondFactor => contract::ManualSteps::new("This needs your second factor").step(
+                "Enter a code or use your passkey",
+                "Send it to `POST /v1/sessions/current/second_factor`, then repeat what you did.",
+            ),
+        }
+    }
+
+    #[must_use]
+    pub fn refusal(self, subject: &str) -> contract::OrcaError {
+        contract::refusal::denied(subject, self.detail())
+            .with_code(contract::ErrorCode::AuthForbidden)
+            .with_remediation(self.remediation())
     }
 }
 
@@ -195,11 +232,7 @@ pub fn authorize_call(name: &str, needs: CallNeeds<'_>, caller: &CallerView) -> 
         }
     }
     if let Some(needed) = caller.missing_factor(needs.factors) {
-        return Err(
-            contract::refusal::denied(name, &format!("this needs {needed}"))
-                .with_code(contract::ErrorCode::AuthForbidden)
-                .into(),
-        );
+        return Err(needed.refusal(name).into());
     }
     Ok(())
 }

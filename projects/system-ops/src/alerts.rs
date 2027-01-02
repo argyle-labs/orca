@@ -108,7 +108,7 @@ impl Resource for Alerts {
                 return plan_remediation(&current, ctx).await;
             }
             let Some(state) = changes.state else {
-                return Ok(Mutation::Applied { value: current });
+                return Ok(Mutation::unchanged(Self::TOOLS.patch.name, current, ctx));
             };
             if ctx.dry_run() {
                 return Ok(Mutation::planned(

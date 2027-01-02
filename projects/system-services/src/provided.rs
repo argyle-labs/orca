@@ -641,18 +641,22 @@ fn finding<P: Provided>(kind: &str, cause: String, steps: ManualSteps) -> Findin
     contract::diagnostics::finding(kind, P::NAME, contract::Severity::Warn, cause, "").fix(steps)
 }
 
+fn singular<P: Provided>() -> String {
+    orca::tool_registry::views::singular_of(P::NAME)
+}
+
 fn unrealized_finding<P: Provided>() -> Finding {
     if P::registry().providers().is_empty() {
         return finding::<P>(
             "unrealized",
             format!(
-                "No plugin provides {}s, so this one is not applied anywhere.",
+                "No plugin provides {}, so this one is not applied anywhere.",
                 P::NAME
             ),
-            ManualSteps::new(format!("No installed plugin realizes {}s", P::NAME)).step(
+            ManualSteps::new(format!("No installed plugin realizes {}", P::NAME)).step(
                 "Install a provider",
                 format!(
-                    "Install a plugin that provides {}s, such as a router or firewall plugin.",
+                    "Install a plugin that provides {}, such as a router or firewall plugin.",
                     P::NAME
                 ),
             ),
@@ -662,13 +666,13 @@ fn unrealized_finding<P: Provided>() -> Finding {
         "unrealized",
         format!(
             "No provider holds this {}, so it is not applied anywhere.",
-            P::NAME
+            singular::<P>()
         ),
         ManualSteps::new("No provider holds it").step(
             "Patch or retry",
             format!(
                 "Patch this {} or retry the write; orca sends it to every provider.",
-                P::NAME
+                singular::<P>()
             ),
         ),
     )
@@ -678,7 +682,7 @@ fn refreshing_finding<P: Provided>() -> Finding {
     finding::<P>(
         "refreshing",
         format!(
-            "orca is still reading {}s from their providers; this shows the desired state.",
+            "orca is still reading {} from their providers; this shows the desired state.",
             P::NAME
         ),
         ManualSteps::new("Providers are read in the background").step(

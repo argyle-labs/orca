@@ -10,6 +10,7 @@
   "ExecutionPlan.reaches": "v1",
   "ExecutionPlan.refusals": "v1",
   "ExecutionPlan.replay": "v1",
+  "ExecutionPlan.revision": "0.2.29",
   "ExecutionPlan.risk": "v1",
   "ExecutionPlan.summary": "v1",
   "ExecutionPlan.tool": "v1"

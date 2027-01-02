@@ -300,9 +300,8 @@ impl Resource for MeshView {
         Box::pin(async move {
             let approving = changes.approve == Some(true);
             if !approving && changes.granted.is_none() {
-                return Ok(Mutation::Applied {
-                    value: find(&key.id)?,
-                });
+                let current = find(&key.id)?;
+                return Ok(Mutation::unchanged(Self::TOOLS.patch.name, current, ctx));
             }
             if ctx.dry_run() {
                 let summary = format!("mesh `{}` would be granted {:?}", key.id, changes.granted);

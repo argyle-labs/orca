@@ -525,6 +525,12 @@
             "$ref": "#/$defs/ViewField"
           }
         },
+        "result": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ViewDetail"
+          }
+        },
         "plannable": {
           "type": "boolean"
         }
@@ -535,6 +541,7 @@
         "path",
         "access",
         "form",
+        "result",
         "plannable"
       ]
     },

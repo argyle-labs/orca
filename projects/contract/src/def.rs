@@ -29,6 +29,11 @@ pub trait OrcaToolDef: Send + Sync + 'static {
 
     fn neutralize_for_dry_run(_args: &mut Self::Args) {}
 
+    #[must_use]
+    fn preview(_dry_run: Self::Output) -> Option<crate::plan::ExecutionPlan> {
+        None
+    }
+
     const OWNER_SCOPE: Option<&'static str> = None;
 
     fn owned_target(_args: &Self::Args) -> Option<String> {

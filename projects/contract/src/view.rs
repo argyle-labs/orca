@@ -200,6 +200,7 @@ pub struct ViewAction {
     pub path: String,
     pub access: VerbAccess,
     pub form: Vec<ViewField>,
+    pub result: Vec<ViewDetail>,
     pub plannable: bool,
 }
 

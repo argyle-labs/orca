@@ -556,6 +556,32 @@ impl contract::resource::SubResource for SystemsRepair {
         Some(&body.reason)
     }
 
+    fn preview(output: &RepairOutput) -> Option<contract::plan::ExecutionPlan> {
+        use contract::plan::{ExecutionPlan, PlannedChange};
+        let RepairOutput::Privilege(repair) = output else {
+            return None;
+        };
+        let sudoers = &repair.sudoers;
+        let changes = sudoers
+            .needs_repair()
+            .then(|| {
+                PlannedChange::new(sudoers.path.clone(), "overwrite")
+                    .with_detail(sudoers.diff.join("\n"))
+            })
+            .into_iter()
+            .collect();
+        Some(
+            ExecutionPlan::generic(
+                <Self as contract::resource::SubResourceDecl>::TOOL.name,
+                contract::JsonAny::default(),
+            )
+            .detailed(
+                format!("the privileges of `{}` would be repaired", sudoers.user),
+                changes,
+            ),
+        )
+    }
+
     fn post(
         key: mesh::systems::SystemKey,
         body: RepairBody,

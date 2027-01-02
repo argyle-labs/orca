@@ -4,7 +4,7 @@ use contract::account::AccountKind;
 use utils::id::Id;
 
 use contract::api::Mutation;
-use contract::resource::SubResource;
+use contract::resource::{SubResource, SubResourceDecl};
 use utils::BoxFuture;
 
 use super::rotate::{self, RotateStatus, RotateStep};
@@ -169,21 +169,26 @@ async fn current_value(secret_ref: &str) -> Result<String> {
     Ok(value.expose_secret().clone())
 }
 
-async fn act(
-    user: &UserKey,
-    body: CredentialBody,
-    ctx: &contract::ToolCtx,
-) -> Result<UserCredential> {
+fn owned_account(user: &UserKey, account_id: &Id, ctx: &contract::ToolCtx) -> Result<Account> {
     let caller = caller_id(ctx)?;
     if caller != user.id.as_str() {
         return Err(
             OrcaError::forbidden("a credential is shown only to the person who owns it").into(),
         );
     }
-    let account = super::resource::load(&body.account_id)?;
+    let account = super::resource::load(account_id)?;
     if !owned(&account, &caller) {
         return Err(OrcaError::forbidden("this app login is not yours").into());
     }
+    Ok(account)
+}
+
+async fn act(
+    user: &UserKey,
+    body: CredentialBody,
+    ctx: &contract::ToolCtx,
+) -> Result<UserCredential> {
+    let account = owned_account(user, &body.account_id, ctx)?;
     super::resource::ensure_secret_exists(&account.secret_ref)?;
     let secret_ref = account.secret_ref.clone();
     let username = account.name.clone();
@@ -227,6 +232,20 @@ impl SubResource for UserCredential {
         ctx: &contract::ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
+            if ctx.dry_run() {
+                let account = owned_account(&key, &body.account_id, ctx)?;
+                let (summary, action) = match body.action {
+                    CredentialAction::Reveal => ("would be shown", "reveal"),
+                    CredentialAction::Rotate => ("would be replaced", "rotate"),
+                };
+                return Ok(Mutation::planned(
+                    Self::TOOL.name,
+                    "accounts",
+                    account.id.as_str(),
+                    format!("the credential of `{}` {summary}", account.name),
+                    action,
+                ));
+            }
             let account_id = body.account_id.to_string();
             let action = body.action;
             let value = super::resource::audit_failure(

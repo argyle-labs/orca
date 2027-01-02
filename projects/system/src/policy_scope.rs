@@ -17,7 +17,10 @@ impl Scope {
         match s.split_once(':') {
             Some(("class", c)) if !c.trim().is_empty() => Ok(Self::Class(c.trim().to_owned())),
             Some(("member", m)) if !m.trim().is_empty() => Ok(Self::Member(m.trim().to_owned())),
-            _ => anyhow::bail!("scope `{s}` must be `fleet`, `class:<name>` or `member:<id>`"),
+            _ => Err(contract::OrcaError::invalid_field(
+                "scope",
+                format!("scope `{s}` must be `fleet`, `class:<name>` or `member:<id>`"),
+            )),
         }
     }
 

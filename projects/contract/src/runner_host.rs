@@ -171,6 +171,7 @@ pub fn pick_runner_host(name: Option<&str>) -> Result<Arc<dyn RunnerHost>> {
             "several runner hosts are registered ({}); pick one with `forge`",
             names()
         ))
+        .with_field("forge")
         .into()),
     }
 }

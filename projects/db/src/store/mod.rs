@@ -158,16 +158,17 @@ impl Tier for Persistent {
 
     fn atomically<X>(f: impl FnOnce(&StoreScope<'_>) -> StoreResult<X>) -> StoreResult<X> {
         let slot = RefCell::new(None);
-        let touched = RefCell::new(Vec::new());
         let result = crate::table::in_transaction(|tx| {
             let scope = StoreScope::new(tx, WriteMode::Local);
             let out = carried(&slot, f(&scope))?;
-            touched.replace(scope.touched.take());
+            scope
+                .touched
+                .take()
+                .into_iter()
+                .for_each(crate::changes::written);
             Ok(out)
         });
-        let out = returned(slot, result)?;
-        announce(&touched);
-        Ok(out)
+        returned(slot, result)
     }
 }
 

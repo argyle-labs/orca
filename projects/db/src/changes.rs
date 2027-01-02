@@ -1,6 +1,13 @@
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
 use tokio::sync::broadcast;
 
-pub const MERGED: &str = "*";
+pub use contract::resource::writes::{MERGED, of as changes};
+
+thread_local! {
+    static UNCOMMITTED: RefCell<BTreeSet<&'static str>> = const { RefCell::new(BTreeSet::new()) };
+}
 
 pub fn notify_write(entity: &'static str) {
     announce(entity);
@@ -11,40 +18,22 @@ pub(crate) fn announce(entity: &'static str) {
     contract::resource::writes::announce(entity);
 }
 
-#[must_use]
-pub fn subscribe() -> broadcast::Receiver<&'static str> {
-    contract::resource::writes::subscribe()
+pub(crate) fn written(table: &'static str) {
+    if crate::pool::transaction_is_open() {
+        UNCOMMITTED.with(|tables| tables.borrow_mut().insert(table));
+    } else {
+        announce(table);
+    }
 }
 
-#[derive(Debug)]
-struct ReplicatedChanges {
-    entities: &'static [&'static str],
-    rx: broadcast::Receiver<&'static str>,
-}
-
-impl contract::resource::ChangeFeed for ReplicatedChanges {
-    fn next(&mut self) -> utils::BoxFuture<'_, contract::resource::ChangeSignal> {
-        use contract::resource::ChangeSignal;
-        use tokio::sync::broadcast::error::RecvError;
-        Box::pin(async move {
-            loop {
-                match self.rx.recv().await {
-                    Ok(entity) if entity == MERGED || self.entities.contains(&entity) => {
-                        return ChangeSignal::Changed;
-                    }
-                    Ok(_) => {}
-                    Err(RecvError::Lagged(_)) => return ChangeSignal::Lagged,
-                    Err(RecvError::Closed) => return ChangeSignal::Closed,
-                }
-            }
-        })
+pub(crate) fn settle(committed: bool) {
+    let tables = UNCOMMITTED.with(RefCell::take);
+    if committed {
+        tables.into_iter().for_each(announce);
     }
 }
 
 #[must_use]
-pub fn changes(entities: &'static [&'static str]) -> Box<dyn contract::resource::ChangeFeed> {
-    Box::new(ReplicatedChanges {
-        entities,
-        rx: subscribe(),
-    })
+pub fn subscribe() -> broadcast::Receiver<&'static str> {
+    contract::resource::writes::subscribe()
 }

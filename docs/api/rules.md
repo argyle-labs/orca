@@ -36,6 +36,7 @@ List rules: paged, searchable, filterable and sortable.
 
 | Status | Description | Type |
 |---|---|---|
+| `101` | With `watch=true`, a WebSocket; each text message is one of these frames. Close code 4401 means the session is no longer valid: sign in again. | `Change_for_RuleItem` |
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
@@ -129,6 +130,7 @@ Read rules.
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
+| `watch` | query | `boolean` | no |  |
 
 #### Response 200 (`RuleItem`)
 
@@ -146,6 +148,7 @@ Read rules.
 
 | Status | Description | Type |
 |---|---|---|
+| `101` | With `watch=true`, a WebSocket; each text message is one of these frames. Close code 4401 means the session is no longer valid: sign in again. | `Change_for_RuleItem` |
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
@@ -257,6 +260,7 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 | `reaches` | `string[]` | no | The api-surface ops applying the plan may call. |
 | `refusals` | `PlanRefusal[]` | no |  |
 | `replay` | `JsonAny or null` | no | The exact args `activities.patch` replays, for a verb that pins what it planned instead of deciding again. Absent means the call's own args. |
+| `revision` | `string or null` | no | Fingerprint of the target's settable fields when it was planned; applying the plan refuses if they changed since. |
 | `risk` | `Risk` | no | Ordered `Low < Medium < High`. Only `High` is ever declared explicitly; derivation never produces it. One of: `low`, `medium`, `high`. |
 | `summary` | `string` | yes | One-line human summary of the intent. |
 | `tool` | `string` | yes | Canonical `<domain>.<verb>` name of the tool that was planned. |

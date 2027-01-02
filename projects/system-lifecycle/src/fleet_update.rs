@@ -325,7 +325,11 @@ async fn run_system(t: &Target, leg: Leg<'_>, ctx: &contract::ToolCtx) -> FleetS
     match crate::commands::update_at(t, leg_args(leg), &leg_ctx(ctx, execute)).await {
         Ok(SystemUpdateResult::Update(out)) => {
             row.current = Some(out.current_version.clone());
-            row.target.clone_from(&out.latest);
+            row.target = leg
+                .version
+                .filter(|_| !execute)
+                .map(str::to_owned)
+                .or_else(|| out.latest.clone());
             if execute {
                 row.applied.clone_from(&out.applied);
             }
@@ -378,6 +382,9 @@ fn system_row_outcome(
         .is_some_and(|v| norm(v) == norm(&out.current_version))
     {
         return (UpdateRowStatus::UpToDate, None);
+    }
+    if !execute && !blocked && leg.version.is_some() {
+        return (UpdateRowStatus::UpdateAvailable, None);
     }
     match available {
         Some(true) if blocked => (UpdateRowStatus::Blocked, Some(blocked_reason())),
