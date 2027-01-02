@@ -518,6 +518,7 @@ impl Writer {
                 .join(", ")
         );
         Self::attached(&self.conn, file, |conn| {
+            let batched = conn.unchecked_transaction()?;
             for row in &batch.rows {
                 anyhow::ensure!(
                     row.len() == columns.len(),
@@ -531,7 +532,7 @@ impl Writer {
                         row.iter().cloned().map(rusqlite::types::Value::from),
                     ))?;
             }
-            Ok(())
+            Ok(batched.commit()?)
         })
     }
 }
@@ -798,6 +799,10 @@ mod tests {
         assert_eq!(probe.rows.len(), 1);
         let staged = dir.path().join("staged.db");
         state.stage_begin(&staged).await?;
+        let mut torn = probe.clone();
+        torn.rows.push(Vec::new());
+        assert!(state.stage_rows(&staged, &torn).await.is_err());
+        assert!(state.batch(&staged, 0, 0).await?.is_none());
         for batch in &sent {
             state.stage_rows(&staged, batch).await?;
         }
