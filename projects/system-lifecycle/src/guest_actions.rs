@@ -235,7 +235,7 @@ pub struct GuestExecBody {
     pub node: Option<String>,
 }
 
-#[orca::object(plain, sub_of = "workloads/exec", step_up)]
+#[orca::object(plain, sub_of = "workloads/exec", step_up, on_system)]
 #[derive(Debug, Clone, Copy)]
 pub struct WorkloadExec;
 
@@ -319,7 +319,7 @@ pub struct GuestPackagesBody {
     pub node: Option<String>,
 }
 
-#[orca::object(plain, sub_of = "workloads/packages", step_up)]
+#[orca::object(plain, sub_of = "workloads/packages", step_up, on_system)]
 #[derive(Debug, Clone, Copy)]
 pub struct WorkloadPackages;
 
@@ -437,7 +437,7 @@ fn check_contents_parse(path: &str, contents: &[u8], allow_unparseable: bool) ->
     Ok(())
 }
 
-#[orca::object(plain, sub_of = "workloads/files", step_up)]
+#[orca::object(plain, sub_of = "workloads/files", step_up, on_system)]
 #[derive(Debug, Clone, Copy)]
 pub struct WorkloadFiles;
 
@@ -509,7 +509,7 @@ pub struct DeviceBody {
     pub dev_path: String,
 }
 
-#[orca::object(plain, sub_of = "workloads/devices", step_up)]
+#[orca::object(plain, sub_of = "workloads/devices", step_up, on_system)]
 #[derive(Debug, Clone, Copy)]
 pub struct WorkloadDevices;
 

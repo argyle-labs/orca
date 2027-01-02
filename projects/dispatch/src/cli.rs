@@ -208,6 +208,7 @@ mod tests {
             type Output = Out;
             const NAME: &'static str = "example.echo";
             const DESCRIPTION: &'static str = "echo";
+            const REMOTE_OK: bool = true;
         }
 
         struct DoubleExec;
@@ -253,6 +254,7 @@ mod tests {
             type Output = ();
             const NAME: &'static str = "ex.gated";
             const DESCRIPTION: &'static str = "gated";
+            const REMOTE_OK: bool = true;
             const CORE_PLANNED: bool = true;
             fn neutralize_for_dry_run(args: &mut Args) {
                 args.apply = false;
@@ -325,6 +327,7 @@ mod tests {
             type Output = B;
             const NAME: &'static str = "ex.t2";
             const DESCRIPTION: &'static str = "t2";
+            const REMOTE_OK: bool = true;
         }
 
         let cfg = Arc::new(contract::config::Config::sandboxed());
@@ -404,6 +407,7 @@ mod tests {
         const ID: &'static str = "ab2498a3-ba64-7740-bc02-6feea91ee959";
         const NAME: &'static str = "probe.detail";
         const DESCRIPTION: &'static str = "";
+        const REMOTE_OK: bool = true;
         type Args = ();
         type Output = ();
     }

@@ -7,9 +7,9 @@ use contract::resource::{
     ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, SubList, SubResource,
     SubResourceDecl, Watchable,
 };
-use contract::{OrcaError, ToolCtx};
+use contract::{OrcaError, OrcaToolDef, ToolCtx};
+use orca::tool_registry::resource::{PatchTool, SubListTool, SubPostTool};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use system::remediation::{POLICY_KEY, RemediationPolicy};
 use system::system_id::SystemId;
 use utils::BoxFuture;
@@ -191,7 +191,7 @@ async fn patched(
 ) -> Result<Mutation<MeshInstance>> {
     let tool = MeshInstance::TOOLS.patch.name;
     if !is_local(&key.id) {
-        return forward(&key.id, tool, args, ctx).await;
+        return forward::<PatchTool<MeshInstance>>(&key.id, args, ctx).await;
     }
     applied(tool, &key.id, summary, ctx, async {
         change.await?;
@@ -229,29 +229,38 @@ pub(crate) async fn applied<T>(
     Ok(Mutation::Applied { value: run.await? })
 }
 
-pub(crate) async fn on_system<S: SubResourceDecl, T: DeserializeOwned>(
+pub(crate) async fn on_system<S: SubResource>(
     key: SystemKey,
     body: impl Serialize,
     summary: String,
     ctx: &ToolCtx,
-    run: impl Future<Output = Result<T>>,
-) -> Result<Mutation<T>> {
+    run: impl Future<Output = Result<S::Output>>,
+) -> Result<Mutation<S::Output>> {
     if is_local(&key.id) {
         return applied(S::TOOL.name, &key.id, summary, ctx, run).await;
     }
-    forward(&key.id, S::TOOL.name, serde_json::to_value(body)?, ctx).await
+    relay::<SubPostTool<S>>(&key.id, serde_json::to_value(body)?, ctx).await
 }
 
-pub(crate) async fn forward<T: DeserializeOwned>(
+pub(crate) async fn forward<T: OrcaToolDef>(
     id: &SystemId,
-    tool: &str,
     args: utils::json::JsonRpcValue,
     ctx: &ToolCtx,
-) -> Result<T> {
+) -> Result<T::Output> {
+    const { assert!(T::REMOTE_OK, "this tool does not address a system") };
+    relay::<T>(id, args, ctx).await
+}
+
+async fn relay<T: OrcaToolDef>(
+    id: &SystemId,
+    args: utils::json::JsonRpcValue,
+    ctx: &ToolCtx,
+) -> Result<T::Output> {
+    orca::tool_registry::require_relayable::<T>()?;
     let args = forwarded_args(id, args, ctx);
-    let reply = crate::exec::exec(id.as_str(), tool, args, CallOrigin::of(ctx), None).await?;
+    let reply = crate::exec::exec(id.as_str(), T::NAME, args, CallOrigin::of(ctx), None).await?;
     let result = if ctx.dry_run() {
-        orca::tool_registry::require_dry_run_marked(tool, reply.result)?
+        orca::tool_registry::require_dry_run_marked(T::NAME, reply.result)?
     } else {
         reply.result
     };
@@ -552,7 +561,7 @@ impl SubResource for MeshInit {
     ) -> BoxFuture<'_, Result<Mutation<MeshFounding>>> {
         Box::pin(async move {
             let summary = format!("system `{}` would found a mesh and hold its CA", key.id);
-            on_system::<Self, _>(key, &body, summary, ctx, async { found() }).await
+            on_system::<Self>(key, &body, summary, ctx, async { found() }).await
         })
     }
 }
@@ -575,18 +584,17 @@ pub fn found() -> Result<MeshFounding> {
     })
 }
 
-async fn listed_here<T: DeserializeOwned, E: Into<anyhow::Error>>(
+async fn listed_here<S: SubList>(
     key: SystemKey,
-    tool: &str,
     page: PageParams,
     ctx: &ToolCtx,
-    local: fn() -> std::result::Result<Vec<T>, E>,
-) -> Result<Page<T>> {
+    local: impl FnOnce() -> Result<Vec<S::Item>>,
+) -> Result<Page<S::Item>> {
     if !is_local(&key.id) {
         let args = serde_json::json!({ "limit": page.limit, "cursor": page.cursor });
-        return forward(&key.id, tool, args, ctx).await;
+        return forward::<SubListTool<S>>(&key.id, args, ctx).await;
     }
-    Ok(Page::from_slice(local().map_err(Into::into)?, &page))
+    Ok(Page::from_slice(local()?, &page))
 }
 
 impl SubList for crate::MeshDiscoveryRowDto {
@@ -595,13 +603,9 @@ impl SubList for crate::MeshDiscoveryRowDto {
     const READ_ROLE: &'static str = MeshInstance::READ_ROLE;
 
     fn list(key: SystemKey, page: PageParams, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
-        Box::pin(listed_here(
-            key,
-            Self::TOOL.name,
-            page,
-            ctx,
-            crate::exec::discover,
-        ))
+        Box::pin(listed_here::<Self>(key, page, ctx, || {
+            Ok(crate::exec::discover()?)
+        }))
     }
 }
 
@@ -611,13 +615,7 @@ impl SubList for crate::MeshPendingOfferDto {
     const READ_ROLE: &'static str = MeshInstance::READ_ROLE;
 
     fn list(key: SystemKey, page: PageParams, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
-        Box::pin(listed_here(
-            key,
-            Self::TOOL.name,
-            page,
-            ctx,
-            crate::exec::pending,
-        ))
+        Box::pin(listed_here::<Self>(key, page, ctx, crate::exec::pending))
     }
 }
 
@@ -688,7 +686,7 @@ impl SubResource for RotateCa {
             let summary = format!("the mesh CA would be rotated on `{}`", key.id);
             let overlap = i64::from(body.overlap_days.unwrap_or(DEFAULT_CA_OVERLAP_DAYS));
             let id = key.id.clone();
-            Box::pin(on_system::<Self, _>(key, &body, summary, ctx, async move {
+            Box::pin(on_system::<Self>(key, &body, summary, ctx, async move {
                 crate::cli::rotate_mesh_ca(overlap).await?;
                 system(id.as_str(), ctx).await
             }))
@@ -730,7 +728,7 @@ impl SubResource for RotateIdentity {
         Box::pin(async move {
             let summary = format!("the identity key of `{}` would be rotated", key.id);
             let id = key.id.clone();
-            Box::pin(on_system::<Self, _>(key, &body, summary, ctx, async move {
+            Box::pin(on_system::<Self>(key, &body, summary, ctx, async move {
                 crate::re_enroll::rotate_identity(ctx).await?;
                 system(id.as_str(), ctx).await
             }))
@@ -751,8 +749,6 @@ pub struct RepinBody {
     pub identity_fp: String,
 }
 
-pub(crate) const REPIN_TOOL: &str = <Repin as SubResourceDecl>::TOOL.name;
-
 #[derive(Debug, Clone, Copy)]
 pub struct Repin;
 
@@ -771,7 +767,7 @@ impl SubResource for Repin {
             let summary = format!("`{}` would re-pin `{}`", key.id, body.subject);
             let id = key.id.clone();
             let (subject, fp) = (body.subject.clone(), body.identity_fp.clone());
-            on_system::<Self, _>(key, &body, summary, ctx, async move {
+            on_system::<Self>(key, &body, summary, ctx, async move {
                 crate::re_enroll::repin(ctx, subject.as_str(), &fp)?;
                 system(id.as_str(), ctx).await
             })
@@ -790,8 +786,6 @@ pub struct RevokeBody {
     pub subject: SystemId,
 }
 
-pub(crate) const REVOKE_TOOL: &str = <Revoke as SubResourceDecl>::TOOL.name;
-
 #[derive(Debug, Clone, Copy)]
 pub struct Revoke;
 
@@ -809,7 +803,7 @@ impl SubResource for Revoke {
         Box::pin(async move {
             let summary = format!("`{}` would be revoked by `{}`", body.subject, key.id);
             let (id, subject) = (key.id.clone(), body.subject.clone());
-            on_system::<Self, _>(key, &body, summary, ctx, async move {
+            on_system::<Self>(key, &body, summary, ctx, async move {
                 crate::cert_rotation::revoke_here(subject.as_str())?;
                 system(id.as_str(), ctx).await
             })
@@ -882,7 +876,7 @@ impl SubResource for Restart {
         Box::pin(async move {
             let summary = format!("`{}` would be restarted on {}", body.service, key.id);
             let service = body.service.clone();
-            on_system::<Self, _>(
+            on_system::<Self>(
                 key,
                 &body,
                 summary,
@@ -915,7 +909,7 @@ impl SubList for MeshRosterEntry {
         Box::pin(async move {
             if !is_local(&key.id) {
                 let args = serde_json::json!({ "limit": page.limit, "cursor": page.cursor });
-                return forward(&key.id, Self::TOOL.name, args, ctx).await;
+                return forward::<SubListTool<Self>>(&key.id, args, ctx).await;
             }
             let roster = crate::exec::list_lite().await?;
             let mesh = crate::discovery::own_mesh();
@@ -947,7 +941,7 @@ impl SubResource for Accept {
     ) -> BoxFuture<'_, Result<Mutation<MeshCreateOutput>>> {
         Box::pin(async move {
             let summary = format!("system `{}` would accept the offer", key.id);
-            on_system::<Self, _>(
+            on_system::<Self>(
                 key,
                 &body,
                 summary,
@@ -981,7 +975,7 @@ impl SubResource for JoinToken {
     ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
         Box::pin(async move {
             let summary = format!("system `{}` would issue a join token", key.id);
-            on_system::<Self, _>(
+            on_system::<Self>(
                 key,
                 &body,
                 summary,
@@ -1011,7 +1005,7 @@ impl SubResource for Rejoin {
     ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
         Box::pin(async move {
             let summary = format!("system `{}` would rejoin the mesh", key.id);
-            on_system::<Self, _>(
+            on_system::<Self>(
                 key,
                 &body,
                 summary,
@@ -1138,7 +1132,7 @@ impl SubResource for Grant {
     ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
         Box::pin(async move {
             let summary = format!("system `{}` would accept the promotion grant", key.id);
-            on_system::<Self, _>(
+            on_system::<Self>(
                 key,
                 &body,
                 summary,
@@ -1172,7 +1166,7 @@ impl SubResource for RequireBound {
     ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
         Box::pin(async move {
             let summary = format!("system `{}` would require identity-bound certs", key.id);
-            on_system::<Self, _>(
+            on_system::<Self>(
                 key,
                 &body,
                 summary,
@@ -1190,8 +1184,7 @@ impl SubResource for RequireBound {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contract::OrcaToolDef;
-    use orca::tool_registry::resource::{DeleteTool, SubListTool, SubPostTool};
+    use orca::tool_registry::resource::DeleteTool;
 
     fn local_key() -> SystemKey {
         let dir = tempfile::tempdir().unwrap();

@@ -89,6 +89,15 @@ impl Method {
     }
 
     #[must_use]
+    pub const fn addresses_a_system(self, system_scoped: bool, on_system: &[Self]) -> bool {
+        match self {
+            Self::BulkPatch => false,
+            Self::Get | Self::Patch | Self::Delete => system_scoped || self.within(on_system),
+            Self::List | Self::Create | Self::Upsert => self.within(on_system),
+        }
+    }
+
+    #[must_use]
     pub const fn writes(self) -> bool {
         matches!(
             self,
@@ -147,6 +156,8 @@ pub trait ResourceDecl: Sized + Send + Sync + 'static {
     const TOOLS: ResourceTools;
     const STEP_UP: &'static [Method] = &[];
     const SECOND_FACTOR: &'static [Method] = &[];
+    const SYSTEM_SCOPED: bool = false;
+    const ON_SYSTEM: &'static [Method] = &[];
 
     #[must_use]
     fn declares(method: Method) -> bool {
@@ -742,6 +753,8 @@ pub trait SubResourceDecl: Sized + Send + Sync + 'static {
     const TOOL: ResourceToolName;
     const STEP_UP: bool = false;
     const SECOND_FACTOR: bool = false;
+    const ON_SYSTEM: bool = false;
+    const LOCAL_ONLY: bool = false;
 }
 
 pub trait SubResource: SubResourceDecl {

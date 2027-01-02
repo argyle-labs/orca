@@ -741,6 +741,7 @@ pub enum SystemState {
     filter(name = SystemFilter, description = "Which systems a list returns."),
     sort(name = SystemSortKey, description = "What a system list is ordered by."),
     resource = "systems",
+    system_scoped,
     view(group = Systems, order = 1, columns = ["label", "state", "version", "update_available", "running", "last_seen_at"]),
     delete_options = systems::SystemRemoval,
     federated,
@@ -774,6 +775,7 @@ pub enum SystemState {
     ),
     step_up(rotate_ca, rotate_identity),
     second_factor(rotate_ca, rotate_identity),
+    local_only(init, recover, rejoin),
 )]
 pub struct MeshInstance {
     #[orca(search)]
@@ -2405,6 +2407,7 @@ mod fresh_home;
 pub mod join_listener;
 mod legacy_wire;
 pub(crate) mod listener;
+pub use listener::peer_gate;
 pub mod mdns;
 pub mod mesh_firewall;
 pub mod mesh_listener;

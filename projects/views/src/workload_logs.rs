@@ -1,9 +1,8 @@
-use std::sync::Arc;
-
 use anyhow::Result;
 use contract::ToolCtx;
 use contract::paging::{Page, PageParams};
-use contract::resource::{SubList, SubResourceDecl};
+use contract::resource::SubList;
+use orca::tool_registry::resource::{SubListArgs, SubListTool};
 use orca_inventory::workload::{Workload, WorkloadKey};
 use system::journal_tools::{JournalEntry, JournalReadArgs};
 use utils::BoxFuture;
@@ -36,7 +35,7 @@ pub struct WorkloadLog {
     pub text: String,
 }
 
-#[orca::object(plain, sublist_of = "workloads/logs")]
+#[orca::object(plain, sublist_of = "workloads/logs", on_system)]
 #[derive(Debug, Clone, Copy)]
 pub struct WorkloadLogs;
 
@@ -154,20 +153,12 @@ async fn relayed(
     if ctx.relay_stops_here() {
         return Err(contract::mesh_relay::RelayedFanOut.into());
     }
-    let svc = ctx.service::<Arc<dyn contract::RemoteExec>>()?;
-    let args = serde_json::json!({ "id": key.id, "cursor": page.cursor, "limit": page.limit });
-    let value = svc
-        .exec(
-            peer,
-            WorkloadLogs::TOOL.name,
-            args,
-            contract::RemoteCallOrigin {
-                caller: ctx.relay_caller(),
-                correlation_id: ctx.correlation_id().map(str::to_owned),
-            },
-        )
-        .await?;
-    Ok(serde_json::from_value(value)?)
+    let args = SubListArgs {
+        key: key.clone(),
+        cursor: page.cursor.clone(),
+        limit: page.limit,
+    };
+    orca::tool_registry::cli::exec_remote::<SubListTool<WorkloadLogs>>(peer, args, ctx).await
 }
 
 impl SubList for WorkloadLogs {

@@ -9,8 +9,9 @@ use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, IsEmpty, Muta
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    BulkPlanRecord, BulkPlanRow, Change, ChangeSink, Method, Query, Resource, RevealOutcome,
-    SubGet, SubList, SubResource, SubResourceAudit, WatchSnapshots, Watchable,
+    BulkPlanRecord, BulkPlanRow, Change, ChangeSink, Method, Query, Resource, ResourceDecl,
+    RevealOutcome, SubGet, SubList, SubResource, SubResourceAudit, SubResourceDecl, WatchSnapshots,
+    Watchable,
 };
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
@@ -417,7 +418,7 @@ async fn patch_one<R: Resource>(id: &str, changes: R::Changes, ctx: &ToolCtx) ->
 pub trait ResourceTool: OrcaTool {
     type Of: Resource;
     const METHOD: Method;
-    const DOMAIN: &'static str = <Self::Of as contract::resource::ResourceDecl>::NAME;
+    const DOMAIN: &'static str = <Self::Of as ResourceDecl>::NAME;
 }
 
 macro_rules! resource_tool {
@@ -435,6 +436,8 @@ macro_rules! resource_tool {
                 Method::Patch | Method::BulkPatch | Method::Upsert => R::WRITE_ROLE,
                 Method::List | Method::Get => R::READ_ROLE,
             };
+            const REMOTE_OK: bool =
+                Method::$method.addresses_a_system(R::SYSTEM_SCOPED, R::ON_SYSTEM);
             const DRY_RUN_AWARE: bool = Method::$method.writes();
             const REQUIRES_STEP_UP: bool = Method::$method.within(R::STEP_UP);
             const REQUIRES_SECOND_FACTOR: bool = Method::$method.within(R::SECOND_FACTOR);
@@ -535,6 +538,10 @@ resource_tool!(
     }
 );
 
+const fn sub_addresses_a_system<R: ResourceDecl, S: SubResourceDecl>() -> bool {
+    (R::SYSTEM_SCOPED || S::ON_SYSTEM) && !S::LOCAL_ONLY
+}
+
 #[derive(Debug)]
 pub struct SubPostTool<S>(PhantomData<fn() -> S>);
 
@@ -542,6 +549,7 @@ impl<S: SubResource> OrcaToolDef for SubPostTool<S> {
     const ID: &'static str = S::TOOL.name;
     const NAME: &'static str = S::TOOL.name;
     const DESCRIPTION: &'static str = S::TOOL.summary;
+    const REMOTE_OK: bool = sub_addresses_a_system::<S::Of, S>();
     const REQUIRED_ROLE: &'static str = S::REQUIRED_ROLE;
     const SENSITIVE: bool = S::SENSITIVE;
     const REQUIRES_STEP_UP: bool = S::STEP_UP;
@@ -570,7 +578,7 @@ async fn posted<S: SubResource>(
 ) -> Result<Mutation<S::Output>> {
     let out = S::post(args.key, args.body, ctx).await?;
     if !ctx.dry_run() {
-        contract::resource::writes::announce(<S::Of as contract::resource::ResourceDecl>::NAME);
+        contract::resource::writes::announce(<S::Of as ResourceDecl>::NAME);
     }
     Ok(out)
 }
@@ -686,6 +694,7 @@ impl<S: SubList> OrcaToolDef for SubListTool<S> {
     const ID: &'static str = S::TOOL.name;
     const NAME: &'static str = S::TOOL.name;
     const DESCRIPTION: &'static str = S::TOOL.summary;
+    const REMOTE_OK: bool = sub_addresses_a_system::<<S as SubList>::Of, S>();
     const REQUIRED_ROLE: &'static str = <S as SubList>::READ_ROLE;
     const DRY_RUN_AWARE: bool = false;
     const RISK: contract::Risk = contract::Risk::Low;
@@ -717,6 +726,7 @@ impl<S: SubGet> OrcaToolDef for SubGetTool<S> {
     const ID: &'static str = S::TOOL.name;
     const NAME: &'static str = S::TOOL.name;
     const DESCRIPTION: &'static str = S::TOOL.summary;
+    const REMOTE_OK: bool = sub_addresses_a_system::<<S as SubGet>::Of, S>();
     const REQUIRED_ROLE: &'static str = <S as SubGet>::READ_ROLE;
     const DRY_RUN_AWARE: bool = false;
     const RISK: contract::Risk = contract::Risk::Low;
@@ -955,7 +965,7 @@ where
     Query<R>: clap::Args,
 {
     CliOp {
-        domain: <R as contract::resource::ResourceDecl>::NAME,
+        domain: <R as ResourceDecl>::NAME,
         verb: WATCH_VERB,
         summary: WATCH_SUMMARY,
         build: watch_build::<R>,
@@ -1323,7 +1333,7 @@ pub const fn rest_route<T: ResourceTool>(path: &'static str, item: bool) -> Rest
     RestRoute {
         tool: T::NAME,
         summary: T::DESCRIPTION,
-        resource: <T::Of as contract::resource::ResourceDecl>::NAME,
+        resource: <T::Of as ResourceDecl>::NAME,
         method: T::METHOD,
         path,
         item,
@@ -1985,7 +1995,7 @@ macro_rules! __orca_resource {
     ($kind:ident $ty:ty = $name:literal, [$($method:ident),+ $(,)?] $(, step_up [$($up:ident),*])? $(, second_factor [$($factor:ident),*])?) => {
         $crate::__orca_resource!($kind $ty = $name, [$($method),+] $(, step_up [$($up),*])? $(, second_factor [$($factor),*])?, delete_options [$crate::contract::api::Singleton]);
     };
-    ($kind:ident $ty:ty = $name:literal, [$($method:ident),+ $(,)?] $(, step_up [$($up:ident),*])? $(, second_factor [$($factor:ident),*])?, delete_options [$options:ty]) => {
+    ($kind:ident $ty:ty = $name:literal, [$($method:ident),+ $(,)?] $(, step_up [$($up:ident),*])? $(, second_factor [$($factor:ident),*])?, delete_options [$options:ty] $(, system_scoped = $system_scoped:literal, on_system [$($on_system:ident),*])?) => {
         impl $crate::contract::resource::ResourceDecl for $ty {
             type DeleteOptions = $options;
             const NAME: &'static str = $name;
@@ -1993,6 +2003,11 @@ macro_rules! __orca_resource {
                 &[$($($crate::__orca_resource!(@method $up)),*)?];
             const SECOND_FACTOR: &'static [$crate::contract::resource::Method] =
                 &[$($($crate::__orca_resource!(@method $factor)),*)?];
+            $(
+                const SYSTEM_SCOPED: bool = $system_scoped;
+                const ON_SYSTEM: &'static [$crate::contract::resource::Method] =
+                    &[$($crate::__orca_resource!(@method $on_system)),*];
+            )?
             const SINGLETON: bool = !$crate::__orca_resource!(@item $kind);
             const METHODS: &'static [$crate::contract::resource::Method] =
                 &[$($crate::__orca_resource!(@method $method)),+];
@@ -2051,7 +2066,7 @@ macro_rules! __orca_subresource {
     ($ty:ty = $parent:literal / $sub:literal) => {
         $crate::__orca_subresource!($ty = $parent / $sub, step_up = false, second_factor = false);
     };
-    ($ty:ty = $parent:literal / $sub:literal, step_up = $step_up:literal, second_factor = $second_factor:literal) => {
+    ($ty:ty = $parent:literal / $sub:literal, step_up = $step_up:literal, second_factor = $second_factor:literal $(, on_system = $on_system:literal, local_only = $local_only:literal)?) => {
         impl $crate::contract::resource::SubResourceDecl for $ty {
             const DOMAIN: &'static str = concat!($parent, ".", $sub);
             const TOOL: $crate::contract::resource::ResourceToolName =
@@ -2061,6 +2076,10 @@ macro_rules! __orca_subresource {
                 };
             const STEP_UP: bool = $step_up;
             const SECOND_FACTOR: bool = $second_factor;
+            $(
+                const ON_SYSTEM: bool = $on_system;
+                const LOCAL_ONLY: bool = $local_only;
+            )?
         }
         $crate::__orca_resource!(@submit $ty, SubPostTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
     };
@@ -2069,7 +2088,7 @@ macro_rules! __orca_subresource {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __orca_sublist {
-    ($ty:ty = $parent:literal / $sub:literal) => {
+    ($ty:ty = $parent:literal / $sub:literal $(, on_system = $on_system:literal, local_only = $local_only:literal)?) => {
         impl $crate::contract::resource::SubResourceDecl for $ty {
             const DOMAIN: &'static str = concat!($parent, ".", $sub);
             const TOOL: $crate::contract::resource::ResourceToolName =
@@ -2077,6 +2096,10 @@ macro_rules! __orca_sublist {
                     name: concat!($parent, ".", $sub, ".list"),
                     summary: concat!("List the ", $sub, " of one of ", $parent, " by `id`, paged."),
                 };
+            $(
+                const ON_SYSTEM: bool = $on_system;
+                const LOCAL_ONLY: bool = $local_only;
+            )?
         }
         $crate::__orca_resource!(@submit $ty, SubListTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
     };
@@ -2085,7 +2108,7 @@ macro_rules! __orca_sublist {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __orca_subget {
-    ($ty:ty = $parent:literal / $sub:literal) => {
+    ($ty:ty = $parent:literal / $sub:literal $(, on_system = $on_system:literal, local_only = $local_only:literal)?) => {
         impl $crate::contract::resource::SubResourceDecl for $ty {
             const DOMAIN: &'static str = concat!($parent, ".", $sub);
             const TOOL: $crate::contract::resource::ResourceToolName =
@@ -2093,6 +2116,10 @@ macro_rules! __orca_subget {
                     name: concat!($parent, ".", $sub, ".get"),
                     summary: concat!("Get one of the ", $sub, " of one of ", $parent, " by `id`."),
                 };
+            $(
+                const ON_SYSTEM: bool = $on_system;
+                const LOCAL_ONLY: bool = $local_only;
+            )?
         }
         $crate::__orca_resource!(@submit $ty, SubGetTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
     };

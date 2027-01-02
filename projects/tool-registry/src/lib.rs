@@ -70,6 +70,21 @@ impl Needs {
     }
 }
 
+pub fn require_relayable<T: contract::OrcaToolDef>() -> anyhow::Result<()> {
+    let refusal = if !T::REMOTE_OK {
+        "it runs only on the system it is called on"
+    } else if T::REQUIRES_STEP_UP || T::REQUIRES_SECOND_FACTOR {
+        "it needs a proof another system cannot check; sign in to that system and run it there"
+    } else {
+        return Ok(());
+    };
+    Err(
+        contract::OrcaError::forbidden(format!("{} was not sent: {refusal}", T::NAME))
+            .with_code(contract::ErrorCode::ToolLocalOnly)
+            .into(),
+    )
+}
+
 #[must_use]
 pub fn missing_factor(needs: Needs, ctx: &contract::ToolCtx) -> Option<MissingFactor> {
     CallerView::of(ctx).missing_factor(needs)
