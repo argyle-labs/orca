@@ -416,6 +416,7 @@ strip = "debuginfo"
 [profile.dev]
 opt-level = 0
 debug = "line-tables-only"
+strip = "none"
 split-debuginfo = "unpacked"
 incremental = true
 codegen-units = 256

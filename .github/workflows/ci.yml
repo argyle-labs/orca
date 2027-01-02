@@ -656,6 +656,7 @@ jobs:
           doctests: 'false'
           coverage: 'false'
           size-check: 'false'
+          debuginfo: line-tables-only
           build-jobs: ${{ steps.jobs.outputs.jobs }}
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
